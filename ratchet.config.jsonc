@@ -1,0 +1,3 @@
+// Canonical agent-rule gates from the ratchet preset (skill `project-gates`).
+// Add project-specific rules as separate elements; the preset stays first.
+[{ "preset": "agent-rules" }]

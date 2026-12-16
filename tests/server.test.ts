@@ -1,0 +1,50 @@
+import { strict as assert } from "node:assert";
+import { request } from "node:http";
+import { test } from "node:test";
+import { resolveConfig } from "../src/core/config.ts";
+import { startAppServer } from "../src/app/server.ts";
+
+function rawStatus(url: string, hostHeader: string): Promise<number> {
+  const target = new URL(url);
+  return new Promise((resolveStatus, rejectStatus) => {
+    const req = request(
+      { host: target.hostname, port: target.port, path: "/api/health", headers: { host: hostHeader } },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolveStatus(res.statusCode ?? 0));
+      },
+    );
+    req.on("error", rejectStatus);
+    req.end();
+  });
+}
+
+test("health endpoint answers on loopback with host check", async () => {
+  const running = await startAppServer({ config: resolveConfig({ dataDir: "/tmp/igplan-test" }) });
+  try {
+    const ok = await fetch(`${running.url}/api/health`);
+    assert.equal(ok.status, 200);
+    const body = (await ok.json()) as { ok: boolean };
+    assert.equal(body.ok, true);
+
+    const index = await fetch(`${running.url}/`);
+    assert.equal(index.status, 200);
+    assert.match(await index.text(), /Instagram-Planer/);
+
+    const missing = await fetch(`${running.url}/api/nope`);
+    assert.equal(missing.status, 404);
+  } finally {
+    await running.close();
+  }
+});
+
+test("foreign Host header is rejected", async () => {
+  const running = await startAppServer({ config: resolveConfig({ dataDir: "/tmp/igplan-test" }) });
+  try {
+    // fetch() forbids overriding Host, so use the raw HTTP client.
+    assert.equal(await rawStatus(running.url, "evil.example.com"), 421);
+    assert.equal(await rawStatus(running.url, `127.0.0.1:${new URL(running.url).port}`), 200);
+  } finally {
+    await running.close();
+  }
+});
