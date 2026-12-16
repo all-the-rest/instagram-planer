@@ -1,0 +1,741 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join, sep } from "node:path";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { AppError, ERROR_CODES } from "../core/errors.ts";
+import type { AppConfig } from "../core/config.ts";
+import { localToUtc } from "../core/time.ts";
+import type { Repository } from "../store/repository.ts";
+import { acceptSuggestion } from "../editor/workspace.ts";
+import { containsHandle } from "../policy/gate.ts";
+import { computeCoverage, type CoverageDefinition } from "../archive/coverage.ts";
+import { generateIdeas, ideaArticlesFromArchive, loadIdeaDecisions } from "../archive/ideas.ts";
+import { runMatching } from "../archive/matching.ts";
+import { syncInstagram } from "../archive/sync.ts";
+import type { GraphClient } from "../archive/meta-graph.ts";
+
+/**
+ * Local API with two separate clients:
+ * - the human UI: session cookie (or header token) from this server start,
+ *   same-origin required for mutations, full control;
+ * - the agent: a bearer capability token, only the routes that explicitly
+ *   list a capability. The agent can never approve, publish, edit the draft
+ *   itself, add people or accept its own suggestions.
+ *
+ * The control server is loopback-only and never routed through the tunnel.
+ */
+
+export interface AgentToken {
+  capabilities: string[];
+}
+
+export interface ApiContext {
+  repo: Repository;
+  config: AppConfig;
+  sessionToken: string;
+  /** Capability tokens handed out by the operator (see docs/architecture.md). */
+  agentTokens?: Map<string, AgentToken>;
+  /** Meta Graph access for archive sync (only when credentials exist). */
+  graph?: GraphClient;
+  igUserId?: string;
+  accountId?: string;
+}
+
+export type ActorKind = "human" | "agent";
+
+interface RequestContext {
+  req: IncomingMessage;
+  res: ServerResponse;
+  url: URL;
+  api: ApiContext;
+  actor: ActorKind;
+}
+
+type Handler = (ctx: RequestContext) => Promise<void> | void;
+
+interface Route {
+  method: string;
+  pattern: RegExp;
+  handler: Handler;
+  /** Capabilities an agent token needs; absent = human-only. */
+  agent?: string[];
+}
+
+const MAX_BODY = 1_000_000;
+
+const FORMATS = new Set(["feed", "carousel", "story", "reel"]);
+const TARGET_KINDS = new Set(["post", "image", "field"]);
+const PERSON_ROLES = new Set(["mention", "image_tag", "collaborator"]);
+const LINK_KINDS = new Set(["article_post", "photo_media"]);
+const LINK_STATUS = new Set(["proposed", "confirmed", "rejected", "recheck"]);
+const LINK_EVIDENCE = new Set(["own_publish", "manual", "text", "visual"]);
+const COVERAGE_DEFINITIONS = new Set(["own_feed", "any_presence", "including_collaborations"]);
+
+function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(payload),
+    "cache-control": "no-store",
+    ...headers,
+  });
+  res.end(payload);
+}
+
+function errorBody(error: AppError): { status: number; body: unknown } {
+  const status =
+    error.code === ERROR_CODES.unauthorized ? 401
+    : error.code === ERROR_CODES.notFound ? 404
+    : error.code === ERROR_CODES.conflict ? 409
+    : error.code === ERROR_CODES.policy || error.code === ERROR_CODES.blocked ? 403
+    : error.code === ERROR_CODES.validation || error.code === ERROR_CODES.usage ? 400
+    : error.code === ERROR_CODES.unavailable ? 503
+    : 500;
+  return { status, body: { error: { code: error.code, message: error.message, details: error.details } } };
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > MAX_BODY) throw new AppError(ERROR_CODES.validation, "request body too large");
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) return {};
+  try {
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw new AppError(ERROR_CODES.validation, "invalid JSON body");
+  }
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const cookies: Record<string, string> = {};
+  for (const part of (header ?? "").split(";")) {
+    const [name, ...rest] = part.trim().split("=");
+    if (!name) continue;
+    try {
+      cookies[name] = decodeURIComponent(rest.join("="));
+    } catch {
+      // A malformed cookie is just no cookie; never crash on client input.
+    }
+  }
+  return cookies;
+}
+
+/**
+ * Authenticate the request and return which client it is. An agent token is
+ * never silently downgraded to the human session: a token on a human-only
+ * route is rejected, and a route capability must be granted.
+ */
+function authenticate(ctx: RequestContext, route: Route): ActorKind {
+  const authorization = ctx.req.headers["authorization"];
+  const bearer = typeof authorization === "string" && authorization.startsWith("Bearer ")
+    ? authorization.slice("Bearer ".length)
+    : "";
+  if (bearer) {
+    const entry = ctx.api.agentTokens?.get(bearer);
+    if (!entry) throw new AppError(ERROR_CODES.unauthorized, "unknown agent token");
+    if (!route.agent) throw new AppError(ERROR_CODES.policy, "agent may not perform this action");
+    if (!route.agent.some((capability) => entry.capabilities.includes(capability))) {
+      throw new AppError(ERROR_CODES.policy, "agent token lacks the required capability");
+    }
+    return "agent";
+  }
+
+  const cookies = parseCookies(ctx.req.headers.cookie);
+  const headerToken = ctx.req.headers["x-session-token"];
+  const token = cookies["igplan_session"] ?? (typeof headerToken === "string" ? headerToken : "");
+  if (!safeEqual(token, ctx.api.sessionToken)) {
+    throw new AppError(ERROR_CODES.unauthorized, "missing local session");
+  }
+  const method = ctx.req.method ?? "GET";
+  if (method !== "GET" && method !== "HEAD") {
+    const origin = ctx.req.headers.origin;
+    const expected = `http://${ctx.req.headers.host ?? ""}`;
+    if (origin !== undefined && origin !== expected) {
+      throw new AppError(ERROR_CODES.policy, "cross-origin request rejected");
+    }
+  }
+  return "human";
+}
+
+function draftProjection(repo: Repository, id: string): Record<string, unknown> {
+  const draft = repo.getDraft(id);
+  const images = repo.listDraftImages(id).map((image) => ({
+    assetId: image.assetId,
+    position: image.position,
+    altText: image.altText,
+    role: image.role,
+  }));
+  const policyAssets = repo.draftPolicyAssets(id);
+  const byClass = (classification: string): string[] =>
+    policyAssets.filter((asset) => asset.classification === classification).map((asset) => asset.assetId);
+  const yellow = byClass("yellow");
+  const red = byClass("red");
+  const unknown = byClass("unknown");
+  const warnings: string[] = [];
+  if (yellow.length > 0) {
+    warnings.push("yellow: post-weit schützenswert – keine Namen, Handles, Tags, Co-Autoren, Orte oder Links; manuelle Sichtprüfung nötig");
+  }
+  if (red.length > 0) warnings.push("red: blockiert – darf nicht veröffentlicht werden");
+  if (unknown.length > 0) warnings.push("unknown: privat klären, bevor ein Entwurf entsteht");
+  return {
+    id: draft.id,
+    revision: draft.revision,
+    format: draft.format,
+    status: draft.status,
+    accountId: draft.accountId,
+    sourceKind: draft.sourceKind,
+    // Free-form references may be absolute paths: never hand those to a client.
+    sourceRef: publicSourceRef(draft.sourceRef),
+    caption: draft.caption,
+    scheduleLocal: draft.scheduleLocal,
+    scheduleUtc: draft.scheduleUtc,
+    timezone: draft.timezone,
+    policyState: draft.policyState,
+    approvedRevision: draft.approvedRevision,
+    updatedAt: draft.updatedAt,
+    images,
+    people: repo.listPersonTags(id),
+    policy: {
+      yellowAssetIds: yellow,
+      redAssetIds: red,
+      unknownAssetIds: unknown,
+      canAddPeople: yellow.length === 0,
+      warnings,
+    },
+  };
+}
+
+/** A reference is only public if it cannot be a filesystem path. */
+export function publicSourceRef(value: string | null): string | null {
+  if (value === null) return null;
+  if (value.includes("/") || value.includes("\\") || value.startsWith("~") || /^[A-Za-z]:/.test(value)) return null;
+  return value;
+}
+
+function requireDraft(repo: Repository, id: string): void {
+  if (!repo.findDraft(id)) throw new AppError(ERROR_CODES.notFound, "draft not found");
+}
+
+function findDerivative(config: AppConfig, assetId: string): string | null {
+  if (!/^as_[0-9a-f-]+$/i.test(assetId)) return null;
+  const dir = join(config.mediaDir, assetId);
+  if (!existsSync(dir)) return null;
+  const file = readdirSync(dir).find((entry) => entry.endsWith(".jpg"));
+  if (!file) return null;
+  const path = join(dir, file);
+  // Never follow a symlink out of the private media directory.
+  const real = realpathSync(path);
+  return real.startsWith(realpathSync(config.mediaDir) + sep) ? real : null;
+}
+
+function draftHasYellow(repo: Repository, draftId: string): boolean {
+  return repo.draftPolicyAssets(draftId).some((asset) => asset.classification === "yellow");
+}
+
+const routes: Route[] = [
+  // ------------------------------------------------------------------ drafts
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/drafts$/,
+    agent: ["draft:read"],
+    handler: ({ res, api }) => {
+      const drafts = api.repo.listDrafts().map((draft) => ({
+        id: draft.id, format: draft.format, status: draft.status, caption: draft.caption,
+        revision: draft.revision, updatedAt: draft.updatedAt,
+      }));
+      sendJson(res, 200, { drafts });
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)$/,
+    agent: ["draft:read"],
+    handler: ({ res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      requireDraft(api.repo, id);
+      const draft = draftProjection(api.repo, id);
+      sendJson(res, 200, draft, { etag: `"${String(draft["revision"])}"` });
+    },
+  },
+  {
+    // Human-only: the agent never edits the draft itself.
+    method: "PATCH",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)$/,
+    handler: async ({ req, res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      const draft = api.repo.getDraft(id);
+      const body = await readJson(req);
+      const ifMatch = req.headers["if-match"];
+      const expected = typeof ifMatch === "string" ? Number(ifMatch.replaceAll('"', "")) : Number.NaN;
+      if (!Number.isFinite(expected)) throw new AppError(ERROR_CODES.validation, "If-Match header required");
+
+      const patch: Record<string, string> = {};
+      if (body["caption"] !== undefined) {
+        if (typeof body["caption"] !== "string") throw new AppError(ERROR_CODES.validation, "caption must be a string");
+        if (draftHasYellow(api.repo, id) && containsHandle(body["caption"])) {
+          throw new AppError(ERROR_CODES.policy, "yellow post must not mention a handle");
+        }
+        patch["caption"] = body["caption"];
+      }
+      if (body["format"] !== undefined) {
+        if (typeof body["format"] !== "string" || !FORMATS.has(body["format"])) {
+          throw new AppError(ERROR_CODES.validation, `unknown format: ${String(body["format"])}`);
+        }
+        patch["format"] = body["format"];
+      }
+      if (body["scheduleLocal"] !== undefined) {
+        if (typeof body["scheduleLocal"] !== "string") throw new AppError(ERROR_CODES.validation, "scheduleLocal must be a string");
+        if (body["scheduleLocal"] === "") {
+          patch["scheduleLocal"] = "";
+          patch["scheduleUtc"] = "";
+        } else {
+          let converted;
+          try {
+            converted = localToUtc(body["scheduleLocal"], draft.timezone);
+          } catch {
+            throw new AppError(ERROR_CODES.validation, "scheduleLocal must be YYYY-MM-DDTHH:mm");
+          }
+          if (converted.issue === "nonexistent") {
+            throw new AppError(ERROR_CODES.validation, "local time does not exist (DST gap)");
+          }
+          if (converted.issue === "ambiguous") {
+            throw new AppError(ERROR_CODES.validation, "local time is ambiguous (DST fold)", {
+              candidates: converted.candidates.map((candidate) => candidate.toISOString()),
+            });
+          }
+          patch["scheduleLocal"] = body["scheduleLocal"];
+          patch["scheduleUtc"] = converted.utc?.toISOString() ?? "";
+        }
+      }
+      const updated = api.repo.updateDraft(id, expected, patch as Parameters<Repository["updateDraft"]>[2]);
+      sendJson(res, 200, draftProjection(api.repo, updated.id), { etag: `"${updated.revision}"` });
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)\/changes$/,
+    agent: ["draft:read"],
+    handler: ({ res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      requireDraft(api.repo, id);
+      const after = Number(url.searchParams.get("after") ?? "0");
+      sendJson(res, 200, api.repo.listChanges(id, Number.isFinite(after) ? after : 0));
+    },
+  },
+
+  // ---------------------------------------------------------------- comments
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)\/comments$/,
+    agent: ["draft:read"],
+    handler: ({ res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      requireDraft(api.repo, id);
+      sendJson(res, 200, { comments: api.repo.listComments(id) });
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)\/comments$/,
+    agent: ["comment:write"],
+    handler: async ({ req, res, api, url, actor }) => {
+      const id = url.pathname.split("/")[4] as string;
+      const draft = api.repo.getDraft(id);
+      const body = await readJson(req);
+      if (typeof body["body"] !== "string" || body["body"].trim() === "") {
+        throw new AppError(ERROR_CODES.validation, "comment body required");
+      }
+      const targetKind = body["targetKind"] ?? "post";
+      if (typeof targetKind !== "string" || !TARGET_KINDS.has(targetKind)) {
+        throw new AppError(ERROR_CODES.validation, `unknown target kind: ${String(targetKind)}`);
+      }
+      const assetId = typeof body["assetId"] === "string" ? body["assetId"] : null;
+      if (targetKind === "image") {
+        if (!assetId) throw new AppError(ERROR_CODES.validation, "image comments need assetId");
+        if (!api.repo.listDraftImages(id).some((image) => image.assetId === assetId)) {
+          throw new AppError(ERROR_CODES.notFound, "image is not part of this draft");
+        }
+      }
+      const replyTo = typeof body["replyTo"] === "string" ? body["replyTo"] : null;
+      if (replyTo && !api.repo.listComments(id).some((comment) => comment.id === replyTo)) {
+        throw new AppError(ERROR_CODES.notFound, "reply target not found");
+      }
+      const comment = api.repo.addComment({
+        draftId: id,
+        targetKind: targetKind as "post" | "image" | "field",
+        body: body["body"],
+        author: actor,
+        origin: actor === "agent" ? "api" : "ui",
+        sourceRevision: draft.revision,
+        assetId,
+        field: typeof body["field"] === "string" ? body["field"] : null,
+        replyTo,
+        idempotencyKey: typeof body["idempotencyKey"] === "string" ? body["idempotencyKey"] : null,
+      });
+      sendJson(res, 201, comment);
+    },
+  },
+
+  // ------------------------------------------------------------- suggestions
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)\/suggestions$/,
+    agent: ["draft:read"],
+    handler: ({ res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      requireDraft(api.repo, id);
+      const rows = api.repo.db
+        .prepare("SELECT id, base_revision, changes_json, status, comment_id, created_at FROM suggestions WHERE draft_id = ? ORDER BY created_at ASC")
+        .all(id) as Record<string, unknown>[];
+      sendJson(res, 200, {
+        suggestions: rows.map((row) => ({
+          id: String(row["id"]), baseRevision: Number(row["base_revision"]),
+          changes: JSON.parse(String(row["changes_json"])),
+          status: String(row["status"]), commentId: row["comment_id"] ?? null,
+        })),
+      });
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)\/suggestions$/,
+    agent: ["suggest:write"],
+    handler: async ({ req, res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      const draft = api.repo.getDraft(id);
+      const body = await readJson(req);
+      if (typeof body["baseRevision"] !== "number") {
+        throw new AppError(ERROR_CODES.validation, "baseRevision required");
+      }
+      const changes = body["changes"];
+      if (changes === null || typeof changes !== "object" || Array.isArray(changes)) {
+        throw new AppError(ERROR_CODES.validation, "changes must be a JSON object");
+      }
+      const commentId = typeof body["commentId"] === "string" ? body["commentId"] : null;
+      if (commentId && !api.repo.listComments(id).some((comment) => comment.id === commentId)) {
+        throw new AppError(ERROR_CODES.notFound, "comment not found in this draft");
+      }
+      if (body["baseRevision"] !== draft.revision) {
+        throw new AppError(ERROR_CODES.conflict, "suggestion base revision is stale", {
+          baseRevision: body["baseRevision"],
+          currentRevision: draft.revision,
+        });
+      }
+      const suggestionId = api.repo.addSuggestion({
+        draftId: id,
+        baseRevision: body["baseRevision"],
+        changes: changes as Record<string, unknown>,
+        commentId,
+      });
+      sendJson(res, 201, api.repo.getSuggestion(suggestionId));
+    },
+  },
+  {
+    // Human-only: an agent never decides on its own suggestion.
+    method: "POST",
+    pattern: /^\/api\/v1\/suggestions\/([^/]+)\/(accept|discard)$/,
+    handler: ({ res, api, url }) => {
+      const [, , , , suggestionId, action] = url.pathname.split("/");
+      if (action === "accept") {
+        const result = acceptSuggestion(api.repo, suggestionId as string);
+        sendJson(res, 200, { draft: draftProjection(api.repo, result.draft.id), applied: result.applied });
+      } else {
+        api.repo.decideSuggestion(suggestionId as string, "discarded");
+        sendJson(res, 200, { ok: true });
+      }
+    },
+  },
+
+  // ------------------------------------------------------------------ images
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)\/reorder$/,
+    handler: async ({ req, res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      const body = await readJson(req);
+      const order = body["orderedAssetIds"];
+      if (!Array.isArray(order) || !order.every((entry): entry is string => typeof entry === "string")) {
+        throw new AppError(ERROR_CODES.validation, "orderedAssetIds required");
+      }
+      sendJson(res, 200, { images: api.repo.reorderDraftImages(id, order) });
+    },
+  },
+  {
+    method: "PATCH",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)\/images\/([^/]+)$/,
+    handler: async ({ req, res, api, url }) => {
+      const parts = url.pathname.split("/");
+      const draftId = parts[4] as string;
+      const assetId = parts[6] as string;
+      const body = await readJson(req);
+      const fields: { altText?: string; cropJson?: string } = {};
+      if (body["altText"] !== undefined) {
+        if (typeof body["altText"] !== "string") throw new AppError(ERROR_CODES.validation, "altText must be a string");
+        if (draftHasYellow(api.repo, draftId) && containsHandle(body["altText"])) {
+          throw new AppError(ERROR_CODES.policy, "yellow post must not mention a handle in alt text");
+        }
+        fields.altText = body["altText"];
+      }
+      if (body["cropJson"] !== undefined) {
+        if (typeof body["cropJson"] !== "string") throw new AppError(ERROR_CODES.validation, "cropJson must be a string");
+        let crop: unknown;
+        try {
+          crop = JSON.parse(body["cropJson"]);
+        } catch {
+          throw new AppError(ERROR_CODES.validation, "cropJson must be valid JSON");
+        }
+        if (crop === null || typeof crop !== "object" || Array.isArray(crop)) {
+          throw new AppError(ERROR_CODES.validation, "cropJson must be a JSON object");
+        }
+        fields.cropJson = body["cropJson"];
+      }
+      sendJson(res, 200, api.repo.setDraftImageFields(draftId, assetId, fields));
+    },
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)\/images\/([^/]+)$/,
+    handler: ({ res, api, url }) => {
+      const parts = url.pathname.split("/");
+      api.repo.removeDraftImage(parts[4] as string, parts[6] as string);
+      sendJson(res, 200, { ok: true });
+    },
+  },
+
+  // ------------------------------------------------------------------ people
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/drafts\/([^/]+)\/people$/,
+    handler: async ({ req, res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      api.repo.getDraft(id);
+      const body = await readJson(req);
+      if (typeof body["handle"] !== "string" || typeof body["role"] !== "string") {
+        throw new AppError(ERROR_CODES.validation, "handle and role required");
+      }
+      if (!PERSON_ROLES.has(body["role"])) {
+        throw new AppError(ERROR_CODES.validation, `unknown person role: ${body["role"]}`);
+      }
+      if (draftHasYellow(api.repo, id)) {
+        throw new AppError(ERROR_CODES.policy, "yellow post must not tag, mention or co-author a person");
+      }
+      const tagId = api.repo.addPersonTag({
+        draftId: id,
+        handle: body["handle"],
+        role: body["role"] as "mention" | "image_tag" | "collaborator",
+        assetId: typeof body["assetId"] === "string" ? body["assetId"] : null,
+        x: typeof body["x"] === "number" ? body["x"] : null,
+        y: typeof body["y"] === "number" ? body["y"] : null,
+        confirmed: body["confirmed"] === true,
+      });
+      sendJson(res, 201, { id: tagId });
+    },
+  },
+  {
+    // Only the human may confirm a public username.
+    method: "PATCH",
+    pattern: /^\/api\/v1\/people\/([^/]+)\/confirm$/,
+    handler: ({ res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      api.repo.confirmPersonTag(id);
+      sendJson(res, 200, api.repo.getPersonTag(id));
+    },
+  },
+  {
+    method: "DELETE",
+    pattern: /^\/api\/v1\/people\/([^/]+)$/,
+    handler: ({ res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      api.repo.removePersonTag(id);
+      sendJson(res, 200, { ok: true });
+    },
+  },
+
+  // ----------------------------------------------------------------- preview
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/media\/([^/]+)\/preview$/,
+    handler: ({ res, api, url }) => {
+      const assetId = url.pathname.split("/")[4] as string;
+      const asset = api.repo.getAsset(assetId);
+      if (asset.classification !== "green" && asset.classification !== "yellow") {
+        throw new AppError(ERROR_CODES.policy, "asset is not allowed for preview");
+      }
+      const file = findDerivative(api.config, assetId);
+      if (!file) throw new AppError(ERROR_CODES.notFound, "preview not found");
+      const bytes = readFileSync(file);
+      res.writeHead(200, {
+        "content-type": "image/jpeg",
+        "content-length": bytes.length,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      res.end(bytes);
+    },
+  },
+
+  // ----------------------------------------------------------------- archive
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/archive\/coverage$/,
+    agent: ["archive:read"],
+    handler: ({ res, api, url }) => {
+      const raw = url.searchParams.get("definition") ?? "own_feed";
+      if (!COVERAGE_DEFINITIONS.has(raw)) {
+        throw new AppError(ERROR_CODES.validation, `unknown coverage definition: ${raw}`);
+      }
+      const rows = computeCoverage(api.repo, { definition: raw as CoverageDefinition });
+      sendJson(res, 200, {
+        rows,
+        summary: {
+          articles: rows.length,
+          covered: rows.filter((row) => row.covered).length,
+          unclear: rows.filter((row) => row.dataQuality !== "ok").length,
+        },
+      });
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/archive\/ideas$/,
+    agent: ["archive:read"],
+    handler: ({ res, api, url }) => {
+      const requested = Number(url.searchParams.get("max") ?? "3");
+      const max = Number.isFinite(requested) && requested > 0 ? Math.min(requested, 50) : 3;
+      const ideas = generateIdeas(ideaArticlesFromArchive(api.repo), {
+        today: new Date(),
+        maxIdeas: max,
+        decisions: loadIdeaDecisions(api.repo),
+      });
+      sendJson(res, 200, { ideas });
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/archive\/links$/,
+    agent: ["archive:read"],
+    handler: ({ res, api }) => {
+      sendJson(res, 200, { links: api.repo.listLinks() });
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/archive\/links$/,
+    agent: ["archive:propose"],
+    handler: async ({ req, res, api, actor }) => {
+      const body = await readJson(req);
+      const kind = body["kind"];
+      if (typeof kind !== "string" || !LINK_KINDS.has(kind)) {
+        throw new AppError(ERROR_CODES.validation, "kind must be article_post or photo_media");
+      }
+      if (typeof body["mediaId"] !== "string" || !api.repo.getMedia(body["mediaId"])) {
+        throw new AppError(ERROR_CODES.notFound, "media not found");
+      }
+      const articleId = typeof body["articleId"] === "string" ? body["articleId"] : null;
+      const assetId = typeof body["assetId"] === "string" ? body["assetId"] : null;
+      if (kind === "article_post" && !articleId) throw new AppError(ERROR_CODES.validation, "articleId required");
+      if (kind === "photo_media" && !assetId) throw new AppError(ERROR_CODES.validation, "assetId required");
+
+      const requestedStatus = typeof body["status"] === "string" ? body["status"] : "proposed";
+      if (!LINK_STATUS.has(requestedStatus)) throw new AppError(ERROR_CODES.validation, "unknown link status");
+      const requestedEvidence = typeof body["evidence"] === "string" ? body["evidence"] : "text";
+      if (!LINK_EVIDENCE.has(requestedEvidence)) throw new AppError(ERROR_CODES.validation, "unknown evidence kind");
+      const evidenceLevel = typeof body["evidenceLevel"] === "number" ? body["evidenceLevel"] : 4;
+      if (![1, 2, 3, 4].includes(evidenceLevel)) throw new AppError(ERROR_CODES.validation, "evidenceLevel must be 1-4");
+
+      if (actor === "agent") {
+        // Agents propose only: never a confirmed link, never manual/own-publish evidence.
+        if (requestedStatus !== "proposed" && requestedStatus !== "recheck") {
+          throw new AppError(ERROR_CODES.policy, "agent may only propose links");
+        }
+        if (requestedEvidence === "manual" || requestedEvidence === "own_publish") {
+          throw new AppError(ERROR_CODES.policy, "agent may not claim manual or own-publish evidence");
+        }
+      }
+
+      const { link, conflicted } = api.repo.upsertLink({
+        kind: kind as "article_post" | "photo_media",
+        articleId,
+        assetId,
+        mediaId: body["mediaId"],
+        status: requestedStatus as "proposed" | "confirmed" | "rejected" | "recheck",
+        evidence: requestedEvidence as "own_publish" | "manual" | "text" | "visual",
+        evidenceLevel,
+        manual: actor === "human" && (requestedStatus === "confirmed" || requestedStatus === "rejected"),
+        provenanceNote: typeof body["provenanceNote"] === "string" ? body["provenanceNote"] : null,
+      });
+      sendJson(res, conflicted ? 409 : 200, { link, conflicted });
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/archive\/matching$/,
+    agent: ["archive:propose"],
+    handler: ({ res, api }) => {
+      sendJson(res, 200, runMatching(api.repo));
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/archive\/sync$/,
+    agent: ["archive:sync"],
+    handler: async ({ req, res, api }) => {
+      if (!api.graph || !api.igUserId) {
+        throw new AppError(ERROR_CODES.unavailable, "no Meta Graph credentials configured for this account (issue #9)");
+      }
+      const body = await readJson(req);
+      if (body["mode"] !== undefined && body["mode"] !== "full" && body["mode"] !== "incremental") {
+        throw new AppError(ERROR_CODES.validation, "mode must be full or incremental");
+      }
+      const summary = await syncInstagram({
+        repo: api.repo,
+        graph: api.graph,
+        accountId: api.accountId ?? "default",
+        igUserId: api.igUserId,
+        mode: body["mode"] === "full" ? "full" : "incremental",
+      });
+      sendJson(res, 200, summary);
+    },
+  },
+];
+
+export async function handleApiRequest(req: IncomingMessage, res: ServerResponse, url: URL, api: ApiContext): Promise<boolean> {
+  const method = req.method ?? "GET";
+  for (const route of routes) {
+    if (!route.pattern.test(url.pathname) || route.method !== method) continue;
+    const ctx: RequestContext = { req, res, url, api, actor: "human" };
+    try {
+      ctx.actor = authenticate(ctx, route);
+      await route.handler(ctx);
+    } catch (error) {
+      if (error instanceof AppError) {
+        const { status, body } = errorBody(error);
+        if (!res.headersSent) sendJson(res, status, body);
+      } else if (!res.headersSent) {
+        sendJson(res, 500, { error: { code: "internal", message: "internal error" } });
+      } else {
+        res.destroy();
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+/** One session token per server start; the page receives it, the cookie carries it. */
+export function newSessionToken(): string {
+  return randomBytes(32).toString("base64url");
+}

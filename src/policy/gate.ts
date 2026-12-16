@@ -64,7 +64,17 @@ export interface GateInput {
   advisor?: NameLeakAdvisor | undefined;
 }
 
-const HANDLE_PATTERN = /(^|[\s.,;:!?()"'])[@＠][A-Za-z0-9._]{2,30}/u;
+/**
+ * Conservative yellow-rule handle detector: any @ / ＠ followed by 1-30
+ * username characters, regardless of surrounding text (also `Danke@team`
+ * or a single-character `@a`). Email-like strings count too on yellow:
+ * false positives are preferred over a leaked name in a sensitive post.
+ */
+export const HANDLE_PATTERN = /[@＠][A-Za-z0-9._]{1,30}/u;
+
+export function containsHandle(value: string): boolean {
+  return HANDLE_PATTERN.test(value);
+}
 
 export function evaluatePublishGate(input: GateInput): GateResult {
   const blockers: GateBlocker[] = [];
@@ -144,7 +154,7 @@ export function evaluatePublishGate(input: GateInput): GateResult {
         message: "yellow post must not tag, mention or co-author a person",
       });
     }
-    if (HANDLE_PATTERN.test(post.caption)) {
+    if (containsHandle(post.caption)) {
       blockers.push({
         code: "yellow_identifying_handle",
         message: "yellow post caption contains a handle",

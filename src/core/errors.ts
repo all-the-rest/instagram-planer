@@ -1,6 +1,7 @@
 /** Stable error codes are part of the CLI/API contract. */
 export const ERROR_CODES = {
   usage: "usage",
+  unauthorized: "unauthorized",
   notFound: "not_found",
   conflict: "conflict",
   validation: "validation",
@@ -27,6 +28,7 @@ export class AppError extends Error {
 /** Stable process exit codes per error class. */
 export const EXIT_CODES: Record<ErrorCode, number> = {
   usage: 2,
+  unauthorized: 9,
   validation: 3,
   not_found: 4,
   conflict: 5,

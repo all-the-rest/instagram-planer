@@ -1,13 +1,26 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { AppConfig } from "../core/config.ts";
+import type { GraphClient } from "../archive/meta-graph.ts";
+import type { Repository } from "../store/repository.ts";
 import { renderIndex } from "./ui.ts";
+import { handleApiRequest, newSessionToken, type AgentToken } from "./routes.ts";
 
 export interface AppServerOptions {
   config: AppConfig;
+  /** When present, the local draft/archive API is served. */
+  repo?: Repository;
   /** Host is always loopback; the control server is never tunnelled. */
   host?: string;
   port?: number;
+  /** Fixed token for tests; otherwise one is generated per server start. */
+  sessionToken?: string;
+  /** Operator-issued capability tokens for the agent (never for the human UI). */
+  agentTokens?: Map<string, AgentToken>;
+  /** Meta Graph access for archive sync (only when credentials exist). */
+  graph?: GraphClient;
+  igUserId?: string;
+  accountId?: string;
 }
 
 export interface RunningAppServer {
@@ -39,17 +52,18 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
  * added with the agent API).
  */
 export function createAppServer(options: AppServerOptions): RunningAppServer {
-  const host = options.host ?? "127.0.0.1";
+  const sessionToken = options.sessionToken ?? newSessionToken();
   const routes: Route[] = [
     {
       method: "GET",
       path: "/",
       handler: (_req, res) => {
-        const html = renderIndex();
+        const html = renderIndex({ sessionToken });
         res.writeHead(200, {
           "content-type": "text/html; charset=utf-8",
           "content-length": Buffer.byteLength(html),
           "cache-control": "no-store",
+          "set-cookie": `igplan_session=${sessionToken}; HttpOnly; SameSite=Strict; Path=/`,
         });
         res.end(html);
       },
@@ -58,7 +72,7 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
       method: "GET",
       path: "/api/health",
       handler: (_req, res) => {
-        sendJson(res, 200, { ok: true, dataDir: options.config.dataDir });
+        sendJson(res, 200, { ok: true });
       },
     },
   ];
@@ -70,6 +84,20 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
       return;
     }
     const url = new URL(req.url ?? "/", `http://${hostHeader}`);
+    if (url.pathname.startsWith("/api/v1/") && options.repo) {
+      void handleApiRequest(req, res, url, {
+        repo: options.repo,
+        config: options.config,
+        sessionToken,
+        ...(options.agentTokens === undefined ? {} : { agentTokens: options.agentTokens }),
+        ...(options.graph === undefined ? {} : { graph: options.graph }),
+        ...(options.igUserId === undefined ? {} : { igUserId: options.igUserId }),
+        ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
+      }).then((handled) => {
+        if (!handled) sendJson(res, 404, { error: { code: "not_found", message: "no such route" } });
+      });
+      return;
+    }
     const route = routes.find((r) => r.method === req.method && r.path === url.pathname);
     if (!route) {
       sendJson(res, 404, { error: { code: "not_found", message: "no such route" } });

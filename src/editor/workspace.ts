@@ -1,4 +1,5 @@
 import { AppError, ERROR_CODES } from "../core/errors.ts";
+import { containsHandle } from "../policy/gate.ts";
 import type { Draft, Repository } from "../store/repository.ts";
 
 /**
@@ -27,7 +28,8 @@ export interface ApplySuggestionResult {
 /**
  * Apply an accepted field-level suggestion. The whole-draft replacement is
  * deliberately impossible: only known fields are written, against the
- * suggestion's base revision.
+ * suggestion's base revision. Everything is validated before the first write,
+ * so a failed accept never leaves a half-applied draft.
  */
 export function acceptSuggestion(repo: Repository, suggestionId: string): ApplySuggestionResult {
   const suggestion = repo.getSuggestion(suggestionId);
@@ -43,35 +45,85 @@ export function acceptSuggestion(repo: Repository, suggestionId: string): ApplyS
     });
   }
 
-  const changes = JSON.parse(suggestion.changesJson) as Record<string, unknown>;
-  const applied: string[] = [];
+  let changes: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(suggestion.changesJson);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+    changes = parsed as Record<string, unknown>;
+  } catch {
+    repo.decideSuggestion(suggestionId, "discarded");
+    throw new AppError(ERROR_CODES.validation, "suggestion changes are not a JSON object");
+  }
 
-  const textFields = ["caption"] as const;
-  for (const field of textFields) {
-    const value = changes[field];
-    if (typeof value === "string") {
-      repo.updateDraft(draft.id, draft.revision, { [field]: value });
-      applied.push(field);
+  // ---- validate the complete change set before writing anything
+  const existing = repo.listDraftImages(draft.id);
+  const existingIds = existing.map((image) => image.assetId);
+  const existingSet = new Set(existingIds);
+
+  const caption = changes["caption"];
+  if (caption !== undefined && typeof caption !== "string") {
+    throw new AppError(ERROR_CODES.validation, "caption must be a string");
+  }
+
+  let order: string[] | null = null;
+  if (changes["order"] !== undefined) {
+    const wanted = changes["order"];
+    if (!Array.isArray(wanted) || !wanted.every((id): id is string => typeof id === "string")) {
+      throw new AppError(ERROR_CODES.validation, "order must be a list of asset IDs");
+    }
+    const sortedWanted = [...wanted].sort();
+    const sortedExisting = [...existingIds].sort();
+    if (sortedWanted.length !== sortedExisting.length || sortedWanted.some((id, i) => id !== sortedExisting[i])) {
+      throw new AppError(ERROR_CODES.validation, "order must be a permutation of the draft images");
+    }
+    order = wanted;
+  }
+
+  const altTexts: [string, string][] = [];
+  if (changes["altTexts"] !== undefined) {
+    const raw = changes["altTexts"];
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new AppError(ERROR_CODES.validation, "altTexts must be an object");
+    }
+    for (const [assetId, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof value !== "string") throw new AppError(ERROR_CODES.validation, `alt text for ${assetId} must be a string`);
+      if (!existingSet.has(assetId)) throw new AppError(ERROR_CODES.notFound, `image ${assetId} is not in the draft`);
+      altTexts.push([assetId, value]);
     }
   }
 
-  const order = changes["order"];
-  if (Array.isArray(order) && order.every((id): id is string => typeof id === "string")) {
+  if (caption === undefined && order === null && altTexts.length === 0) {
+    throw new AppError(ERROR_CODES.validation, "suggestion had no applicable fields");
+  }
+
+  // Yellow is post-wide: a suggestion must never reintroduce a handle through
+  // a caption or alt text. Validate here, before any write, and leave the
+  // suggestion proposed so a human can fix the draft and retry the accept.
+  if (repo.draftPolicyAssets(draft.id).some((asset) => asset.classification === "yellow")) {
+    if (typeof caption === "string" && containsHandle(caption)) {
+      throw new AppError(ERROR_CODES.policy, "yellow post must not mention a handle in the caption");
+    }
+    if (altTexts.some(([, value]) => containsHandle(value))) {
+      throw new AppError(ERROR_CODES.policy, "yellow post must not mention a handle in alt text");
+    }
+  }
+
+  // ---- apply; caption last so a CAS failure cannot follow a text change
+  const applied: string[] = [];
+  if (order) {
     repo.reorderDraftImages(draft.id, order);
     applied.push("order");
   }
-
-  const altTexts = changes["altTexts"];
-  if (altTexts && typeof altTexts === "object") {
-    for (const [assetId, value] of Object.entries(altTexts as Record<string, unknown>)) {
-      if (typeof value === "string") {
-        repo.setDraftImageFields(draft.id, assetId, { altText: value });
-        applied.push(`altText:${assetId}`);
-      }
-    }
+  for (const [assetId, value] of altTexts) {
+    repo.setDraftImageFields(draft.id, assetId, { altText: value });
+    applied.push(`altText:${assetId}`);
+  }
+  if (typeof caption === "string") {
+    const current = repo.getDraft(draft.id);
+    repo.updateDraft(draft.id, current.revision, { caption });
+    applied.push("caption");
   }
 
-  if (applied.length === 0) throw new AppError(ERROR_CODES.validation, "suggestion had no applicable fields");
   repo.decideSuggestion(suggestionId, "accepted");
   return { draft: repo.getDraft(draft.id), applied };
 }

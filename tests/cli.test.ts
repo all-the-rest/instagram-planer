@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -74,6 +74,76 @@ test("ingest summary is anonymous; private list shows the original name", async 
     const diagnosis = await cli(["private", "diagnose", "--data-dir", dataDir, "--json"]);
     const rows = JSON.parse(diagnosis.stdout) as { classification: string; count: number }[];
     assert.equal(rows[0]?.classification, "yellow");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("serve activates the operator agent token from the environment", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-serve-env-"));
+  const child = spawn(process.execPath, ["src/cli.ts", "serve", "--data-dir", join(dir, "data")], {
+    env: { ...process.env, IGPLAN_AGENT_TOKEN: "cli-agent-token" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    const url = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("serve did not print its URL")), 10_000);
+      let stdout = "";
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString();
+        const match = /Local review: (http:\/\/\S+)/.exec(stdout);
+        if (match) {
+          clearTimeout(timer);
+          resolve(match[1] as string);
+        }
+      });
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`serve exited early (${code})`));
+      });
+    });
+    const authorized = await fetch(`${url}/api/v1/drafts`, {
+      headers: { authorization: "Bearer cli-agent-token" },
+    });
+    assert.equal(authorized.status, 200);
+    const anonymous = await fetch(`${url}/api/v1/drafts`);
+    assert.equal(anonymous.status, 401);
+    const humanOnly = await fetch(`${url}/api/v1/drafts/dr_missing`, {
+      method: "PATCH",
+      headers: { authorization: "Bearer cli-agent-token", "content-type": "application/json", "if-match": '"1"' },
+      body: JSON.stringify({ caption: "hijack" }),
+    });
+    assert.equal(humanOnly.status, 403);
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 5_000);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("serve rejects malformed IGPLAN_AGENT_TOKENS at startup", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-serve-bad-env-"));
+  try {
+    let code = 0;
+    let stderr = "";
+    try {
+      await run(process.execPath, ["src/cli.ts", "serve", "--data-dir", join(dir, "data")], {
+        env: { ...process.env, IGPLAN_AGENT_TOKENS: "{" },
+      });
+    } catch (error) {
+      const e = error as { code?: number; stderr?: string };
+      code = e.code ?? 1;
+      stderr = e.stderr ?? "";
+    }
+    assert.equal(code, 2);
+    assert.match(stderr, /IGPLAN_AGENT_TOKENS/);
+    assert.equal(stderr.includes("{"), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

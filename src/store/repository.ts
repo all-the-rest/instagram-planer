@@ -684,6 +684,122 @@ export class Repository {
     });
   }
 
+  // ----------------------------------------------------------- person tags
+
+  addPersonTag(input: {
+    draftId: string;
+    assetId?: string | null;
+    handle: string;
+    role: "mention" | "image_tag" | "collaborator";
+    x?: number | null;
+    y?: number | null;
+    confirmed?: boolean;
+  }): string {
+    const draft = this.getDraft(input.draftId);
+    if (!["mention", "image_tag", "collaborator"].includes(input.role)) {
+      throw new AppError(ERROR_CODES.validation, `unknown person role: ${String(input.role)}`);
+    }
+    const handle = input.handle.replace(/^@/, "").trim();
+    // Only a public, syntactically valid Instagram username may ever be linked.
+    if (!/^[A-Za-z0-9._]{1,30}$/.test(handle)) {
+      throw new AppError(ERROR_CODES.validation, "handle is not a valid public username");
+    }
+    if (input.role === "image_tag") {
+      if (input.assetId == null || input.x == null || input.y == null) {
+        throw new AppError(ERROR_CODES.validation, "image tags need assetId, x and y");
+      }
+      if (input.x < 0 || input.x > 1 || input.y < 0 || input.y > 1) {
+        throw new AppError(ERROR_CODES.validation, "tag coordinates must be between 0 and 1");
+      }
+      const inDraft = this.db
+        .prepare("SELECT 1 AS ok FROM draft_images WHERE draft_id = ? AND asset_id = ?")
+        .get(input.draftId, input.assetId);
+      if (!inDraft) throw new AppError(ERROR_CODES.notFound, "tagged image is not part of this draft");
+    } else if (input.assetId != null) {
+      throw new AppError(ERROR_CODES.validation, "only image tags may reference an image");
+    }
+    if (input.role === "collaborator") {
+      // Stories do not support collaborators (verified Meta API limit).
+      if (draft.format === "story") {
+        throw new AppError(ERROR_CODES.policy, "stories do not support collaborators");
+      }
+      const row = this.db
+        .prepare("SELECT COUNT(*) AS c FROM person_tags WHERE draft_id = ? AND role = 'collaborator'")
+        .get(input.draftId);
+      if (row && Number(row["c"]) >= 3) {
+        throw new AppError(ERROR_CODES.policy, "at most three collaborators per post");
+      }
+    }
+    const id = newPrefixedId("pt");
+    this.db
+      .prepare(
+        `INSERT INTO person_tags (id, draft_id, asset_id, handle, role, x, y, confirmed, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id, input.draftId, input.assetId ?? null, handle, input.role,
+        input.x ?? null, input.y ?? null, input.confirmed ? 1 : 0, now(),
+      );
+    this.addEvent(input.draftId, "draft.person_added", { id, role: input.role }, draft.revision);
+    return id;
+  }
+
+  getPersonTag(id: string): { id: string; draftId: string; handle: string; role: string; confirmed: boolean } {
+    const row = this.db.prepare("SELECT * FROM person_tags WHERE id = ?").get(id);
+    if (!row) throw new AppError(ERROR_CODES.notFound, `person tag not found: ${id}`);
+    return {
+      id: str(row, "id"),
+      draftId: str(row, "draft_id"),
+      handle: str(row, "handle"),
+      role: str(row, "role"),
+      confirmed: Number(row["confirmed"]) === 1,
+    };
+  }
+
+  /** The human confirms a public username at most once; the gate counts only confirmed tags. */
+  confirmPersonTag(id: string): void {
+    const tag = this.getPersonTag(id);
+    if (tag.confirmed) return;
+    this.db.prepare("UPDATE person_tags SET confirmed = 1 WHERE id = ?").run(id);
+    this.addEvent(tag.draftId, "draft.person_confirmed", { id }, this.getDraft(tag.draftId).revision);
+  }
+
+  listPersonTags(draftId: string): {
+    id: string; assetId: string | null; handle: string; role: string; x: number | null; y: number | null; confirmed: boolean;
+  }[] {
+    const rows = this.db
+      .prepare("SELECT * FROM person_tags WHERE draft_id = ? ORDER BY created_at ASC")
+      .all(draftId) as Row[];
+    return rows.map((row) => ({
+      id: str(row, "id"),
+      assetId: optStr(row, "asset_id"),
+      handle: str(row, "handle"),
+      role: str(row, "role"),
+      x: row["x"] == null ? null : Number(row["x"]),
+      y: row["y"] == null ? null : Number(row["y"]),
+      confirmed: Number(row["confirmed"]) === 1,
+    }));
+  }
+
+  removePersonTag(id: string): void {
+    const tag = this.getPersonTag(id);
+    this.db.prepare("DELETE FROM person_tags WHERE id = ?").run(id);
+    this.addEvent(tag.draftId, "draft.person_removed", { id }, null);
+  }
+
+  /** Asset classifications of every image in the draft; drives post-wide policy. */
+  draftPolicyAssets(draftId: string): { assetId: string; classification: string }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT di.asset_id AS asset_id, a.classification AS classification
+         FROM draft_images di JOIN assets a ON a.id = di.asset_id
+         WHERE di.draft_id = ? ORDER BY di.position ASC`,
+      )
+      .all(draftId) as Row[];
+    return rows.map((row) => ({ assetId: str(row, "asset_id"), classification: str(row, "classification") }));
+  }
+
+
   // -------------------------------------------------------------- comments
 
   addComment(input: {
@@ -782,7 +898,15 @@ export class Repository {
   }
 
   decideSuggestion(id: string, decision: "accepted" | "discarded"): void {
-    this.db.prepare("UPDATE suggestions SET status = ?, decided_at = ? WHERE id = ? AND status = 'proposed'").run(decision, now(), id);
+    this.transaction(() => {
+      const suggestion = this.getSuggestion(id);
+      const result = this.db
+        .prepare("UPDATE suggestions SET status = ?, decided_at = ? WHERE id = ? AND status = 'proposed'")
+        .run(decision, now(), id);
+      if (Number(result.changes) === 1) {
+        this.addEvent(suggestion.draftId, `suggestion.${decision}`, { suggestionId: id }, this.getDraft(suggestion.draftId).revision);
+      }
+    });
   }
 
   // ----------------------------------------------------------------- links

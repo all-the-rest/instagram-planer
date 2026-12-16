@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { AppError, EXIT_CODES, ERROR_CODES } from "./core/errors.ts";
 import { resolveConfig } from "./core/config.ts";
 import { startAppServer } from "./app/server.ts";
+import type { AgentToken } from "./app/routes.ts";
+import { HttpGraphClient } from "./archive/meta-graph.ts";
 import { openDatabase } from "./store/db.ts";
 import { Repository } from "./store/repository.ts";
 import { ReferenceProtectPlugin } from "./policy/reference-plugin.ts";
@@ -26,6 +28,14 @@ Commands
 Options
   --data-dir <path>    Override the local data directory
   --json               Machine-readable output
+
+serve environment (values are operator secrets, never logged)
+  IGPLAN_AGENT_TOKEN       One bearer token with all six agent capabilities
+  IGPLAN_AGENT_TOKENS      JSON object mapping bearer tokens to capability arrays;
+                           takes precedence over IGPLAN_AGENT_TOKEN
+  IGPLAN_IG_USER_ID        Meta IG user id; enable sync with the next variable
+  IGPLAN_META_ACCESS_TOKEN Meta Graph access token (requires IGPLAN_IG_USER_ID)
+  IGPLAN_ACCOUNT_ID        Account id for sync (default "default")
 `;
 
 interface ParsedArgs {
@@ -62,6 +72,39 @@ function stringFlag(args: ParsedArgs, name: string): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+const ALL_AGENT_CAPABILITIES = [
+  "draft:read", "comment:write", "suggest:write",
+  "archive:read", "archive:propose", "archive:sync",
+];
+
+/** Operator-issued capability tokens. Never logs token values, even on error. */
+function agentTokensFromEnv(): Map<string, AgentToken> {
+  const json = process.env["IGPLAN_AGENT_TOKENS"];
+  if (json !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(json);
+    } catch {
+      throw new AppError(ERROR_CODES.usage, "IGPLAN_AGENT_TOKENS must be valid JSON");
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new AppError(ERROR_CODES.usage, "IGPLAN_AGENT_TOKENS must be an object");
+    }
+    const tokens = new Map<string, AgentToken>();
+    for (const [token, capabilities] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!Array.isArray(capabilities) || !capabilities.every((capability) => typeof capability === "string")) {
+        throw new AppError(ERROR_CODES.usage, "IGPLAN_AGENT_TOKENS capabilities must be string arrays");
+      }
+      tokens.set(token, { capabilities: capabilities as string[] });
+    }
+    return tokens;
+  }
+  const token = process.env["IGPLAN_AGENT_TOKEN"];
+  return token === undefined || token === ""
+    ? new Map()
+    : new Map([[token, { capabilities: [...ALL_AGENT_CAPABILITIES] }]]);
+}
+
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   const json = args.flags.get("json") === true;
@@ -70,10 +113,27 @@ async function main(argv: string[]): Promise<number> {
     case "serve": {
       const dataDir = stringFlag(args, "data-dir");
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
-      const running = await startAppServer({ config });
+      const agentTokens = agentTokensFromEnv();
+      const igUserId = process.env["IGPLAN_IG_USER_ID"];
+      const metaToken = process.env["IGPLAN_META_ACCESS_TOKEN"];
+      const graph = igUserId && metaToken
+        ? new HttpGraphClient("https://graph.facebook.com/v21.0", metaToken)
+        : undefined;
+      const db = openDatabase(config.databasePath);
+      const repo = new Repository(db);
+      const running = await startAppServer({
+        config,
+        repo,
+        agentTokens,
+        ...(graph === undefined || igUserId === undefined ? {} : { graph, igUserId }),
+        accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",
+      });
       process.stdout.write(`Local review: ${running.url}\n`);
       const shutdown = (): void => {
-        void running.close().then(() => process.exit(0));
+        void running.close().then(() => {
+          db.close();
+          process.exit(0);
+        });
       };
       process.once("SIGINT", shutdown);
       process.once("SIGTERM", shutdown);
