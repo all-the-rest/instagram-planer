@@ -214,6 +214,95 @@ export class Repository {
     return { events, nextCursor: last ? last.seq : afterSeq, staleCursor };
   }
 
+  // ------------------------------------------------------- instagram media
+
+  /**
+   * Insert or refresh one Instagram medium by its stable external ID.
+   * IDs are always strings. Full paging URLs/tokens are never stored.
+   */
+  upsertMedia(input: {
+    id: string;
+    accountId: string;
+    mediaType: string;
+    productType?: string | null;
+    caption?: string | null;
+    timestampUtc: string;
+    permalink?: string | null;
+    origin: "own" | "collaboration" | "export" | "manual";
+    parentId?: string | null;
+    childPosition?: number | null;
+    lastSeenAt?: string;
+  }): { created: boolean } {
+    const existing = this.db.prepare("SELECT id FROM instagram_media WHERE id = ?").get(input.id);
+    const timestamp = now();
+    if (!existing) {
+      this.db
+        .prepare(
+          `INSERT INTO instagram_media (id, account_id, media_type, product_type, caption, timestamp_utc, permalink,
+             origin, parent_id, child_position, last_seen_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.id,
+          input.accountId,
+          input.mediaType,
+          input.productType ?? null,
+          input.caption ?? null,
+          input.timestampUtc,
+          input.permalink ?? null,
+          input.origin,
+          input.parentId ?? null,
+          input.childPosition ?? null,
+          input.lastSeenAt ?? timestamp,
+          timestamp,
+        );
+      return { created: true };
+    }
+    this.db
+      .prepare(
+        `UPDATE instagram_media SET media_type = ?, product_type = ?, caption = ?, timestamp_utc = ?, permalink = ?,
+           origin = ?, parent_id = ?, child_position = ?, last_seen_at = ? WHERE id = ?`,
+      )
+      .run(
+        input.mediaType,
+        input.productType ?? null,
+        input.caption ?? null,
+        input.timestampUtc,
+        input.permalink ?? null,
+        input.origin,
+        input.parentId ?? null,
+        input.childPosition ?? null,
+        input.lastSeenAt ?? timestamp,
+        input.id,
+      );
+    return { created: false };
+  }
+
+  getMedia(id: string): Record<string, unknown> | null {
+    return (this.db.prepare("SELECT * FROM instagram_media WHERE id = ?").get(id) as Row | undefined) ?? null;
+  }
+
+  listMedia(filter: { origin?: string; parentId?: string } = {}): Record<string, unknown>[] {
+    const where: string[] = [];
+    const values: string[] = [];
+    if (filter.origin) {
+      where.push("origin = ?");
+      values.push(filter.origin);
+    }
+    if (filter.parentId) {
+      where.push("parent_id = ?");
+      values.push(filter.parentId);
+    }
+    return this.db
+      .prepare(`SELECT * FROM instagram_media ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY timestamp_utc ASC`)
+      .all(...values) as Record<string, unknown>[];
+  }
+
+  countMedia(): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS c FROM instagram_media").get();
+    return row ? Number(row["c"]) : 0;
+  }
+
   // --------------------------------------------------------------- volumes
 
   /** Register or find a source volume by stable identity, not by name. */
