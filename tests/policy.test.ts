@@ -1,0 +1,247 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { hasNameMarker, isRedName, isYellowName } from "../src/policy/filename.ts";
+import { ReferenceProtectPlugin } from "../src/policy/reference-plugin.ts";
+import type { AssetCandidate, ExportProfile } from "../src/policy/contract.ts";
+import { evaluatePublishGate, type GateInput, type YellowConfirmation } from "../src/policy/gate.ts";
+import type { EligibilityDecision } from "../src/policy/contract.ts";
+
+const profile: ExportProfile = {
+  id: "test-profile",
+  version: "1",
+  redLabels: ["Rot", "Red"],
+  yellowLabels: ["Gelb", "Yellow"],
+  confirmed: true,
+};
+
+function asset(filename: string, labels: string[] = [], provenanceKnown = true): AssetCandidate {
+  return {
+    assetId: "as_test",
+    filename,
+    metadataLabels: () => labels,
+    provenanceKnown,
+  };
+}
+
+function decision(classification: EligibilityDecision["classification"], assetId = "as_test"): EligibilityDecision {
+  return {
+    assetId,
+    classification,
+    reasonCode: "test",
+    policyVersion: "1:test-profile@1",
+    pluginId: "reference-protect",
+  };
+}
+
+// ---------------------------------------------------------------- filenames
+
+test("red filename variants are detected", () => {
+  for (const name of [
+    "motiv-Rot.jpg",
+    "motiv-ROT-2.JPEG",
+    "motiv–rot–02.jpg",
+    "IMG_Red_01.jpg",
+    "motiv-rot-extra.final.jpg",
+    "Motiv‐ＲＯＴ‐01.jpg",
+  ]) {
+    assert.equal(isRedName(name), true, name);
+  }
+});
+
+test("substrings that are not a marker token do not block", () => {
+  assert.equal(isRedName("Brot.jpg"), false);
+  assert.equal(isRedName("Rotwein-01.jpg"), false);
+  assert.equal(isYellowName("Gelände.jpg"), false);
+});
+
+test("yellow filename detected, marker independent of extension", () => {
+  assert.equal(isYellowName("motiv-gelb-02.jpg"), true);
+  assert.equal(isYellowName("motiv-YELLOW.jpg"), true);
+  assert.equal(hasNameMarker("a-Gelb-b-c.JPG", "gelb"), true);
+});
+
+// ------------------------------------------------------------------ plugin
+
+test("red filename blocks before metadata is ever read", () => {
+  let called = false;
+  const plugin = new ReferenceProtectPlugin(profile);
+  const result = plugin.evaluate({
+    assetId: "as_1",
+    filename: "motiv-Rot.jpg",
+    metadataLabels: () => {
+      called = true;
+      return ["Rot"];
+    },
+    provenanceKnown: true,
+  });
+  assert.equal(result.classification, "red");
+  assert.equal(result.reasonCode, "filename_red");
+  assert.equal(called, false);
+});
+
+test("embedded red blocks even with neutral filename", () => {
+  const plugin = new ReferenceProtectPlugin(profile);
+  assert.equal(plugin.evaluate(asset("neutral.jpg", ["Red"])).classification, "red");
+  assert.equal(plugin.evaluate(asset("neutral.jpg", ["rot"])).classification, "red");
+});
+
+test("red wins over yellow in any combination", () => {
+  const plugin = new ReferenceProtectPlugin(profile);
+  assert.equal(plugin.evaluate(asset("motiv-gelb.jpg", ["Rot"])).classification, "red");
+  assert.equal(plugin.evaluate(asset("motiv-rot.jpg", ["Gelb"])).classification, "red");
+});
+
+test("unknown provenance is held", () => {
+  const plugin = new ReferenceProtectPlugin(profile);
+  assert.equal(plugin.evaluate(asset("neutral.jpg", [], false)).classification, "unknown");
+});
+
+test("unconfirmed export profile can never be green", () => {
+  const plugin = new ReferenceProtectPlugin({ ...profile, confirmed: false });
+  const result = plugin.evaluate(asset("neutral.jpg", []));
+  assert.equal(result.classification, "unknown");
+  assert.equal(result.reasonCode, "export_profile_unconfirmed");
+  // red from the filename still wins over the unconfirmed profile
+  assert.equal(plugin.evaluate(asset("motiv-Rot.jpg", [])).classification, "red");
+});
+
+test("confirmed profile with no marker is a normal candidate", () => {
+  const plugin = new ReferenceProtectPlugin(profile);
+  assert.equal(plugin.evaluate(asset("neutral.jpg", [])).classification, "green");
+});
+
+test("unreadable metadata is held privately", () => {
+  const plugin = new ReferenceProtectPlugin(profile);
+  const result = plugin.evaluate({
+    assetId: "as_1",
+    filename: "neutral.jpg",
+    metadataLabels: () => {
+      throw new Error("damaged");
+    },
+    provenanceKnown: true,
+  });
+  assert.equal(result.classification, "unknown");
+});
+
+test("policy version changes with the profile version", () => {
+  const a = new ReferenceProtectPlugin(profile);
+  const b = new ReferenceProtectPlugin({ ...profile, version: "2" });
+  assert.notEqual(a.evaluate(asset("x.jpg", [])).policyVersion, b.evaluate(asset("x.jpg", [])).policyVersion);
+});
+
+// -------------------------------------------------------------------- gate
+
+function post(overrides: Partial<GateInput["post"]> = {}): GateInput["post"] {
+  return { draftId: "dr_1", revision: 3, caption: "Ein Spielbericht", altTexts: ["Alt"], personTags: [], ...overrides };
+}
+
+function confirmation(overrides: Partial<YellowConfirmation> = {}): YellowConfirmation {
+  return {
+    confirmedAt: "2026-12-16T10:00:00Z",
+    confirmedBy: "human",
+    draftId: "dr_1",
+    revision: 3,
+    assetVersions: { as_test: "1:test-profile@1" },
+    statement: "no_depicted_person_named",
+    ...overrides,
+  };
+}
+
+test("green post is allowed", () => {
+  const result = evaluatePublishGate({ decisions: [decision("green")], post: post() });
+  assert.equal(result.allowed, true);
+  assert.equal(result.state, "green");
+});
+
+test("red and unknown assets block", () => {
+  const red = evaluatePublishGate({ decisions: [decision("red")], post: post() });
+  assert.equal(red.allowed, false);
+  assert.equal(red.blockers[0]?.code, "asset_red");
+  const unknown = evaluatePublishGate({ decisions: [decision("unknown")], post: post() });
+  assert.equal(unknown.allowed, false);
+  assert.equal(unknown.blockers[0]?.code, "asset_unknown");
+});
+
+test("yellow requires manual confirmation, then allows", () => {
+  const without = evaluatePublishGate({ decisions: [decision("yellow")], post: post() });
+  assert.equal(without.allowed, false);
+  assert.equal(without.needsManualConfirmation, true);
+  assert.ok(without.blockers.some((b) => b.code === "yellow_confirmation_required"));
+
+  const withConfirmation = evaluatePublishGate({
+    decisions: [decision("yellow")],
+    post: post(),
+    yellowConfirmation: confirmation(),
+  });
+  assert.equal(withConfirmation.allowed, true);
+});
+
+test("stale yellow confirmation (revision or asset version) is rejected", () => {
+  const staleRevision = evaluatePublishGate({
+    decisions: [decision("yellow")],
+    post: post(),
+    yellowConfirmation: confirmation({ revision: 2 }),
+  });
+  assert.equal(staleRevision.allowed, false);
+  assert.ok(staleRevision.blockers.some((b) => b.code === "yellow_confirmation_stale"));
+
+  const staleVersion = evaluatePublishGate({
+    decisions: [decision("yellow")],
+    post: post(),
+    yellowConfirmation: confirmation({ assetVersions: { as_test: "old" } }),
+  });
+  assert.equal(staleVersion.allowed, false);
+});
+
+test("yellow post with person tags, collaborators or handle is blocked", () => {
+  for (const tags of [
+    [{ handle: "person", role: "image_tag" as const, assetId: "as_test" }],
+    [{ handle: "person", role: "collaborator" as const }],
+    [{ handle: "person", role: "mention" as const }],
+  ]) {
+    const result = evaluatePublishGate({
+      decisions: [decision("yellow")],
+      post: post({ personTags: tags }),
+      yellowConfirmation: confirmation(),
+    });
+    assert.equal(result.allowed, false);
+  }
+  const handle = evaluatePublishGate({
+    decisions: [decision("yellow")],
+    post: post({ caption: "Danke @max.mustermann" }),
+    yellowConfirmation: confirmation(),
+  });
+  assert.equal(handle.allowed, false);
+});
+
+test("advisory name leak blocks despite manual confirmation", () => {
+  const result = evaluatePublishGate({
+    decisions: [decision("yellow")],
+    post: post(),
+    yellowConfirmation: confirmation(),
+    advisor: { check: () => ({ suspectedNameLeak: true, reasons: ["caption names a person"] }) },
+  });
+  assert.equal(result.allowed, false);
+  assert.ok(result.blockers.some((b) => b.code === "yellow_advisor_flag"));
+});
+
+test("an agent-supplied allowed boolean is ignored", () => {
+  const forged = {
+    decisions: [decision("red")],
+    post: post(),
+    allowed: true,
+    approved: true,
+  } as unknown as GateInput;
+  const result = evaluatePublishGate(forged);
+  assert.equal(result.allowed, false);
+});
+
+test("stale policy decision is detected against expected versions", () => {
+  const result = evaluatePublishGate({
+    decisions: [decision("green")],
+    post: post(),
+    expectedVersions: { as_test: "older-version" },
+  });
+  assert.equal(result.allowed, false);
+  assert.ok(result.blockers.some((b) => b.code === "stale_policy"));
+});
