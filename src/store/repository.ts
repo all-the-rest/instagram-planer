@@ -1050,6 +1050,48 @@ export class Repository {
     return rows.map((row) => this.getJob(str(row, "id")));
   }
 
+  listJobs(filter: { draftId?: string } = {}): PublishJob[] {
+    const rows = filter.draftId
+      ? (this.db.prepare("SELECT id FROM publish_jobs WHERE draft_id = ? ORDER BY created_at ASC").all(filter.draftId) as Row[])
+      : (this.db.prepare("SELECT id FROM publish_jobs ORDER BY created_at ASC").all() as Row[]);
+    return rows.map((row) => this.getJob(str(row, "id")));
+  }
+
+  // --------------------------------------------------- format availability
+
+  setFormatAvailability(
+    articleId: string,
+    format: string,
+    state: "eligible" | "omitted" | "deferred" | "rights_open" | "blocked",
+    options: { untilDate?: string | null; note?: string | null } = {},
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO format_availability (article_id, format, state, until_date, note) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(article_id, format) DO UPDATE SET state = excluded.state, until_date = excluded.until_date, note = excluded.note`,
+      )
+      .run(articleId, format, state, options.untilDate ?? null, options.note ?? null);
+  }
+
+  listFormatAvailability(articleId: string): { format: string; state: string; untilDate: string | null; note: string | null }[] {
+    const rows = this.db
+      .prepare("SELECT * FROM format_availability WHERE article_id = ? ORDER BY format ASC")
+      .all(articleId) as Row[];
+    return rows.map((row) => ({
+      format: str(row, "format"),
+      state: str(row, "state"),
+      untilDate: optStr(row, "until_date"),
+      note: optStr(row, "note"),
+    }));
+  }
+
+  listDraftsBySourceRef(sourceRef: string): Draft[] {
+    const rows = this.db
+      .prepare("SELECT * FROM drafts WHERE source_ref = ? ORDER BY updated_at DESC")
+      .all(sourceRef) as Row[];
+    return rows.map(draftFrom);
+  }
+
   // ------------------------------------------------------------- sync state
 
   getSyncState(source: string): Row | null {
