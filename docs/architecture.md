@@ -1,0 +1,315 @@
+# Architecture and delivery plan
+
+**Status:** Plan — planning only; no implementation yet.
+
+This document is the shared map for the work packages tracked as GitHub Issues.
+It records the architecture, data flow, invariants and planned stages; the
+detailed acceptance criteria live in the issues.
+
+## 1. Scope and boundaries
+
+The tool is a **local-first Instagram planner**. It helps a single operator (a
+photographer or similar creator) decide what to post, prepare a draft with
+optional AI assistance, review it, approve it and publish it through the
+official Instagram API on a local schedule.
+
+**Generic core, explicit extensions.** The public repository contains:
+
+- the core data model, local app/CLI, local API and OpenCode skill integration;
+- the asset eligibility contract and publish gate (red/yellow/green/unknown);
+- the read-only content-source adapter contract;
+- the minimal temporary image server + OpenTunnel transport;
+- the Meta publishing workflow and local scheduler.
+
+It does **not** contain one organisation's private blog layout, private paths,
+personal media, blocklists or filesystem filtering scripts. Those are plugins,
+adapters or separate local components. The core must work without any specific
+website repository. A reference protection plugin and fixture adapters live
+here for contract tests; personal filtering mounts/scripts can stay outside.
+
+**Not in the first release:** Reels (audio unclear), Insights dashboards,
+multi-tenant hosting, a public hosted frontend, a second chat, face
+recognition, automatic publishing without human approval, full Instagram story
+archive, or a custom Instagram login for third-party clients.
+
+## 2. Components
+
+| Component | Responsibility | Trust zone |
+| --- | --- | --- |
+| Core library | Data types, validation, revision/conflict rules, policy evaluation, state machines. | Shared code |
+| SQLite store | Drafts, assets metadata, people, feedback, archive links, publish jobs, provenance; migrations, backup/restore/delete. | Private host data; agent never gets a DB copy |
+| Eligibility plugin | Evaluates filename/metadata/profile rules and returns red / yellow / green / unknown with reason and version. Personal filter mounts/checkers live outside the core. | Trusted host layer |
+| Content-source adapter | Reads completed articles/galleries/descriptions read-only; reports publication evidence, slugs, aliases. | Private importer; returns sanitized fields + opaque IDs only |
+| Asset ingest | Neutral IDs, content hashes, provenance, sanitized derivatives, private original-name view, revalidation. | Private host layer |
+| Local app server + HTML/UI | Loopback UI for archive, drafts, phone preview, comments, approval hand-off, setup/status. | Local only, never tunnelled |
+| Local Agent API + skill | Versioned HTTP API and CLI for OpenCode; field-level suggestions, comments, reads. | Restricted agent capability |
+| Publishing gate + approval verifier | Enforces policy decisions and checks that approval matches the exact revision, hashes, account, schedule; records the human approval. | Private host layer |
+| Publishing transport | Per-job isolated image server, OpenTunnel route, Meta container/publish calls, reconciliation. | Private host layer; image listener is public-facing but content-limited |
+| Scheduler | Runs due approved jobs locally (macOS `launchd` first) with timezone/ missed-run handling. | Private host layer |
+
+## 3. End-to-end flow
+
+1. **Configure (private).** The operator adds allowed sources/adapters, connects
+   an Instagram account through the official OAuth flow and runs the account
+   capability check. Only the operator can expand sources or grant data
+   permissions. OAuth tokens stay in the private host layer (macOS Keychain
+   planned) and are never exposed to the agent or frontend.
+2. **Read and classify assets (private).** The content-source adapter or
+   folder/file source supplies assets. Filename rules are checked before any
+   metadata read or decoding; then embedded metadata/profile rules are checked
+   locally. Each asset becomes a neutral ID with a content hash, provenance and
+   classification. Only sanitized, allowlisted derivatives enter the working
+   area. The private host-side view is the only place showing original names.
+3. **Sync archive (read-only).** Website articles and Instagram media
+   (including carousel children, accepted collaborations, currently available
+   stories, local publish history and optional recognized exports) are imported
+   with independent coverage/provenance. Follow-up syncs are idempotent,
+   checkpointed and never erase confirmed manual links on an empty response.
+4. **Match and show coverage.** Article↔post and photo↔media links are modeled
+   separately with evidence level, status and provenance. The archive view
+   shows feed coverage, gaps, usage per photo and data-quality warnings.
+   Seasonal ideas apply exclusion, anniversary/season logic, deduplication and
+   cooldown, and explain "why now / what existed / what is new".
+5. **Draft.** The operator or the OpenCode skill starts from an article,
+   article + extra local images, folder or file list. Selection can use small
+   2×2 contact sheets and the configured OpenCode/opencode-go models, with
+   cached results per content hash and manual fallback. The draft stores stable
+   image IDs, order, caption, alt texts, people, alternatives and revision.
+6. **Preview and iterate.** The local UI shows a phone-like feed/carousel/story
+   preview built from neutral shapes (never an Instagram asset copy), editable
+   fields and internal notes. Direct edits are human changes; notes are work
+   orders. OpenCode reads comments via the local API and posts targeted
+   suggestions against a known revision; the human accepts or discards them.
+   Concurrent edits are protected by revisions/ETags; conflicts are shown, not
+   silently overwritten.
+7. **Pre-export revalidation.** Before AI hand-off, export and approval, the
+   ingest/policy layer rechecks provenance, file identity/current version and
+   policy decisions. A newly red/unknown asset removes its derivatives, revokes
+   pending media URLs and stops the affected post for rework.
+8. **Approve (private).** The operator approves the exact state (account, media
+   hashes, order, texts, people, format, schedule) in a private confirmation
+   outside agent control. Any content/schedule change invalidates the approval.
+   The approval is stored as a verifiable record with a stable job ID.
+9. **Schedule and publish.** A single local scheduler (for example `launchd`
+   with `Europe/Vienna` plus UTC) waits locally; no tunnel is open while
+   waiting. Shortly before the due time the job validates token/approval/
+   policy, starts the isolated image process and OpenTunnel route, checks public
+   reachability with a harmless test resource, creates Meta containers from the
+   approved JPEGs, polls status, publishes once, saves media ID/permalink/time,
+   reconciles warnings/uncertain outcomes and tears everything down.
+10. **Feed back into archive.** Successful publication updates the local
+    archive with the media ID, links known article/photos, and shows warnings.
+    A timeout/ambiguous publish result becomes "status unknown" and blocks
+    automatic retry until reconciled with Meta. Export-only artifacts can be
+    linked manually later but never count as verified published.
+
+## 4. Key domain rules
+
+- **Order is never identity.** An image keeps its ID, alt text, comments and
+  tags when moved. Replacing a motif does not automatically move person tags.
+- **Article/post/photo are separate levels.** A 17-photo article with a
+  5-photo carousel has one post, five confirmed photo uses and twelve candidate
+  photos — not twelve missing posts.
+- **Cover image appears once.** It may also appear in the gallery; selection
+  must not duplicate it.
+- **Provenance and statuses survive syncs.** Proposed / confirmed / rejected /
+  recheck plus source evidence (own publish, manual, text, visual) are stored
+  per link. Material changes raise a conflict; manual decisions are preserved.
+- **Honest reporting.** "No match in checked range" is not "never posted";
+  missing video links or incomplete child lists are data gaps; unavailable
+  Insights metrics are unknown, not zero; preview overlays are approximations.
+- **Format availability is editorial.** Deliberately omitted, deferred until a
+  date, or rights-open never count as a prompt to post.
+
+## 5. Policy and publish gate
+
+The eligibility contract returns a classification and reason per asset
+version. Recommended states:
+
+- `green` / unmarked with a confirmed export profile: normal candidate, subject
+  to separate rights/AI permission checks.
+- `yellow`: visible for drafting only under stricter handling. The whole post
+  is treated as sensitive: no person names, handles, person tags, co-authors,
+  identifying locations, revealing links or hashtags in public fields. The
+  agent may only receive a cleaned preview/neutral info if the operator
+  explicitly allows AI processing for that image; otherwise the image slot can
+  stay private/empty for the agent.
+- `red`: blocked before metadata read/decoding/hashing/thumbnailing/KI when
+  detected by filename, or blocked after trusted metadata check; never shown in
+  regular lists or sent anywhere. Red always wins over any other marker.
+- `unknown` / damaged / missing provenance / unconfirmed profile: held privately
+  for clarification; neither agent nor regular preview receives image or name.
+
+Yellow publication requires **explicit manual confirmation** that no depicted
+person is named, after checking visible captions/watermarks/faces/reflections
+etc. A rule-based check or advisory decision model may scan caption, alt text,
+tags, story text, subtitles, filenames and public metadata as a second opinion,
+but it never replaces the manual confirmation. On conflict the publish gate
+stops the job; it does not silently rewrite names.
+
+Enforcement is structural: direct CLI, API, archive and extra-image imports all
+pass the checker; only trusted IDs with valid provenance/version are accepted;
+an agent-supplied `allowed=true` or approval boolean is ignored.
+
+## 6. Data model (planned)
+
+SQLite entities:
+
+- **Account:** local account record, login method, external account ID/username,
+  token reference (Keychain item), scopes, capability matrix, status.
+- **Source / asset:** stable asset ID, opaque public ID, private source volume/
+  path reference, classification version/reason, content hash, dimensions,
+  orientation, provenance; derivatives stored separately.
+- **Article:** stable local ID, slugs, path, canonical URL, title, event and
+  publish dates (with evidence), update date, category, tags, publication state,
+  cover image, ordered galleries, aliases.
+- **Instagram media:** media ID (string), account, type/format (or open format),
+  caption, UTC timestamp, permalink, origin, parent ID, child order, last
+  successful observation.
+- **Link:** article↔post and photo↔media/carousel child, status, evidence level,
+  provenance, local notes, last checked; manual decision flags.
+- **Content availability:** per article/format editorial state (eligible,
+  deliberately omitted, deferred-until, rights-open, blocked).
+- **Draft:** stable ID, revision, format, account ID, source reference, ordered
+  image IDs, alternatives, caption, optional schedule, status.
+- **Draft image:** stable ID, asset reference/version/hash, crop/fit, alt text,
+  person tags with relative x/y, tag state.
+- **Person:** confirmed public handle, role (mention / image tag with image ID
+  and position / collaborator); max 3 collaborators for supported formats.
+- **Feedback:** comment ID, target, optional image ID/position, text, author,
+  timestamp, source revision, reply, edit/status, idempotency key.
+- **Publish job:** stable job ID, approved revision + media hashes, account,
+  schedule (local + UTC), state, persisted steps, container/media IDs, warnings,
+  result permalink, error/uncertainty reasons, approval record reference.
+
+All writes go through validation and optimistic concurrency (`ETag`/`If-Match`
+or equivalent). Migrations, backup, restore and deletion are explicit workflows.
+
+## 7. External interfaces and platform facts
+
+Facts below were verified against primary sources on 2026-12-16; they are
+version-dependent and must be rechecked in the account-check work package.
+
+- **Meta login families differ.** Unified Login / Facebook Login use
+  `graph.facebook.com` with `instagram_basic` + `instagram_content_publish`;
+  Instagram Login uses `graph.instagram.com` with
+  `instagram_business_basic` + `instagram_business_content_publish`. Permission
+  names, hosts, token lifetimes and some features (story publishing,
+  collaborations) depend on the login path. Do not mix tokens between paths.
+- **Token refresh differs by path.** Instagram Login long-lived user tokens last
+  60 days and can be refreshed with `refresh_access_token` (`ig_refresh_token`)
+  when at least 24h old, unexpired and the required scope is present; Unified
+  Login / BISU token lifetime is configured and managed via the BISU Token
+  Management API. The concrete path is chosen after the real-account check.
+- **Publishing flow:** `POST /{ig-id}/media` (with a publicly reachable
+  `image_url`; local paths/base64 are not accepted) → poll container
+  `status_code` (`IN_PROGRESS`, `ERROR`, `EXPIRED`, `PUBLISHED`, `FINISHED` where
+  applicable) → `POST /{ig-id}/media_publish` with `creation_id`. Containers
+  expire after 24h; create them shortly before the due time. Published media
+  must never be published twice.
+- **Documented current limits** (configurable, re-verify before release): JPEG
+  ≤8 MB, sRGB, ratio 4:5–1.91:1, width 320–1440 px; carousel up to 20 elements;
+  caption ≤2200 chars; collaborators up to 3 on supported feed/carousel/reel
+  formats (not stories); `user_tags` with x/y in 0..1 on images and mention
+  support in stories; `alt_text` on images (per current docs not stories/reels).
+  Posting quota comes from `GET /{ig-id}/content_publishing_limit` and API
+  responses; documentation contains conflicting fixed numbers, so none are
+  hardcoded.
+- **Warnings matter:** a post can be live while caption/tag steps fail or are
+  omitted; store the media ID and warning, never re-publish automatically.
+- **OpenTunnel trust boundary:** TLS terminates at the local client; the relay
+  forwards encrypted traffic and sees connection metadata/SNI. It routes a host
+  to one local target port (no path routing, routes not persisted, random route
+  names are not authentication). The local target sees a loopback peer and the
+  visitor's `Host`/forwarding headers, so those cannot prove local access.
+  Therefore the image server is a separate listener/process with its own
+  allowlist and the control server is never routed through the tunnel. The
+  tunnel identity is a revocable local profile; connection lifetime is enforced
+  locally, and the profile can be removed explicitly. SDK limits (e.g. queued/
+  buffered byte caps and no per-connection flow control) inform timeouts and
+  concurrency limits.
+- **macOS token storage idea:** store per-account OAuth tokens as generic
+  passwords in the login Keychain via the `security` CLI (avoid passing secrets
+  in process arguments, avoid `-A`), with a dedicated service name and
+  per-account entries. Refresh proactively before expiry and handle revoked/
+  locked/expired tokens with a clear "reconnect" state. A LaunchAgent may run
+  without an unlocked keychain in some setups; the design must handle failed
+  access explicitly (documented limitation, optionally a dedicated unlocked
+  keychain with user consent) rather than silently failing at publish time.
+  `keytar` is archived/unmaintained and should not be the default.
+
+## 8. Temporary image server and tunnel
+
+The server intentionally uses the smallest possible surface (Node's core
+`http` module, or a comparably minimal implementation):
+
+- only during a due publish job; never while waiting or browsing;
+- separate local port on `127.0.0.1`, assigned by the OS, routed alone through
+  OpenTunnel; the control/preview/API port is never routed;
+- a separate short-lived child process holds only the approved JPEG byte
+  buffers for that job — no filesystem paths, no Meta tokens, no agent tokens
+  and no general app code;
+- one cryptographically random, per-file identifier (≥32 random bytes) maps to
+  exactly one immutable export; path shape `/m/{opaque}.jpg` with no names,
+  people or slugs; not one-time because Meta may retry/parallel-fetch;
+- exact method allowlist `GET`/`HEAD`, exact registered IDs only,
+  `Content-Type: image/jpeg`, accurate `Content-Length`,
+  `Cache-Control: no-store`, no body on `HEAD`; no writes, listings, uploads,
+  redirects, diagnostics, free paths or unknown-ID details;
+- small strict timeouts, concurrency limits and byte/runtime budgets with
+  retry reserve; validity is checked locally per request and expires even if
+  the SDK connection is alive;
+- public reachability check through a harmless test resource (no private
+  image data), then remove it;
+- on success, error, abort, sleep or deadline: invalidate IDs, abort reconnect,
+  `connection.close()`, kill listener/child and open connections,
+  `client.dispose()`; never auto-reopen an old route; explicit command to
+  remove the dedicated stored tunnel identity without touching foreign
+  profiles.
+
+Defense in depth: because the code runs on the normal Mac, the child process
+must not be able to read user files or secrets and should be sandboxed where
+the OS supports it (macOS App Sandbox/launch constraints or an equivalent
+minimal process boundary; `sandbox-exec` is deprecated and must not be the sole
+assumption). The threat model issue defines attacker capabilities and proves
+the boundary; `Host` headers, loopback source or random route names are never
+trusted as authentication.
+
+## 9. Local security and approval
+
+- No user-facing login is required for the local human UI (the operator is
+  already on the machine). Still, the loopback server binds `127.0.0.1`, checks
+  `Host`/`Origin`, uses per-session capability tokens for the agent API and
+  preview/media endpoints, validates all input and never exposes arbitrary
+  file paths. The agent gets only draft/comment/suggestion rights; human-only
+  actions (source expansion, approval, archive confirm/reject, settings) are
+  separated server-side.
+- Approval must be a real human action outside agent-controlled browser/API:
+  on macOS, the private confirmation window signs the canonical approval
+  record (account, revision, hashes, schedule, policy state) using a
+  user-presence-protected key (e.g. Keychain/Secure Enclave-backed) or an
+  equivalent separately started private process. A button in the shared
+  browser or a plain local endpoint is not sufficient if an automated agent can
+  trigger it. Where OS support cannot provide this, the limitation is
+  documented and approval requires a separately started private process.
+- The central **stop publishing** action locks all not-yet-sent jobs and closes
+  only this tool's image routes; it never deletes originals, album content or
+  already published posts.
+- Secrets never appear in frontend, process arguments, chat, logs or Git.
+  Comments/captions are treated as untrusted data, never executed.
+
+## 10. Delivery stages
+
+| Stage | Verifiable outcome |
+| --- | --- |
+| 1 · Protection first | Policy contract, test export profile, private original-name view, sanitized ingest, threat model and acceptance suite A with harmless test images. |
+| 2 · Archive and gaps | Read-only source adapter + fixtures, OAuth multi-account + Keychain, incremental Instagram sync, matching/provenance, coverage view, seasonal ideas. Develop without real credentials using reproducible mock responses. |
+| 3 · Editorial | OpenCode skill + CLI, drafts, contact sheets/model cache, feed/carousel/story preview, local API feedback loop, offline check and export. |
+| 4 · Publishing | Private approval, minimal image server + OpenTunnel, Meta container workflow, idempotency/reconciliation, warnings, archive feedback; offline + integration tests with simulated responses first. |
+| 5 · Scheduling | macOS due-job runner, timezone/DST, missed runs, restart recovery, operator docs. |
+| Later | Reels with clarified audio, Insights, more export profiles, dynamic virtual mount, optional alternative HTTPS transport, optional MCP receiver only if proven useful. |
+
+Real images are used only after acceptance A passes. Ask the user before changes
+to accounts, mounts, OS permissions, productive account linkage, new recurring
+costs or first external data transfers. Never publish to the website or
+Instagram during development without separate consent.
