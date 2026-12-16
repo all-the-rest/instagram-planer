@@ -128,6 +128,57 @@ already published posts are untouched.
 - No hosted multi-tenant isolation; the local tool is single-operator.
 - Preview safe areas are approximations, not guaranteed organic reach masks.
 
+## Security invariants and their evidence
+
+Each invariant is either covered by an automated test now or tracked by the
+named issue for the stage that can prove it.
+
+| ID | Invariant | Evidence |
+| --- | --- | --- |
+| I1 | A red filename is blocked before metadata read, decoding, hashing, thumbnailing or model call. | `tests/policy.test.ts` (metadata getter not called), `tests/ingest.test.ts` |
+| I2 | Red wins over any other marker, in any field combination. | `tests/policy.test.ts` |
+| I3 | Damaged metadata, unknown provenance/profile or unreadable source is held as unknown (fail closed). | `tests/policy.test.ts`, `tests/ingest.test.ts` |
+| I4 | An agent-supplied `allowed=true`/approval boolean is ignored by the gate. | `tests/policy.test.ts` |
+| I5 | Yellow needs a human confirmation bound to draft revision and every yellow asset version. | `tests/policy.test.ts`; host-only confirmation in #20 |
+| I6 | A yellow post carries no person tags, handles or collaborators; conflicts stop instead of renaming. | `tests/policy.test.ts` |
+| I7 | The control/preview/agent API is never routed through OpenTunnel; only a separate per-job image listener is. | #18 (transport tests) |
+| I8 | `Host`, forwarding headers and loopback peer are never trusted as authentication. | `tests/server.test.ts` (Host check); #18 |
+| I9 | The image listener serves only registered opaque IDs, GET/HEAD, approved JPEG bytes, and dies with the job. | #18 |
+| I10 | Tokens/secrets never appear in frontend, process arguments, chat, logs or Git. | #9 (OAuth tests + secret scan) |
+| I11 | The agent cannot create an executable approval; approval is bound to the exact revision/hashes/account/schedule. | #20 |
+| I12 | Order is never identity: reordering preserves alt text, tags and comments. | `tests/store.test.ts` |
+| I13 | Stale revisions are rejected, never silently merged over a human edit. | `tests/store.test.ts` |
+| I14 | "Stop publishing" locks all unsent jobs and closes only this tool's image routes. | #20 |
+| I15 | A later red/unknown finding revokes derivatives and active media URLs and halts the affected post. | #4/#5 revalidation + #18 revocation |
+
+## macOS process isolation (design, feasibility open)
+
+Code runs in the user's normal Mac session, so the image child is the only
+component whose compromise could be reached from the internet. Goal: the child
+must not be able to read the user's files, Keychain, tokens or control state.
+
+Options, strongest practical first:
+
+1. **App Sandbox entitlements** for a minimal helper app/executable: no file
+   access except inherited pipes, no network (the tunnel client stays in the
+   parent), no Keychain access. Requires an app bundle/launchd Mach service and
+   code signing; genuinely restrictive but the most setup.
+2. **Dedicated low-privilege user + launchd job**: the child runs as a
+   separate macOS user with no access to the operator's home, Keychain or
+   volumes; IPC via a pre-opened socketpair/pipe.
+3. **`sandbox-exec`**: simplest to prototype but deprecated/unsupported; not
+   acceptable as the sole boundary.
+4. **VM/container for the child**: strong but heavyweight; not the default.
+
+Design directive: the child receives only in-memory approved JPEG buffers over
+a pipe, binds an ephemeral loopback port, runs the tunnel SDK? No - the tunnel
+connection should be owned by the parent (which holds the profile), with only
+the image port routed. The child must never see the tunnel token or Meta
+tokens. The exact macOS mechanism (1 or 2) must be verified on the target Mac
+with a test that the child cannot read a canary file; that verification is an
+open prerequisite (#3 remains open until the macOS check is done). On Linux CI
+we can only test the application-level boundary.
+
 ## Acceptance gate
 
 Before any real photos are used, acceptance suite A (protection + tunnel +
