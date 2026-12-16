@@ -214,6 +214,21 @@ export class Repository {
     return { events, nextCursor: last ? last.seq : afterSeq, staleCursor };
   }
 
+  // --------------------------------------------------------------- volumes
+
+  /** Register or find a source volume by stable identity, not by name. */
+  ensureVolume(input: { label: string; identity: string; kind: "internal" | "external" | "other" }): string {
+    const existing = this.db
+      .prepare("SELECT id FROM source_volumes WHERE volume_identity = ?")
+      .get(input.identity);
+    if (existing) return str(existing, "id");
+    const id = newPrefixedId("sv");
+    this.db
+      .prepare("INSERT INTO source_volumes (id, label, volume_identity, kind, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(id, input.label, input.identity, input.kind, now());
+    return id;
+  }
+
   // ---------------------------------------------------------------- assets
 
   /**
