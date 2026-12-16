@@ -1,0 +1,945 @@
+import { newId, newPrefixedId } from "../core/ids.ts";
+import { AppError, ERROR_CODES } from "../core/errors.ts";
+import type { Database } from "./db.ts";
+
+/**
+ * Repository over the private SQLite database. All mutations validate input
+ * and use optimistic concurrency (revision CAS) where parallel edits are
+ * possible.
+ */
+
+export type DraftFormat = "feed" | "carousel" | "story" | "reel";
+export type DraftStatus =
+  | "draft" | "approved" | "scheduled" | "publishing" | "published"
+  | "published_with_warning" | "unknown" | "failed" | "missed" | "stopped" | "exported";
+
+export interface Draft {
+  id: string;
+  revision: number;
+  format: DraftFormat;
+  accountId: string | null;
+  sourceKind: string;
+  sourceRef: string | null;
+  status: DraftStatus;
+  caption: string;
+  scheduleLocal: string | null;
+  scheduleUtc: string | null;
+  timezone: string;
+  approvedRevision: number | null;
+  approvedAt: string | null;
+  approvalRecordId: string | null;
+  policyState: "green" | "yellow" | "red" | "unknown" | "mixed";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DraftImage {
+  draftId: string;
+  assetId: string;
+  position: number;
+  altText: string;
+  cropJson: string;
+  role: "main" | "alternative";
+}
+
+export interface Comment {
+  id: string;
+  draftId: string;
+  targetKind: "post" | "image" | "field";
+  assetId: string | null;
+  field: string | null;
+  body: string;
+  author: "human" | "agent";
+  origin: "ui" | "api" | "import";
+  sourceRevision: number;
+  replyTo: string | null;
+  status: "open" | "answered" | "resolved" | "rejected";
+  createdAt: string;
+}
+
+export interface ChangeEvent {
+  seq: number;
+  draftId: string;
+  kind: string;
+  payloadJson: string;
+  revision: number | null;
+  createdAt: string;
+}
+
+export interface Link {
+  id: string;
+  kind: "article_post" | "photo_media";
+  articleId: string | null;
+  assetId: string | null;
+  mediaId: string | null;
+  status: "proposed" | "confirmed" | "rejected" | "recheck";
+  evidence: "own_publish" | "manual" | "text" | "visual";
+  evidenceLevel: number;
+  manual: boolean;
+}
+
+export interface PublishJob {
+  id: string;
+  draftId: string;
+  approvalId: string | null;
+  accountId: string | null;
+  state: string;
+  scheduledUtc: string | null;
+  approvedRevision: number;
+  mediaHashesJson: string;
+  stepsJson: string;
+  containerIdsJson: string;
+  mediaId: string | null;
+  permalink: string | null;
+  publishedAt: string | null;
+  warningsJson: string;
+  error: string | null;
+  attempts: number;
+  leaseOwner: string | null;
+  leaseUntil: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+type Row = Record<string, unknown>;
+
+const str = (row: Row, key: string): string => String(row[key]);
+const optStr = (row: Row, key: string): string | null => (row[key] == null ? null : String(row[key]));
+const num = (row: Row, key: string): number => Number(row[key]);
+const optNum = (row: Row, key: string): number | null => (row[key] == null ? null : Number(row[key]));
+const now = (): string => new Date().toISOString();
+
+function draftFrom(row: Row): Draft {
+  return {
+    id: str(row, "id"),
+    revision: num(row, "revision"),
+    format: str(row, "format") as DraftFormat,
+    accountId: optStr(row, "account_id"),
+    sourceKind: str(row, "source_kind"),
+    sourceRef: optStr(row, "source_ref"),
+    status: str(row, "status") as DraftStatus,
+    caption: str(row, "caption"),
+    scheduleLocal: optStr(row, "schedule_local"),
+    scheduleUtc: optStr(row, "schedule_utc"),
+    timezone: str(row, "timezone"),
+    approvedRevision: optNum(row, "approved_revision"),
+    approvedAt: optStr(row, "approved_at"),
+    approvalRecordId: optStr(row, "approval_record_id"),
+    policyState: str(row, "policy_state") as Draft["policyState"],
+    createdAt: str(row, "created_at"),
+    updatedAt: str(row, "updated_at"),
+  };
+}
+
+function imageFrom(row: Row): DraftImage {
+  return {
+    draftId: str(row, "draft_id"),
+    assetId: str(row, "asset_id"),
+    position: num(row, "position"),
+    altText: str(row, "alt_text"),
+    cropJson: str(row, "crop_json"),
+    role: str(row, "role") as DraftImage["role"],
+  };
+}
+
+function commentFrom(row: Row): Comment {
+  return {
+    id: str(row, "id"),
+    draftId: str(row, "draft_id"),
+    targetKind: str(row, "target_kind") as Comment["targetKind"],
+    assetId: optStr(row, "asset_id"),
+    field: optStr(row, "field"),
+    body: str(row, "body"),
+    author: str(row, "author") as Comment["author"],
+    origin: str(row, "origin") as Comment["origin"],
+    sourceRevision: num(row, "source_revision"),
+    replyTo: optStr(row, "reply_to"),
+    status: str(row, "status") as Comment["status"],
+    createdAt: str(row, "created_at"),
+  };
+}
+
+export class Repository {
+  readonly db: Database;
+
+  constructor(db: Database) {
+    this.db = db;
+  }
+
+  /** Run a function in an immediate transaction. */
+  transaction<T>(fn: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  // ---------------------------------------------------------------- events
+
+  private addEvent(draftId: string, kind: string, payload: unknown, revision: number | null): void {
+    this.db
+      .prepare(
+        "INSERT INTO change_events (draft_id, kind, payload_json, revision, created_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(draftId, kind, JSON.stringify(payload), revision, now());
+  }
+
+  /**
+   * Changes after a cursor, oldest first. `staleCursor` is true when the
+   * cursor is older than the oldest retained event: the caller must reload.
+   */
+  listChanges(draftId: string, afterSeq: number): { events: ChangeEvent[]; nextCursor: number; staleCursor: boolean } {
+    const oldest = this.db
+      .prepare("SELECT MIN(seq) AS min_seq FROM change_events WHERE draft_id = ?")
+      .get(draftId);
+    const minSeq = oldest ? optNum(oldest, "min_seq") : null;
+    const staleCursor = afterSeq > 0 && minSeq !== null && afterSeq < minSeq - 1;
+    const rows = this.db
+      .prepare("SELECT * FROM change_events WHERE draft_id = ? AND seq > ? ORDER BY seq ASC LIMIT 500")
+      .all(draftId, afterSeq) as Row[];
+    const events = rows.map((row) => ({
+      seq: num(row, "seq"),
+      draftId: str(row, "draft_id"),
+      kind: str(row, "kind"),
+      payloadJson: str(row, "payload_json"),
+      revision: optNum(row, "revision"),
+      createdAt: str(row, "created_at"),
+    }));
+    const last = events.at(-1);
+    return { events, nextCursor: last ? last.seq : afterSeq, staleCursor };
+  }
+
+  // ---------------------------------------------------------------- assets
+
+  /**
+   * Register a checked asset in the private register. This is host-only data:
+   * original name/path never appear in agent-facing projections.
+   */
+  registerAsset(input: {
+    sourceVolumeId?: string | null;
+    relativePath?: string | null;
+    originalName?: string | null;
+    contentHash?: string | null;
+    mime?: string | null;
+    width?: number | null;
+    height?: number | null;
+    orientation?: number | null;
+    provenance?: "export" | "website" | "instagram" | "extra" | "manual";
+    classification?: "red" | "yellow" | "green" | "unknown";
+    classificationReason?: string | null;
+    classificationVersion?: string | null;
+    id?: string;
+  }): string {
+    const id = input.id ?? newPrefixedId("as");
+    const timestamp = now();
+    const classification = input.classification ?? "unknown";
+    this.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO assets (id, source_volume_id, relative_path, original_name, content_hash, width, height,
+             orientation, mime, classification, classification_reason, classification_version, classification_at,
+             provenance, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             content_hash = excluded.content_hash,
+             classification = excluded.classification,
+             classification_reason = excluded.classification_reason,
+             classification_version = excluded.classification_version,
+             classification_at = excluded.classification_at,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          id,
+          input.sourceVolumeId ?? null,
+          input.relativePath ?? null,
+          input.originalName ?? null,
+          input.contentHash ?? null,
+          input.width ?? null,
+          input.height ?? null,
+          input.orientation ?? null,
+          input.mime ?? null,
+          classification,
+          input.classificationReason ?? null,
+          input.classificationVersion ?? null,
+          timestamp,
+          input.provenance ?? "export",
+          timestamp,
+          timestamp,
+        );
+      const version = this.db
+        .prepare("SELECT COALESCE(MAX(version), 0) + 1 AS next FROM asset_versions WHERE asset_id = ?")
+        .get(id);
+      this.db
+        .prepare(
+          "INSERT INTO asset_versions (asset_id, version, content_hash, classification, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(id, version ? num(version, "next") : 1, input.contentHash ?? "", classification, input.classificationReason ?? null, timestamp);
+    });
+    return id;
+  }
+
+  getAsset(id: string): {
+    id: string;
+    originalName: string | null;
+    relativePath: string | null;
+    contentHash: string | null;
+    classification: "red" | "yellow" | "green" | "unknown";
+    classificationVersion: string | null;
+    provenance: string;
+  } {
+    const row = this.db.prepare("SELECT * FROM assets WHERE id = ?").get(id);
+    if (!row) throw new AppError(ERROR_CODES.notFound, `asset not found: ${id}`);
+    return {
+      id: str(row, "id"),
+      originalName: optStr(row, "original_name"),
+      relativePath: optStr(row, "relative_path"),
+      contentHash: optStr(row, "content_hash"),
+      classification: str(row, "classification") as "red" | "yellow" | "green" | "unknown",
+      classificationVersion: optStr(row, "classification_version"),
+      provenance: str(row, "provenance"),
+    };
+  }
+
+  // ---------------------------------------------------------------- drafts
+
+  createDraft(input: {
+    format: DraftFormat;
+    accountId?: string | null;
+    sourceKind: string;
+    sourceRef?: string | null;
+    caption?: string;
+    timezone?: string;
+  }): Draft {
+    const id = newPrefixedId("dr");
+    const timestamp = now();
+    this.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO drafts (id, revision, format, account_id, source_kind, source_ref, caption, timezone, created_at, updated_at)
+           VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.format,
+          input.accountId ?? null,
+          input.sourceKind,
+          input.sourceRef ?? null,
+          input.caption ?? "",
+          input.timezone ?? "Europe/Vienna",
+          timestamp,
+          timestamp,
+        );
+      this.addEvent(id, "draft.created", { format: input.format, sourceKind: input.sourceKind }, 1);
+    });
+    return this.getDraft(id);
+  }
+
+  getDraft(id: string): Draft {
+    const row = this.db.prepare("SELECT * FROM drafts WHERE id = ?").get(id);
+    if (!row) throw new AppError(ERROR_CODES.notFound, `draft not found: ${id}`);
+    return draftFrom(row);
+  }
+
+  findDraft(id: string): Draft | null {
+    const row = this.db.prepare("SELECT * FROM drafts WHERE id = ?").get(id);
+    return row ? draftFrom(row) : null;
+  }
+
+  listDrafts(status?: DraftStatus): Draft[] {
+    const rows = status
+      ? (this.db.prepare("SELECT * FROM drafts WHERE status = ? ORDER BY updated_at DESC").all(status) as Row[])
+      : (this.db.prepare("SELECT * FROM drafts ORDER BY updated_at DESC").all() as Row[]);
+    return rows.map(draftFrom);
+  }
+
+  /**
+   * Apply a patch only to the expected revision. Any write bumps the revision,
+   * invalidates an older approval and records an event.
+   */
+  updateDraft(
+    id: string,
+    expectedRevision: number,
+    patch: Partial<Pick<Draft, "caption" | "format" | "accountId" | "scheduleLocal" | "scheduleUtc" | "status" | "policyState">>,
+  ): Draft {
+    const allowedKeys = ["caption", "format", "accountId", "scheduleLocal", "scheduleUtc", "status", "policyState"] as const;
+    const columns: string[] = [];
+    const values: (string | null)[] = [];
+    const columnFor: Record<(typeof allowedKeys)[number], string> = {
+      caption: "caption",
+      format: "format",
+      accountId: "account_id",
+      scheduleLocal: "schedule_local",
+      scheduleUtc: "schedule_utc",
+      status: "status",
+      policyState: "policy_state",
+    };
+    for (const key of allowedKeys) {
+      if (key in patch) {
+        columns.push(`${columnFor[key]} = ?`);
+        values.push(patch[key] ?? null);
+      }
+    }
+    if (columns.length === 0) return this.getDraft(id);
+
+    return this.transaction(() => {
+      const result = this.db
+        .prepare(
+          `UPDATE drafts SET ${columns.join(", ")}, revision = revision + 1,
+             approved_revision = NULL, approved_at = NULL, approval_record_id = NULL,
+             updated_at = ? WHERE id = ? AND revision = ?`,
+        )
+        .run(...values, now(), id, expectedRevision);
+      if (Number(result.changes) !== 1) {
+        throw new AppError(ERROR_CODES.conflict, "draft revision is stale", {
+          expected: expectedRevision,
+          current: this.findDraft(id)?.revision ?? null,
+        });
+      }
+      const draft = this.getDraft(id);
+      this.addEvent(id, "draft.updated", { patch }, draft.revision);
+      return draft;
+    });
+  }
+
+  // --------------------------------------------------------- draft images
+
+  addDraftImage(draftId: string, assetId: string, options: { altText?: string; position?: number } = {}): DraftImage {
+    return this.transaction(() => {
+      const existing = this.db
+        .prepare("SELECT * FROM draft_images WHERE draft_id = ? AND asset_id = ?")
+        .get(draftId, assetId);
+      if (existing) return imageFrom(existing);
+      const max = this.db
+        .prepare("SELECT COALESCE(MAX(position), -1) AS max_pos FROM draft_images WHERE draft_id = ? AND role = 'main'")
+        .get(draftId);
+      const next = options.position ?? (max ? num(max, "max_pos") + 1 : 0);
+      this.db
+        .prepare(
+          "INSERT INTO draft_images (draft_id, asset_id, position, alt_text, role) VALUES (?, ?, ?, ?, 'main')",
+        )
+        .run(draftId, assetId, next, options.altText ?? "");
+      const draft = this.getDraft(draftId);
+      this.addEvent(draftId, "draft.image_added", { assetId, position: next }, draft.revision);
+      const row = this.db
+        .prepare("SELECT * FROM draft_images WHERE draft_id = ? AND asset_id = ?")
+        .get(draftId, assetId);
+      if (!row) throw new AppError(ERROR_CODES.internal, "image insert failed");
+      return imageFrom(row);
+    });
+  }
+
+  removeDraftImage(draftId: string, assetId: string): void {
+    this.transaction(() => {
+      const result = this.db
+        .prepare("DELETE FROM draft_images WHERE draft_id = ? AND asset_id = ?")
+        .run(draftId, assetId);
+      if (Number(result.changes) !== 1) throw new AppError(ERROR_CODES.notFound, "image not in draft");
+      this.normalizePositions(draftId);
+      const draft = this.getDraft(draftId);
+      this.addEvent(draftId, "draft.image_removed", { assetId }, draft.revision);
+    });
+  }
+
+  /**
+   * Reorder by asset IDs. Order is never identity: rows keep their asset ID,
+   * alt text, crop and tags; only `position` changes.
+   */
+  reorderDraftImages(draftId: string, orderedAssetIds: string[]): DraftImage[] {
+    return this.transaction(() => {
+      const current = this.listDraftImages(draftId);
+      const currentIds = current.map((image) => image.assetId).sort();
+      const wanted = [...orderedAssetIds].sort();
+      if (currentIds.length !== wanted.length || currentIds.some((id, i) => id !== wanted[i])) {
+        throw new AppError(ERROR_CODES.validation, "order must be a permutation of the draft images");
+      }
+      // Move to a temporary range first to avoid the unique position index.
+      this.db.prepare("UPDATE draft_images SET position = position + 10000 WHERE draft_id = ?").run(draftId);
+      const update = this.db.prepare("UPDATE draft_images SET position = ? WHERE draft_id = ? AND asset_id = ?");
+      orderedAssetIds.forEach((assetId, index) => update.run(index, draftId, assetId));
+      this.normalizePositions(draftId);
+      const draft = this.getDraft(draftId);
+      this.addEvent(draftId, "draft.images_reordered", { orderedAssetIds }, draft.revision);
+      return this.listDraftImages(draftId);
+    });
+  }
+
+  private normalizePositions(draftId: string): void {
+    const rows = this.db
+      .prepare("SELECT asset_id FROM draft_images WHERE draft_id = ? AND role = 'main' ORDER BY position ASC")
+      .all(draftId) as Row[];
+    const update = this.db.prepare("UPDATE draft_images SET position = ? WHERE draft_id = ? AND asset_id = ?");
+    rows.forEach((row, index) => update.run(index, draftId, str(row, "asset_id")));
+  }
+
+  listDraftImages(draftId: string): DraftImage[] {
+    const rows = this.db
+      .prepare("SELECT * FROM draft_images WHERE draft_id = ? ORDER BY position ASC")
+      .all(draftId) as Row[];
+    return rows.map(imageFrom);
+  }
+
+  setDraftImageFields(
+    draftId: string,
+    assetId: string,
+    fields: { altText?: string; cropJson?: string },
+  ): DraftImage {
+    return this.transaction(() => {
+      const sets: string[] = [];
+      const values: string[] = [];
+      if (fields.altText !== undefined) {
+        sets.push("alt_text = ?");
+        values.push(fields.altText);
+      }
+      if (fields.cropJson !== undefined) {
+        sets.push("crop_json = ?");
+        values.push(fields.cropJson);
+      }
+      if (sets.length > 0) {
+        const result = this.db
+          .prepare(`UPDATE draft_images SET ${sets.join(", ")} WHERE draft_id = ? AND asset_id = ?`)
+          .run(...values, draftId, assetId);
+        if (Number(result.changes) !== 1) throw new AppError(ERROR_CODES.notFound, "image not in draft");
+        const draft = this.getDraft(draftId);
+        this.addEvent(draftId, "draft.image_updated", { assetId, fields: Object.keys(fields) }, draft.revision);
+      }
+      const row = this.db
+        .prepare("SELECT * FROM draft_images WHERE draft_id = ? AND asset_id = ?")
+        .get(draftId, assetId);
+      if (!row) throw new AppError(ERROR_CODES.notFound, "image not in draft");
+      return imageFrom(row);
+    });
+  }
+
+  // -------------------------------------------------------------- comments
+
+  addComment(input: {
+    draftId: string;
+    targetKind: Comment["targetKind"];
+    body: string;
+    author: Comment["author"];
+    origin: Comment["origin"];
+    sourceRevision: number;
+    assetId?: string | null;
+    field?: string | null;
+    replyTo?: string | null;
+    idempotencyKey?: string | null;
+  }): Comment {
+    return this.transaction(() => {
+      if (input.idempotencyKey) {
+        const existing = this.db
+          .prepare("SELECT * FROM comments WHERE idempotency_key = ?")
+          .get(input.idempotencyKey);
+        if (existing) return commentFrom(existing);
+      }
+      const id = newPrefixedId("cm");
+      const timestamp = now();
+      this.db
+        .prepare(
+          `INSERT INTO comments (id, draft_id, target_kind, asset_id, field, body, author, origin,
+             source_revision, reply_to, idempotency_key, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.draftId,
+          input.targetKind,
+          input.assetId ?? null,
+          input.field ?? null,
+          input.body,
+          input.author,
+          input.origin,
+          input.sourceRevision,
+          input.replyTo ?? null,
+          input.idempotencyKey ?? null,
+          timestamp,
+          timestamp,
+        );
+      this.addEvent(input.draftId, "comment.created", { commentId: id, targetKind: input.targetKind }, input.sourceRevision);
+      const row = this.db.prepare("SELECT * FROM comments WHERE id = ?").get(id);
+      if (!row) throw new AppError(ERROR_CODES.internal, "comment insert failed");
+      return commentFrom(row);
+    });
+  }
+
+  listComments(draftId: string, status?: Comment["status"]): Comment[] {
+    const rows = status
+      ? (this.db.prepare("SELECT * FROM comments WHERE draft_id = ? AND status = ? ORDER BY created_at ASC").all(draftId, status) as Row[])
+      : (this.db.prepare("SELECT * FROM comments WHERE draft_id = ? ORDER BY created_at ASC").all(draftId) as Row[]);
+    return rows.map(commentFrom);
+  }
+
+  setCommentStatus(id: string, status: Comment["status"]): void {
+    this.db.prepare("UPDATE comments SET status = ?, updated_at = ? WHERE id = ?").run(status, now(), id);
+  }
+
+  // ----------------------------------------------------------- suggestions
+
+  addSuggestion(input: {
+    draftId: string;
+    baseRevision: number;
+    changes: Record<string, unknown>;
+    commentId?: string | null;
+  }): string {
+    return this.transaction(() => {
+      const draft = this.getDraft(input.draftId);
+      const id = newPrefixedId("sg");
+      const status = draft.revision === input.baseRevision ? "proposed" : "stale";
+      this.db
+        .prepare(
+          "INSERT INTO suggestions (id, draft_id, comment_id, base_revision, changes_json, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(id, input.draftId, input.commentId ?? null, input.baseRevision, JSON.stringify(input.changes), status, now());
+      this.addEvent(input.draftId, "suggestion.created", { suggestionId: id, baseRevision: input.baseRevision, status }, draft.revision);
+      return id;
+    });
+  }
+
+  getSuggestion(id: string): { id: string; draftId: string; baseRevision: number; changesJson: string; status: string; commentId: string | null } {
+    const row = this.db.prepare("SELECT * FROM suggestions WHERE id = ?").get(id);
+    if (!row) throw new AppError(ERROR_CODES.notFound, `suggestion not found: ${id}`);
+    return {
+      id: str(row, "id"),
+      draftId: str(row, "draft_id"),
+      baseRevision: num(row, "base_revision"),
+      changesJson: str(row, "changes_json"),
+      status: str(row, "status"),
+      commentId: optStr(row, "comment_id"),
+    };
+  }
+
+  decideSuggestion(id: string, decision: "accepted" | "discarded"): void {
+    this.db.prepare("UPDATE suggestions SET status = ?, decided_at = ? WHERE id = ? AND status = 'proposed'").run(decision, now(), id);
+  }
+
+  // ----------------------------------------------------------------- links
+
+  /**
+   * Insert or refresh a link suggestion. A manual decision (confirmed or
+   * rejected by the human) is never silently replaced by a sync.
+   */
+  upsertLink(input: {
+    kind: Link["kind"];
+    articleId?: string | null;
+    assetId?: string | null;
+    mediaId: string;
+    status: Link["status"];
+    evidence: Link["evidence"];
+    evidenceLevel: number;
+    manual?: boolean;
+    provenanceNote?: string | null;
+  }): { link: Link; conflicted: boolean } {
+    return this.transaction(() => {
+      const column = input.kind === "article_post" ? "article_id" : "asset_id";
+      const target = input.kind === "article_post" ? input.articleId : input.assetId;
+      if (!target) throw new AppError(ERROR_CODES.validation, `${column} is required`);
+      const existing = this.db
+        .prepare(`SELECT * FROM links WHERE kind = ? AND ${column} = ? AND media_id = ?`)
+        .get(input.kind, target, input.mediaId);
+
+      const timestamp = now();
+      let linkId: string;
+      let conflicted = false;
+
+      if (!existing) {
+        linkId = newPrefixedId("ln");
+        this.db
+          .prepare(
+            `INSERT INTO links (id, kind, article_id, asset_id, media_id, status, evidence, evidence_level,
+               provenance_note, manual, last_checked_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            linkId,
+            input.kind,
+            input.articleId ?? null,
+            input.assetId ?? null,
+            input.mediaId,
+            input.status,
+            input.evidence,
+            input.evidenceLevel,
+            input.provenanceNote ?? null,
+            input.manual ? 1 : 0,
+            timestamp,
+            timestamp,
+            timestamp,
+          );
+      } else {
+        linkId = str(existing, "id");
+        const manual = num(existing, "manual") === 1;
+        const manualStatus = str(existing, "status");
+        if (manual) {
+          conflicted = manualStatus !== input.status && manualStatus !== "recheck";
+          this.db
+            .prepare("UPDATE links SET last_checked_at = ?, updated_at = ? WHERE id = ?")
+            .run(timestamp, timestamp, linkId);
+        } else {
+          this.db
+            .prepare(
+              "UPDATE links SET status = ?, evidence = ?, evidence_level = ?, provenance_note = ?, last_checked_at = ?, updated_at = ? WHERE id = ?",
+            )
+            .run(
+              input.status,
+              input.evidence,
+              input.evidenceLevel,
+              input.provenanceNote ?? null,
+              timestamp,
+              timestamp,
+              linkId,
+            );
+        }
+      }
+      const row = this.db.prepare("SELECT * FROM links WHERE id = ?").get(linkId);
+      if (!row) throw new AppError(ERROR_CODES.internal, "link write failed");
+      return {
+        link: {
+          id: str(row, "id"),
+          kind: str(row, "kind") as Link["kind"],
+          articleId: optStr(row, "article_id"),
+          assetId: optStr(row, "asset_id"),
+          mediaId: optStr(row, "media_id"),
+          status: str(row, "status") as Link["status"],
+          evidence: str(row, "evidence") as Link["evidence"],
+          evidenceLevel: num(row, "evidence_level"),
+          manual: num(row, "manual") === 1,
+        },
+        conflicted,
+      };
+    });
+  }
+
+  /** Human decision on a link: confirmed/rejected become manual and stick. */
+  decideLink(id: string, status: "confirmed" | "rejected" | "recheck"): void {
+    const result = this.db
+      .prepare("UPDATE links SET status = ?, manual = ?, evidence = 'manual', updated_at = ? WHERE id = ?")
+      .run(status, status === "recheck" ? 0 : 1, now(), id);
+    if (Number(result.changes) !== 1) throw new AppError(ERROR_CODES.notFound, `link not found: ${id}`);
+  }
+
+  listLinks(filter: { kind?: Link["kind"]; status?: Link["status"]; articleId?: string } = {}): Link[] {
+    const where: string[] = [];
+    const values: string[] = [];
+    if (filter.kind) {
+      where.push("kind = ?");
+      values.push(filter.kind);
+    }
+    if (filter.status) {
+      where.push("status = ?");
+      values.push(filter.status);
+    }
+    if (filter.articleId) {
+      where.push("article_id = ?");
+      values.push(filter.articleId);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM links ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at ASC`)
+      .all(...values) as Row[];
+    return rows.map((row) => ({
+      id: str(row, "id"),
+      kind: str(row, "kind") as Link["kind"],
+      articleId: optStr(row, "article_id"),
+      assetId: optStr(row, "asset_id"),
+      mediaId: optStr(row, "media_id"),
+      status: str(row, "status") as Link["status"],
+      evidence: str(row, "evidence") as Link["evidence"],
+      evidenceLevel: num(row, "evidence_level"),
+      manual: num(row, "manual") === 1,
+    }));
+  }
+
+  // ----------------------------------------------------------- publish jobs
+
+  createJob(input: {
+    draftId: string;
+    approvalId: string;
+    approvedRevision: number;
+    mediaHashes: string[];
+    accountId?: string | null;
+    scheduledUtc?: string | null;
+  }): PublishJob {
+    const id = newPrefixedId("pj");
+    const timestamp = now();
+    this.db
+      .prepare(
+        `INSERT INTO publish_jobs (id, draft_id, approval_id, account_id, state, scheduled_utc,
+           approved_revision, media_hashes_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'approved', ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.draftId,
+        input.approvalId,
+        input.accountId ?? null,
+        input.scheduledUtc ?? null,
+        input.approvedRevision,
+        JSON.stringify(input.mediaHashes),
+        timestamp,
+        timestamp,
+      );
+    return this.getJob(id);
+  }
+
+  getJob(id: string): PublishJob {
+    const row = this.db.prepare("SELECT * FROM publish_jobs WHERE id = ?").get(id);
+    if (!row) throw new AppError(ERROR_CODES.notFound, `job not found: ${id}`);
+    return {
+      id: str(row, "id"),
+      draftId: str(row, "draft_id"),
+      approvalId: optStr(row, "approval_id"),
+      accountId: optStr(row, "account_id"),
+      state: str(row, "state"),
+      scheduledUtc: optStr(row, "scheduled_utc"),
+      approvedRevision: num(row, "approved_revision"),
+      mediaHashesJson: str(row, "media_hashes_json"),
+      stepsJson: str(row, "steps_json"),
+      containerIdsJson: str(row, "container_ids_json"),
+      mediaId: optStr(row, "media_id"),
+      permalink: optStr(row, "permalink"),
+      publishedAt: optStr(row, "published_at"),
+      warningsJson: str(row, "warnings_json"),
+      error: optStr(row, "error"),
+      attempts: num(row, "attempts"),
+      leaseOwner: optStr(row, "lease_owner"),
+      leaseUntil: optStr(row, "lease_until"),
+      createdAt: str(row, "created_at"),
+      updatedAt: str(row, "updated_at"),
+    };
+  }
+
+  /** Acquire an exclusive lease for exactly one publishing process. */
+  acquireJobLease(id: string, owner: string, leaseMs: number): boolean {
+    const timestamp = new Date();
+    const until = new Date(timestamp.getTime() + leaseMs).toISOString();
+    const result = this.db
+      .prepare(
+        `UPDATE publish_jobs SET lease_owner = ?, lease_until = ?, updated_at = ?
+         WHERE id = ? AND state IN ('approved','scheduled')
+           AND (lease_until IS NULL OR lease_until < ? OR lease_owner = ?)`,
+      )
+      .run(owner, until, timestamp.toISOString(), id, timestamp.toISOString(), owner);
+    return Number(result.changes) === 1;
+  }
+
+  releaseJobLease(id: string, owner: string): void {
+    this.db
+      .prepare("UPDATE publish_jobs SET lease_owner = NULL, lease_until = NULL, updated_at = ? WHERE id = ? AND lease_owner = ?")
+      .run(now(), id, owner);
+  }
+
+  updateJob(
+    id: string,
+    patch: Partial<{
+      state: string;
+      stepsJson: string;
+      containerIdsJson: string;
+      mediaId: string | null;
+      permalink: string | null;
+      publishedAt: string | null;
+      warningsJson: string;
+      error: string | null;
+      attempts: number;
+    }>,
+  ): PublishJob {
+    const columns: string[] = [];
+    const values: (string | number | null)[] = [];
+    const map: Record<string, string> = {
+      state: "state",
+      stepsJson: "steps_json",
+      containerIdsJson: "container_ids_json",
+      mediaId: "media_id",
+      permalink: "permalink",
+      publishedAt: "published_at",
+      warningsJson: "warnings_json",
+      error: "error",
+      attempts: "attempts",
+    };
+    for (const [key, column] of Object.entries(map)) {
+      if (key in patch) {
+        columns.push(`${column} = ?`);
+        const value = patch[key as keyof typeof patch];
+        values.push(value === undefined ? null : (value as string | number | null));
+      }
+    }
+    if (columns.length > 0) {
+      this.db
+        .prepare(`UPDATE publish_jobs SET ${columns.join(", ")}, updated_at = ? WHERE id = ?`)
+        .run(...values, now(), id);
+    }
+    return this.getJob(id);
+  }
+
+  listDueJobs(nowUtc: string): PublishJob[] {
+    const rows = this.db
+      .prepare(
+        "SELECT id FROM publish_jobs WHERE state IN ('approved','scheduled') AND (scheduled_utc IS NULL OR scheduled_utc <= ?) ORDER BY scheduled_utc ASC",
+      )
+      .all(nowUtc) as Row[];
+    return rows.map((row) => this.getJob(str(row, "id")));
+  }
+
+  // ------------------------------------------------------------- sync state
+
+  getSyncState(source: string): Row | null {
+    return (this.db.prepare("SELECT * FROM source_sync_state WHERE source = ?").get(source) as Row | undefined) ?? null;
+  }
+
+  upsertSyncState(input: {
+    source: string;
+    accountId?: string | null;
+    lastSuccessAt?: string | null;
+    coveredFrom?: string | null;
+    coveredTo?: string | null;
+    cursorJson?: string | null;
+    pageProgress?: string | null;
+    status?: string;
+    warnings?: string[];
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO source_sync_state (source, account_id, last_success_at, covered_from, covered_to, cursor_json, page_progress, status, warnings_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(source) DO UPDATE SET
+           account_id = COALESCE(excluded.account_id, source_sync_state.account_id),
+           last_success_at = COALESCE(excluded.last_success_at, source_sync_state.last_success_at),
+           covered_from = COALESCE(excluded.covered_from, source_sync_state.covered_from),
+           covered_to = COALESCE(excluded.covered_to, source_sync_state.covered_to),
+           cursor_json = COALESCE(excluded.cursor_json, source_sync_state.cursor_json),
+           page_progress = COALESCE(excluded.page_progress, source_sync_state.page_progress),
+           status = excluded.status,
+           warnings_json = excluded.warnings_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.source,
+        input.accountId ?? null,
+        input.lastSuccessAt ?? null,
+        input.coveredFrom ?? null,
+        input.coveredTo ?? null,
+        input.cursorJson ?? null,
+        input.pageProgress ?? null,
+        input.status ?? "idle",
+        JSON.stringify(input.warnings ?? []),
+        now(),
+      );
+  }
+
+  // ---------------------------------------------------------------- settings
+
+  getSetting<T>(key: string, fallback: T): T {
+    const row = this.db.prepare("SELECT value_json FROM settings WHERE key = ?").get(key);
+    if (!row) return fallback;
+    return JSON.parse(str(row, "value_json")) as T;
+  }
+
+  setSetting(key: string, value: unknown): void {
+    this.db
+      .prepare(
+        "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+      )
+      .run(key, JSON.stringify(value), now());
+  }
+}

@@ -1,0 +1,146 @@
+import { strict as assert } from "node:assert";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { backupDatabase, eraseDatabase, openDatabase } from "../src/store/db.ts";
+import { Repository } from "../src/store/repository.ts";
+
+function freshRepo(): { repo: Repository; close: () => void } {
+  const db = openDatabase(":memory:");
+  return { repo: new Repository(db), close: () => db.close() };
+}
+
+test("migrations apply once", () => {
+  const db = openDatabase(":memory:");
+  const rows = db.prepare("SELECT version FROM schema_migrations").all();
+  assert.deepEqual(rows.map((r) => Number(r["version"])), [1]);
+  db.close();
+});
+
+test("draft update is a revision CAS and stale writes fail", () => {
+  const { repo } = freshRepo();
+  const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });
+  assert.equal(draft.revision, 1);
+  const updated = repo.updateDraft(draft.id, 1, { caption: "Hallo" });
+  assert.equal(updated.revision, 2);
+  assert.equal(updated.caption, "Hallo");
+  assert.throws(() => repo.updateDraft(draft.id, 1, { caption: "stale" }), /stale/);
+  assert.equal(repo.getDraft(draft.id).caption, "Hallo");
+});
+
+test("editing a draft invalidates an old approval", () => {
+  const { repo } = freshRepo();
+  const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });
+  repo.db
+    .prepare("UPDATE drafts SET approved_revision = 1, approved_at = 'x', approval_record_id = 'ap' WHERE id = ?")
+    .run(draft.id);
+  const updated = repo.updateDraft(draft.id, 1, { caption: "neu" });
+  assert.equal(updated.approvedRevision, null);
+  assert.equal(updated.approvalRecordId, null);
+});
+
+test("reorder keeps each image's identity, alt text and tags", () => {
+  const { repo } = freshRepo();
+  const draft = repo.createDraft({ format: "carousel", sourceKind: "folder" });
+  const a = repo.registerAsset({ classification: "green", contentHash: "a" });
+  const b = repo.registerAsset({ classification: "yellow", contentHash: "b" });
+  repo.addDraftImage(draft.id, a, { altText: "Alt A" });
+  repo.addDraftImage(draft.id, b, { altText: "Alt B" });
+  assert.deepEqual(repo.listDraftImages(draft.id).map((i) => i.assetId), [a, b]);
+
+  const reordered = repo.reorderDraftImages(draft.id, [b, a]);
+  assert.deepEqual(reordered.map((i) => i.assetId), [b, a]);
+  assert.deepEqual(reordered.map((i) => i.altText), ["Alt B", "Alt A"]);
+
+  assert.throws(() => repo.reorderDraftImages(draft.id, [b, b]), /permutation/);
+});
+
+test("duplicate comment delivery is idempotent", () => {
+  const { repo } = freshRepo();
+  const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });
+  const first = repo.addComment({
+    draftId: draft.id, targetKind: "post", body: "Bitte prüfen", author: "human",
+    origin: "ui", sourceRevision: 1, idempotencyKey: "evt-1",
+  });
+  const second = repo.addComment({
+    draftId: draft.id, targetKind: "post", body: "Bitte prüfen", author: "human",
+    origin: "ui", sourceRevision: 1, idempotencyKey: "evt-1",
+  });
+  assert.equal(first.id, second.id);
+  assert.equal(repo.listComments(draft.id).length, 1);
+});
+
+test("manual link decisions survive re-sync and raise conflicts", () => {
+  const { repo } = freshRepo();
+  repo.db
+    .prepare("INSERT INTO accounts (id, login_method, external_account_id, username, created_at, updated_at) VALUES ('a','instagram_login','ext','user','x','x')")
+    .run();
+  repo.db
+    .prepare("INSERT INTO instagram_media (id, account_id, media_type, timestamp_utc, origin, last_seen_at, created_at) VALUES ('m1','a','IMAGE','2026-01-01T00:00:00Z','own','x','x')")
+    .run();
+  repo.db
+    .prepare("INSERT INTO articles (id, title, created_at, updated_at) VALUES ('ar1','Titel','x','x')")
+    .run();
+
+  const first = repo.upsertLink({
+    kind: "article_post", articleId: "ar1", mediaId: "m1", status: "proposed",
+    evidence: "text", evidenceLevel: 2,
+  });
+  assert.equal(first.link.status, "proposed");
+  repo.decideLink(first.link.id, "confirmed");
+
+  const second = repo.upsertLink({
+    kind: "article_post", articleId: "ar1", mediaId: "m1", status: "rejected",
+    evidence: "visual", evidenceLevel: 3,
+  });
+  assert.equal(second.link.status, "confirmed");
+  assert.equal(second.conflicted, true);
+});
+
+test("a publish job can only be leased by one owner", () => {
+  const { repo } = freshRepo();
+  const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });
+  repo.db
+    .prepare("INSERT INTO approvals (id, draft_id, revision, media_hashes_json, policy_state, signature, signer, created_at) VALUES ('ap1', ?, 1, '[]', 'green', 'sig', 'human', 'x')")
+    .run(draft.id);
+  const job = repo.createJob({
+    draftId: draft.id, approvalId: "ap1", approvedRevision: 1, mediaHashes: ["h1"],
+  });
+  assert.equal(repo.acquireJobLease(job.id, "owner-1", 60_000), true);
+  assert.equal(repo.acquireJobLease(job.id, "owner-2", 60_000), false);
+  assert.equal(repo.acquireJobLease(job.id, "owner-1", 60_000), true);
+  repo.releaseJobLease(job.id, "owner-1");
+  assert.equal(repo.acquireJobLease(job.id, "owner-2", 60_000), true);
+});
+
+test("change cursor detects a stale cursor", () => {
+  const { repo } = freshRepo();
+  const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });
+  const changes = repo.listChanges(draft.id, 0);
+  assert.equal(changes.staleCursor, false);
+  assert.ok(changes.events.length > 0);
+  assert.equal(changes.nextCursor, changes.events.at(-1)?.seq);
+});
+
+test("backup, restore and erase are consistent", () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-"));
+  try {
+    const dbPath = join(dir, "planer.sqlite");
+    const db = openDatabase(dbPath);
+    const repo = new Repository(db);
+    const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });
+    const backupPath = join(dir, "backup.sqlite");
+    backupDatabase(db, backupPath);
+
+    const restored = openDatabase(backupPath);
+    assert.equal(new Repository(restored).getDraft(draft.id).id, draft.id);
+    restored.close();
+
+    eraseDatabase(db);
+    assert.equal(repo.listDrafts().length, 0);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
