@@ -214,6 +214,71 @@ export class Repository {
     return { events, nextCursor: last ? last.seq : afterSeq, staleCursor };
   }
 
+  // --------------------------------------------------------------- articles
+
+  upsertArticle(input: {
+    id: string;
+    slugs?: string[];
+    path?: string | null;
+    canonicalUrl?: string | null;
+    title: string;
+    eventDate?: string | null;
+    publishedAt?: string | null;
+    sourceUpdatedAt?: string | null;
+    publicationState?: "draft" | "finished" | "published" | "unknown";
+    publicationEvidence?: string | null;
+    category?: string | null;
+    tags?: string[];
+    coverAssetId?: string | null;
+  }): void {
+    const timestamp = now();
+    this.db
+      .prepare(
+        `INSERT INTO articles (id, slugs_json, path, canonical_url, title, event_date, published_at, source_updated_at,
+           publication_state, publication_evidence, category, tags_json, cover_asset_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           slugs_json = excluded.slugs_json, path = excluded.path, canonical_url = excluded.canonical_url,
+           title = excluded.title, event_date = excluded.event_date, published_at = excluded.published_at,
+           source_updated_at = excluded.source_updated_at, publication_state = excluded.publication_state,
+           publication_evidence = excluded.publication_evidence, category = excluded.category,
+           tags_json = excluded.tags_json, cover_asset_id = excluded.cover_asset_id, updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.id,
+        JSON.stringify(input.slugs ?? []),
+        input.path ?? null,
+        input.canonicalUrl ?? null,
+        input.title,
+        input.eventDate ?? null,
+        input.publishedAt ?? null,
+        input.sourceUpdatedAt ?? null,
+        input.publicationState ?? "unknown",
+        input.publicationEvidence ?? null,
+        input.category ?? null,
+        JSON.stringify(input.tags ?? []),
+        input.coverAssetId ?? null,
+        timestamp,
+        timestamp,
+      );
+  }
+
+  listArticles(): {
+    id: string; title: string; slugs: string[]; canonicalUrl: string | null; eventDate: string | null;
+    tags: string[]; publicationState: string;
+  }[] {
+    const rows = this.db.prepare("SELECT * FROM articles ORDER BY created_at ASC").all() as Row[];
+    return rows.map((row) => ({
+      id: str(row, "id"),
+      title: str(row, "title"),
+      slugs: JSON.parse(str(row, "slugs_json")) as string[],
+      canonicalUrl: optStr(row, "canonical_url"),
+      eventDate: optStr(row, "event_date"),
+      tags: JSON.parse(str(row, "tags_json")) as string[],
+      publicationState: str(row, "publication_state"),
+    }));
+  }
+
   // ------------------------------------------------------- instagram media
 
   /**
