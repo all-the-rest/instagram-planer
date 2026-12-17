@@ -3,6 +3,34 @@
 All notable changes to this project are documented here. Format based on
 [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
+## [0.1.2] - 2026-12-17
+
+### Fixed
+
+- **macOS image-child sandbox**: the SBPL profile is now valid on macOS 27
+  (`network-bind`/`network-inbound` with `localhost:*`, no unknown
+  operations) and the child actually starts: dyld's root lookup and Node's
+  ancestor `lstat()`s are granted metadata-only without exposing home
+  contents. The darwin canary proves a `$HOME` file stays unreadable and all
+  transport child tests pass on macOS (#3).
+- **Sandbox helper hardening**: `childSandboxProfile` fails closed on
+  relative or root-level entry paths instead of looping forever or granting
+  `(subpath "/")` (#32).
+
+### Added
+
+- `accounts connect` supports HTTPS OAuth redirects (`--redirect-uri
+  <registered URI>` or `--tunnel` with a fixed `igplan-oauth` route on the
+  persistent profile) and Facebook Login for Business (`--config-id`); a
+  system-user token resolves the Instagram account via
+  `/me/assigned_instagram_accounts` (exactly one required).
+- `.env.example` template for local secrets. The CLI does not auto-load
+  `.env`; use `node --env-file=.env src/cli.ts ...`.
+
+### Changed
+
+- CodeGraph removed from the repository.
+
 ## [0.1.1] - 2026-12-17
 
 Bugfix release on top of 0.1.0.
