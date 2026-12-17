@@ -11,3 +11,6 @@ dist/
 coverage/
 playwright-report/
 test-results/
+
+# tear property-test failure database (local only)
+.tear-failures/
