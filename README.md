@@ -137,6 +137,7 @@ they cannot become decorative. Deliberate updates are documented in
 ```sh
 pnpm install
 pnpm check                       # typecheck + full test suite
+pnpm gates                       # ratchet gates (fast tier; CI runs the same rules)
 pnpm start                       # prints: Local review: http://127.0.0.1:<port>
 pnpm cli help                    # all commands, including accounts, rights, consent
 pnpm cli consent list

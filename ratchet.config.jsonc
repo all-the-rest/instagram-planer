@@ -1,3 +1,21 @@
 // Canonical agent-rule gates from the ratchet preset (skill `project-gates`).
 // Add project-specific rules as separate elements; the preset stays first.
-[{ "preset": "agent-rules" }]
+[
+  { "preset": "agent-rules" },
+  {
+    "name": "policy",
+    "rules": {
+      "file-max-lines": {
+        "class": "oversized first-party source file",
+        "incident": "prevention: the operator keeps a 600-line maximum per file",
+        "unit": "first-party code files over 600 lines",
+        "direction": "ceiling",
+        "tier": "fast",
+        "description": "counts first-party source files under src/**, tests/** and scripts/** (.ts and .mjs, declarations skipped) whose line count exceeds 600; the counter is scripts/count-long-files.mjs and the paydown is to split the file",
+        "count": {
+          "command": ["node", "scripts/count-long-files.mjs"]
+        }
+      }
+    }
+  }
+]

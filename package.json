@@ -14,7 +14,9 @@
     "test": "node --test",
     "acceptance": "node --test tests/acceptance*.test.ts",
     "screenshots": "node scripts/screenshots.ts",
-    "check": "pnpm typecheck && pnpm test"
+    "check": "pnpm typecheck && pnpm test",
+    "gates": "ratchet check",
+    "gates:count": "ratchet count"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

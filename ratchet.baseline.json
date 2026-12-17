@@ -1,6 +1,9 @@
 {
   "version": 1,
   "rules": {
+    "file-max-lines": {
+      "value": 12
+    },
     "gates-untouched": {
       "value": 0
     },
