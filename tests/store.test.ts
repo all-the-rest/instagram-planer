@@ -114,6 +114,56 @@ test("a publish job can only be leased by one owner", () => {
   assert.equal(repo.acquireJobLease(job.id, "owner-2", 60_000), true);
 });
 
+test("resumable job states can be leased and renewed only by the owner", () => {
+  const { repo, close } = freshRepo();
+  try {
+    const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });
+    repo.db
+      .prepare("INSERT INTO approvals (id, draft_id, revision, media_hashes_json, policy_state, signature, signer, created_at) VALUES ('ap1', ?, 1, '[]', 'green', 'sig', 'human', 'x')")
+      .run(draft.id);
+    const job = repo.createJob({ draftId: draft.id, approvalId: "ap1", approvedRevision: 1, mediaHashes: ["h1"] });
+
+    repo.updateJob(job.id, { state: "publishing" });
+    assert.equal(repo.acquireJobLease(job.id, "owner-1", 60_000), true);
+    assert.equal(repo.acquireJobLease(job.id, "owner-2", 60_000), false);
+    assert.equal(repo.renewJobLease(job.id, "owner-2", 60_000), false);
+    assert.equal(repo.renewJobLease(job.id, "owner-1", 60_000), true);
+
+    repo.releaseJobLease(job.id, "owner-1");
+    repo.updateJob(job.id, { state: "failed" });
+    assert.equal(repo.acquireJobLease(job.id, "owner-2", 60_000), true);
+    repo.releaseJobLease(job.id, "owner-2");
+    repo.updateJob(job.id, { state: "published" });
+    assert.equal(repo.acquireJobLease(job.id, "owner-3", 60_000), false);
+  } finally {
+    close();
+  }
+});
+
+test("step flags are claimed once with dotted object and array paths", () => {
+  const { repo, close } = freshRepo();
+  try {
+    const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });
+    repo.db
+      .prepare("INSERT INTO approvals (id, draft_id, revision, media_hashes_json, policy_state, signature, signer, created_at) VALUES ('ap1', ?, 1, '[]', 'green', 'sig', 'human', 'x')")
+      .run(draft.id);
+    const job = repo.createJob({ draftId: draft.id, approvalId: "ap1", approvedRevision: 1, mediaHashes: ["h1"] });
+
+    assert.equal(repo.claimStepFlag(job.id, "publishAttempts.cont_1"), true);
+    assert.equal(repo.claimStepFlag(job.id, "publishAttempts.cont_1"), false);
+    assert.equal(repo.claimStepFlag(job.id, "containers.pages.0.publishAttempted"), true);
+    const steps = JSON.parse(repo.getJob(job.id).stepsJson) as {
+      publishAttempts: Record<string, boolean>;
+      containers: { pages: { publishAttempted?: boolean }[] };
+    };
+    assert.equal(steps.publishAttempts["cont_1"], true);
+    assert.equal(steps.containers.pages[0]?.publishAttempted, true);
+    assert.throws(() => repo.claimStepFlag(job.id, "__proto__.polluted"), /invalid step flag path/);
+  } finally {
+    close();
+  }
+});
+
 test("change cursor detects a stale cursor", () => {
   const { repo } = freshRepo();
   const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });

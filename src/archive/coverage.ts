@@ -1,4 +1,4 @@
-import type { Repository } from "../store/repository.ts";
+import { PLANNED_PUBLISH_JOB_STATES, type Repository } from "../store/repository.ts";
 
 /**
  * Archive coverage per article. Answer "which series already has a post,
@@ -83,7 +83,7 @@ export function computeCoverage(
     const articleDrafts = drafts.filter((draft) => draft.sourceRef === article.id);
     const draftIds = new Set(articleDrafts.map((draft) => draft.id));
     const planned = jobs.filter(
-      (job) => draftIds.has(job.draftId) && ["approved", "scheduled", "running"].includes(job.state),
+      (job) => draftIds.has(job.draftId) && (PLANNED_PUBLISH_JOB_STATES as readonly string[]).includes(job.state),
     ).length;
 
     const availability = repo.listFormatAvailability(article.id);

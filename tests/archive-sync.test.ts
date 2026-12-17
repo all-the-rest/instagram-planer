@@ -68,6 +68,10 @@ function fakeGraph(options: FakeOptions = {}): GraphClient {
       if (path === "/ig-1/stories") return stories;
       throw new Error(`unexpected path ${path}`);
     },
+    async post() {
+      // Read-only archive sync never posts; publishing has its own fake graph.
+      throw new Error("unexpected post");
+    },
   };
 }
 
@@ -166,4 +170,50 @@ test("http graph client sends the token as header, never in the URL, and never l
     assert.equal(error.message.includes("graph.example"), false);
     return true;
   });
+});
+
+test("http graph client posts form fields with the token in the header only", async () => {
+  const calls: { url: string; init: RequestInit | undefined }[] = [];
+  const okFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(input), init });
+    return new Response(JSON.stringify({ id: "cont_1" }), { status: 200 });
+  }) as typeof fetch;
+  const client = new HttpGraphClient("https://graph.example/v1/", "secret-token", okFetch);
+  const result = await client.post("/123/media", {
+    image_url: "http://img.example/secret-path.jpg",
+    caption: "abc",
+  });
+  assert.deepEqual(result, { id: "cont_1" });
+
+  const call = calls[0];
+  assert.ok(call);
+  assert.equal(call.url.includes("secret-token"), false);
+  assert.equal(call.url.includes("image_url"), false);
+  assert.equal(call.url.includes("secret-path"), false);
+  assert.equal(call.init?.method, "POST");
+  assert.equal(call.init?.redirect, "error");
+  const headers = call.init?.headers as Record<string, string>;
+  assert.equal(headers["authorization"], "Bearer secret-token");
+  assert.equal(headers["content-type"], "application/x-www-form-urlencoded");
+  assert.equal(String(call.init?.body), "image_url=http%3A%2F%2Fimg.example%2Fsecret-path.jpg&caption=abc");
+
+  const arrayFetch = (async () => new Response(JSON.stringify([1, 2]), { status: 200 })) as typeof fetch;
+  await assert.rejects(
+    new HttpGraphClient("https://graph.example/v1/", "secret-token", arrayFetch).post("/123/media", {}),
+    (error: Error) => {
+      assert.equal(error.message.includes("secret-token"), false);
+      assert.equal(error.message.includes("graph.example"), false);
+      return true;
+    },
+  );
+
+  const failingFetch = (async () => new Response(null, { status: 401 })) as typeof fetch;
+  await assert.rejects(
+    new HttpGraphClient("https://graph.example/v1/", "secret-token", failingFetch).post("/123/media", {}),
+    (error: Error) => {
+      assert.equal(error.message.includes("secret-token"), false);
+      assert.equal(error.message.includes("graph.example"), false);
+      return true;
+    },
+  );
 });

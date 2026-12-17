@@ -8,6 +8,20 @@ import type { Database } from "./db.ts";
  * possible.
  */
 
+/** Free-text job states with one shared vocabulary (schema state is TEXT). */
+export const PUBLISH_JOB_STATES = [
+  "approved", "scheduled", "publishing", "published",
+  "published_with_warnings", "failed", "status_unknown",
+] as const;
+export type PublishJobState = (typeof PUBLISH_JOB_STATES)[number];
+
+/** States a publishing process may lease, renew or resume. */
+export const RESUMABLE_PUBLISH_JOB_STATES = ["approved", "scheduled", "publishing", "failed"] as const;
+/** States that still represent a planned (not yet published) job in coverage. */
+export const PLANNED_PUBLISH_JOB_STATES = ["approved", "scheduled", "publishing"] as const;
+
+const RESUMABLE_STATE_SQL = RESUMABLE_PUBLISH_JOB_STATES.map((state) => `'${state}'`).join(", ");
+
 export type DraftFormat = "feed" | "carousel" | "story" | "reel";
 export type DraftStatus =
   | "draft" | "approved" | "scheduled" | "publishing" | "published"
@@ -78,6 +92,19 @@ export interface Link {
   manual: boolean;
 }
 
+/** Typed projection of a signed approval record (never the raw row). */
+export interface Approval {
+  id: string;
+  draftId: string;
+  revision: number;
+  accountId: string | null;
+  mediaHashes: string[];
+  policyState: "green" | "yellow" | "red" | "unknown" | "mixed";
+  signature: string;
+  signer: string;
+  scheduleUtc: string | null;
+}
+
 export interface PublishJob {
   id: string;
   draftId: string;
@@ -108,6 +135,72 @@ const optStr = (row: Row, key: string): string | null => (row[key] == null ? nul
 const num = (row: Row, key: string): number => Number(row[key]);
 const optNum = (row: Row, key: string): number | null => (row[key] == null ? null : Number(row[key]));
 const now = (): string => new Date().toISOString();
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function flagPathSegments(flagPath: string): string[] {
+  const segments = flagPath.split(".");
+  if (segments.some((segment) => segment === "" || segment === "__proto__" ||
+      segment === "prototype" || segment === "constructor")) {
+    throw new AppError(ERROR_CODES.validation, "invalid step flag path");
+  }
+  return segments;
+}
+
+function readStepFlag(root: unknown, segments: string[]): boolean {
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (Array.isArray(current)) {
+      const index = Number(segment);
+      if (!Number.isInteger(index) || index < 0 || index >= current.length) return false;
+      current = current[index];
+    } else if (isJsonObject(current)) {
+      current = current[segment];
+    } else {
+      return false;
+    }
+  }
+  return current === true;
+}
+
+function writeStepFlag(root: Record<string, unknown>, segments: string[]): void {
+  let current: Record<string, unknown> | unknown[] = root;
+  for (let index = 0; index < segments.length - 1; index++) {
+    const segment = segments[index] as string;
+    const nextIsIndex = /^\d+$/u.test(segments[index + 1] as string);
+    if (Array.isArray(current)) {
+      const position = Number(segment);
+      if (!Number.isInteger(position) || position < 0) {
+        throw new AppError(ERROR_CODES.validation, "invalid step flag path");
+      }
+      let child: unknown = current[position];
+      if (!isJsonObject(child) && !Array.isArray(child)) {
+        child = nextIsIndex ? [] : {};
+        current[position] = child;
+      }
+      current = child as Record<string, unknown> | unknown[];
+    } else {
+      let child: unknown = current[segment];
+      if (!isJsonObject(child) && !Array.isArray(child)) {
+        child = nextIsIndex ? [] : {};
+        current[segment] = child;
+      }
+      current = child as Record<string, unknown> | unknown[];
+    }
+  }
+  const last = segments.at(-1) as string;
+  if (Array.isArray(current)) {
+    const position = Number(last);
+    if (!Number.isInteger(position) || position < 0) {
+      throw new AppError(ERROR_CODES.validation, "invalid step flag path");
+    }
+    current[position] = true;
+  } else {
+    current[last] = true;
+  }
+}
 
 function draftFrom(row: Row): Draft {
   return {
@@ -1044,6 +1137,25 @@ export class Repository {
     }));
   }
 
+  // --------------------------------------------------------------- approvals
+
+  /** Read one signed approval by id; throws notFound for a missing record. */
+  getApproval(id: string): Approval {
+    const row = this.db.prepare("SELECT * FROM approvals WHERE id = ?").get(id);
+    if (!row) throw new AppError(ERROR_CODES.notFound, `approval not found: ${id}`);
+    return {
+      id: str(row, "id"),
+      draftId: str(row, "draft_id"),
+      revision: num(row, "revision"),
+      accountId: optStr(row, "account_id"),
+      mediaHashes: JSON.parse(str(row, "media_hashes_json")) as string[],
+      policyState: str(row, "policy_state") as Approval["policyState"],
+      signature: str(row, "signature"),
+      signer: str(row, "signer"),
+      scheduleUtc: optStr(row, "schedule_utc"),
+    };
+  }
+
   // ----------------------------------------------------------- publish jobs
 
   createJob(input: {
@@ -1103,17 +1215,33 @@ export class Repository {
     };
   }
 
-  /** Acquire an exclusive lease for exactly one publishing process. */
+  /**
+   * Acquire an exclusive lease for exactly one publishing process. Resumable
+   * states are accepted so a crashed/failed run can be taken over without
+   * rewriting its state (all progress lives in steps_json).
+   */
   acquireJobLease(id: string, owner: string, leaseMs: number): boolean {
     const timestamp = new Date();
     const until = new Date(timestamp.getTime() + leaseMs).toISOString();
     const result = this.db
       .prepare(
         `UPDATE publish_jobs SET lease_owner = ?, lease_until = ?, updated_at = ?
-         WHERE id = ? AND state IN ('approved','scheduled')
+         WHERE id = ? AND state IN (${RESUMABLE_STATE_SQL})
            AND (lease_until IS NULL OR lease_until < ? OR lease_owner = ?)`,
       )
       .run(owner, until, timestamp.toISOString(), id, timestamp.toISOString(), owner);
+    return Number(result.changes) === 1;
+  }
+
+  /** Extend the lease only while this owner still holds it in a resumable state. */
+  renewJobLease(id: string, owner: string, leaseMs: number): boolean {
+    const until = new Date(Date.now() + leaseMs).toISOString();
+    const result = this.db
+      .prepare(
+        `UPDATE publish_jobs SET lease_until = ?
+         WHERE id = ? AND lease_owner = ? AND state IN (${RESUMABLE_STATE_SQL})`,
+      )
+      .run(until, id, owner);
     return Number(result.changes) === 1;
   }
 
@@ -1163,6 +1291,33 @@ export class Repository {
         .run(...values, now(), id);
     }
     return this.getJob(id);
+  }
+
+  /**
+   * Transactional compare-and-set of a boolean flag in `steps_json`.
+   * `flagPath` uses dotted keys (objects and numeric array indices are both
+   * supported). Returns true only for the caller that set the flag first;
+   * the pipeline owns the meaning of each flag (e.g. publish attempts).
+   */
+  claimStepFlag(jobId: string, flagPath: string): boolean {
+    const segments = flagPathSegments(flagPath);
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT steps_json FROM publish_jobs WHERE id = ?").get(jobId);
+      if (!row) throw new AppError(ERROR_CODES.notFound, `job not found: ${jobId}`);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(str(row, "steps_json")) as unknown;
+      } catch {
+        throw new AppError(ERROR_CODES.internal, "job steps are not valid JSON");
+      }
+      if (!isJsonObject(parsed)) throw new AppError(ERROR_CODES.internal, "job steps are not an object");
+      if (readStepFlag(parsed, segments)) return false;
+      writeStepFlag(parsed, segments);
+      this.db
+        .prepare("UPDATE publish_jobs SET steps_json = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify(parsed), now(), jobId);
+      return true;
+    });
   }
 
   listDueJobs(nowUtc: string): PublishJob[] {

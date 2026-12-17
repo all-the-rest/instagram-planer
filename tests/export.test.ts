@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { resolveConfig, type AppConfig } from "../src/core/config.ts";
 import { AppError } from "../src/core/errors.ts";
 import {
-  checkDraftOffline, exportDraft, simulateDraft,
+  checkDraftOffline, DEFAULT_PUBLISH_LIMITS, exportDraft, simulateDraft,
   type AltTextEntry, type ExportManifest, type ExportResult,
 } from "../src/export/offline.ts";
 import { inspectJpeg } from "../src/ingest/jpeg.ts";
@@ -107,6 +107,21 @@ test("default-created green draft passes the offline check and exports", () => {
     assert.ok((result.images[0]?.aspect ?? 0) > 1.49);
     const exported = exportDraft(f.repo, f.config, draftId);
     assert.equal(existsSync(join(exported.dir, "001.jpg")), true);
+  } finally {
+    f.close();
+  }
+});
+
+test("configurable width limit rejects a width the default accepts", () => {
+  const f = fixture();
+  try {
+    const { draftId } = seedDraft(f, { bytes: jpegFixture({ width: 1200, height: 1500 }) });
+    assert.equal(checkDraftOffline(f.repo, f.config, draftId).ok, true);
+    const stricter = { ...DEFAULT_PUBLISH_LIMITS, widthMax: 1000 };
+    const result = checkDraftOffline(f.repo, f.config, draftId, stricter);
+    assert.equal(result.ok, false);
+    assert.ok(result.problems.some((problem) => /width 1200 outside 320-1000 px/u.test(problem)));
+    assert.throws(() => exportDraft(f.repo, f.config, draftId, stricter), /offline validation failed/);
   } finally {
     f.close();
   }

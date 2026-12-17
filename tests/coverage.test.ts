@@ -86,6 +86,21 @@ test("planned and draft states come from drafts and approved jobs", () => {
   assert.equal(row?.plannedJobs, 1);
 });
 
+test("a publishing job still counts as planned", () => {
+  const repo = freshRepo();
+  article(repo);
+  synced(repo);
+  const draft = repo.createDraft({ format: "feed", sourceKind: "article", sourceRef: "ar_1" });
+  repo.db
+    .prepare("INSERT INTO approvals (id, draft_id, revision, media_hashes_json, policy_state, signature, signer, created_at) VALUES ('ap', ?, 1, '[]', 'green', 's', 'human', 'x')")
+    .run(draft.id);
+  const job = repo.createJob({ draftId: draft.id, approvalId: "ap", approvedRevision: 1, mediaHashes: [] });
+  repo.updateJob(job.id, { state: "publishing" });
+  const row = computeCoverage(repo)[0];
+  assert.equal(row?.state, "planned");
+  assert.equal(row?.plannedJobs, 1);
+});
+
 test("open mapping suggestion is check_mapping", () => {
   const repo = freshRepo();
   article(repo);

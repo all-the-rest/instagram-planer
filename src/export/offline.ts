@@ -21,17 +21,34 @@ import type { Classification } from "../policy/contract.ts";
 import { containsHandle } from "../policy/gate.ts";
 import type { DraftFormat, Repository } from "../store/repository.ts";
 
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-const MIN_IMAGE_WIDTH = 320;
-const MAX_IMAGE_WIDTH = 1440;
 const SRGB_WARNING = "sRGB not verifiable locally (no colour surface in inspector); trusted ingest restricts colour segments";
+
+/**
+ * Configurable publish/export limits. Defaults mirror the current Meta limits
+ * that matter here; callers (e.g. the publish pipeline) may inject stricter
+ * values without changing the trusted ingest or the local file layout.
+ */
+export interface PublishLimits {
+  maxBytes: number;
+  widthMin: number;
+  widthMax: number;
+  feedAspect: [number, number];
+  storyAspect: [number, number];
+}
+
+export const DEFAULT_PUBLISH_LIMITS: PublishLimits = {
+  maxBytes: 8 * 1024 * 1024,
+  widthMin: 320,
+  widthMax: 1440,
+  feedAspect: [0.8, 1.91],
+  storyAspect: [0.5, 0.65],
+};
 
 /**
  * Documented format choices. Counts mirror the Meta limits that matter here;
  * story/reel are kept loose because both accept a single asset and more is
- * harmless in a manual handoff. Aspect ratios: feed/carousel 4:5..~16:9,
- * story/reel 9:16-ish. sRGB is reported as unverified rather than guessed:
- * `inspectJpeg` exposes no colour-space field, while the trusted
+ * harmless in a manual handoff. sRGB is reported as unverified rather than
+ * guessed: `inspectJpeg` exposes no colour-space field, while the trusted
  * ingest/sanitizer already preserves only JFIF/ICC/Adobe colour segments.
  */
 const FORMAT_COUNTS: Record<DraftFormat, { min: number; max: number }> = {
@@ -40,12 +57,10 @@ const FORMAT_COUNTS: Record<DraftFormat, { min: number; max: number }> = {
   story: { min: 1, max: 20 },
   reel: { min: 1, max: 1 },
 };
-const ASPECT_RANGES: Record<DraftFormat, { min: number; max: number }> = {
-  feed: { min: 0.8, max: 1.91 },
-  carousel: { min: 0.8, max: 1.91 },
-  story: { min: 0.5, max: 0.65 },
-  reel: { min: 0.5, max: 0.65 },
-};
+
+function aspectRange(format: DraftFormat, limits: PublishLimits): [number, number] {
+  return format === "story" || format === "reel" ? limits.storyAspect : limits.feedAspect;
+}
 
 export interface OfflineImage {
   assetId: string;
@@ -166,7 +181,12 @@ function derivedState(classifications: Classification[]): Classification {
 }
 
 /** Complete local preflight. No writes, no external calls, no private fields. */
-export function checkDraftOffline(repo: Repository, config: AppConfig, draftId: string): OfflineCheckResult {
+export function checkDraftOffline(
+  repo: Repository,
+  config: AppConfig,
+  draftId: string,
+  limits: PublishLimits = DEFAULT_PUBLISH_LIMITS,
+): OfflineCheckResult {
   const draft = repo.getDraft(draftId);
   const problems: string[] = [];
   const warnings: string[] = [];
@@ -184,7 +204,7 @@ export function checkDraftOffline(repo: Repository, config: AppConfig, draftId: 
     problems.push(`${draft.format} expects ${count.min}-${count.max} images, found ${draftImages.length}`);
   }
 
-  const aspect = ASPECT_RANGES[draft.format] ?? ASPECT_RANGES.feed;
+  const aspect = aspectRange(draft.format, limits);
   draftImages.forEach((image, index) => {
     const classification = classifications[index] ?? "unknown";
     const path = findDerivative(config, image.assetId);
@@ -199,20 +219,20 @@ export function checkDraftOffline(repo: Repository, config: AppConfig, draftId: 
       problems.push(`derivative unreadable for image ${image.assetId}`);
       return;
     }
-    if (bytes.length > MAX_IMAGE_BYTES) {
-      problems.push(`image ${image.assetId} is ${bytes.length} bytes (max ${MAX_IMAGE_BYTES})`);
+    if (bytes.length > limits.maxBytes) {
+      problems.push(`image ${image.assetId} is ${bytes.length} bytes (max ${limits.maxBytes})`);
     }
     const info = inspectJpeg(bytes);
     if (info.width === null || info.height === null || info.width <= 0 || info.height <= 0) {
       problems.push(`image ${image.assetId} has no valid JPEG dimensions`);
       return;
     }
-    if (info.width < MIN_IMAGE_WIDTH || info.width > MAX_IMAGE_WIDTH) {
-      problems.push(`image ${image.assetId} width ${info.width} outside ${MIN_IMAGE_WIDTH}-${MAX_IMAGE_WIDTH} px`);
+    if (info.width < limits.widthMin || info.width > limits.widthMax) {
+      problems.push(`image ${image.assetId} width ${info.width} outside ${limits.widthMin}-${limits.widthMax} px`);
     }
     const ratio = info.width / info.height;
-    if (ratio < aspect.min || ratio > aspect.max) {
-      problems.push(`image ${image.assetId} aspect ${ratio.toFixed(3)} outside ${aspect.min}-${aspect.max} for ${draft.format}`);
+    if (ratio < aspect[0] || ratio > aspect[1]) {
+      problems.push(`image ${image.assetId} aspect ${ratio.toFixed(3)} outside ${aspect[0]}-${aspect[1]} for ${draft.format}`);
     }
     images.push({
       assetId: image.assetId,
@@ -299,8 +319,13 @@ export function checkDraftOffline(repo: Repository, config: AppConfig, draftId: 
  * manifest fields leave this function: no original names, absolute source
  * paths, comments, suggestions, crop overlays or tokens.
  */
-export function exportDraft(repo: Repository, config: AppConfig, draftId: string): ExportResult {
-  const check = checkDraftOffline(repo, config, draftId);
+export function exportDraft(
+  repo: Repository,
+  config: AppConfig,
+  draftId: string,
+  limits: PublishLimits = DEFAULT_PUBLISH_LIMITS,
+): ExportResult {
+  const check = checkDraftOffline(repo, config, draftId, limits);
   if (!check.ok) {
     throw new AppError(ERROR_CODES.policy, `offline validation failed for draft ${draftId}`, {
       draftId,
