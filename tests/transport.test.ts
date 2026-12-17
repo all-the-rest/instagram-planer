@@ -624,6 +624,23 @@ test("sandbox opt-out, missing sandbox-exec and non-darwin keep the command unch
   }
 });
 
+test("sandbox profile fails closed on relative or root-level entry paths", () => {
+  // Relative entries would make the ancestor walk non-terminating; entries
+  // directly under "/" (also "//x" and "/a/../x" after normalisation) would
+  // collapse a source grant to (subpath "/").
+  for (const entry of ["src/transport/image-child.ts", ".", "image-child.ts", "/image-child.ts", "/", "//image-child.ts", "/a/../image-child.ts"]) {
+    assert.throws(
+      () => childSandboxProfile("/usr/bin/node", entry),
+      (error: unknown) => error instanceof AppError && error.code === "validation",
+      entry,
+    );
+  }
+  // A normal absolute entry still builds the deny-default profile.
+  const profile = childSandboxProfile("/usr/bin/node", "/app/src/transport/image-child.ts");
+  assert.ok(profile.includes("(deny default)"));
+  assert.ok(profile.includes('(subpath "/app/src/transport")'));
+});
+
 test("darwin canary: the sandboxed image child cannot read a file in $HOME", { skip: process.platform !== "darwin" }, async () => {
   const canary = join(homedir(), `.igplan-canary-${process.pid}-${Date.now()}`);
   const marker = `canary-marker-${process.pid}-${Date.now()}`;

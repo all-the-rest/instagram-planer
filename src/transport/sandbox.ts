@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { AppError, ERROR_CODES } from "../core/errors.ts";
 
 /**
  * Best-effort OS wrapping for the image child. The profile below is verified
@@ -35,7 +36,17 @@ export interface WrappedCommand {
  * tests in the same run.
  */
 export function childSandboxProfile(nodePath: string, entryPath: string): string {
-  const transportDir = dirname(entryPath);
+  // Fail closed on shapes that would silently widen the profile or hang:
+  // a relative path makes the ancestor walk non-terminating (dirname(".") is
+  // "."), and an entry directly under "/" would grant (subpath "/") - read
+  // access to the whole disk. Normalising also covers "//x" and "/a/../x".
+  if (!isAbsolute(entryPath)) {
+    throw new AppError(ERROR_CODES.validation, "sandbox entry path must be absolute");
+  }
+  const transportDir = dirname(resolve(entryPath));
+  if (transportDir === "/") {
+    throw new AppError(ERROR_CODES.validation, "sandbox entry path must have a parent directory");
+  }
   const coreDir = join(dirname(transportDir), "core");
   const projectDir = dirname(dirname(transportDir));
   // Node's loader resolves the entry by walking up to the filesystem root
