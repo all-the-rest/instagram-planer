@@ -264,10 +264,11 @@ stderr are `<code>: <message>`; API errors are
   ([acceptance.md](acceptance.md)). A
   first real Meta/OpenTunnel publish is a separate, consented manual step; no
   production post during development.
-- **Open prerequisites:** macOS sandbox canary for the image child (#3), real
-  Meta/OpenTunnel consent and domain-reachability test, and a Keychain/Secure
-  Enclave user-presence signing key (#3/#9). The current Ed25519 file key is a
-  host-file boundary, **not** an OS user-presence proof.
+- **Open prerequisites:** real Meta/OpenTunnel consent and domain-reachability
+  test, and a Keychain/Secure Enclave user-presence signing key (#31). The
+  image-child `sandbox-exec` canary passed on macOS 27 (#3); stronger
+  confinement is #30. The current Ed25519 file key is a host-file boundary,
+  **not** an OS user-presence proof.
 - **Six consent actions** (`pnpm cli consent list`): `link_meta_account`,
   `start_tunnel`, `first_external_transfer`, `mount_source`,
   `change_os_permissions`, `create_recurring_cost`. The last three have no

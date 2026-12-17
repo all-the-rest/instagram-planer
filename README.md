@@ -1,9 +1,8 @@
 # instagram-planer
 
 **Status:** In Arbeit — core, local UI, approval, scheduler and operator docs are
-implemented; a real Meta/OpenTunnel publish, the macOS sandbox canary and a
-user-presence signing key remain consent-gated open prerequisites (no release
-yet).
+implemented; a real Meta/OpenTunnel publish and a user-presence signing key
+remain consent-gated open prerequisites (no release yet).
 
 A local-first planner for a professional Instagram account: find what is still
 unposted, build a draft from your own archive with AI assistance, review it in

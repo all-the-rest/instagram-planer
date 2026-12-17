@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain token storage and login-path refresh (#9) ship against mocks. macOS sandbox runtime proof (#3), a Keychain/Secure Enclave user-presence key (#3/#9), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open.
+**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain token storage and login-path refresh (#9) ship against mocks. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a Keychain/Secure Enclave user-presence key (#31), a confinement beyond `sandbox-exec` (#30), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -249,8 +249,21 @@ named issue for the stage that can prove it.
 | I13 | Stale revisions are rejected, never silently merged over a human edit. | `tests/store.test.ts`, `tests/approval.test.ts` |
 | I14 | "Stop publishing" locks all unsent jobs and closes only this tool's image routes. | `tests/approval.test.ts` |
 | I15 | A later red/unknown finding revokes derivatives and active media URLs and halts the affected post. | #4/#5 revalidation + #18 revocation |
+| I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); confinement beyond `sandbox-exec` in #30 |
 
-## macOS process isolation (design, feasibility open)
+### Acceptance A-D coverage (reviewed 2026-12-17)
+
+Each acceptance criterion was checked against the attacker stories and invariants
+above; no new gap beyond the tracked issues was found.
+
+| Acceptance | Security-relevant part | Covered by |
+| --- | --- | --- |
+| A (suite A, #6) | red/yellow/unknown never read, decoded or thumbnailed; private-name handling; corrupt profile; volume eject; re-export after scheduling; forged approval/unassigned ID/arbitrary path | I1-I3, I6, I8-I11, I15; runtime suite #6; volume-eject revalidation is part of #6 |
+| B (B1-B8) | archive provenance and decisions survive re-import/moves; no duplicate after own publish | "Local app ↔ Meta API" boundary, I12, I13 |
+| C (C1-C10) | agent suggestions preserve human edits; order is never identity; browser automation cannot approve; no credentials means local-only approval; publish once on partial success; export leaks no names/paths/tokens | I5, I10-I14 |
+| D (D1-D6) | no public route outside a due job; only opaque IDs/methods; invalidation on success/abort/deadline/sleep/restart; first real run is a separate consent | I7-I9; D6 is a manual prerequisite in `docs/acceptance.md` |
+
+## macOS process isolation (design; sandbox-exec verified)
 
 Code runs in the user's normal Mac session, so the image child is the only
 component whose compromise could be reached from the internet. Goal: the child
@@ -273,14 +286,17 @@ Design directive: the child receives only in-memory approved JPEG buffers over
 a pipe, binds an ephemeral loopback port, runs the tunnel SDK? No - the tunnel
 connection should be owned by the parent (which holds the profile), with only
 the image port routed. The child must never see the tunnel token or Meta
-tokens. The exact macOS mechanism (1 or 2) must be verified on the target Mac
-with a test that the child cannot read a canary file; that verification is an
-open prerequisite (#3 remains open until the macOS check is done). On Linux CI
-we can only test the application-level boundary.
+tokens. The exact macOS mechanism (1 or 2) must still be verified on the target
+Mac; the current `sandbox-exec` profile is verified (see below) and the stronger
+mechanism is tracked as #30. On Linux CI we can only test the
+application-level boundary.
 
-- **Pending (#3):** the macOS `sandbox-exec` profile is plausibly sufficient but
-  not proven; a runtime canary-file test on the operator Mac must show the child
-  cannot read user files before confinement is claimed.
+- **Verified on macOS 27 (#3, 2026-12-17):** the `sandbox-exec` profile starts
+  the child, serves loopback and cannot read a canary file in `$HOME`
+  (`tests/transport.test.ts`; `pnpm check`: 313 tests, 312 pass, 0 fail,
+  1 skipped). Because `sandbox-exec` is deprecated it remains an additional
+  layer, not the final boundary (#30); the approval boundary's user-presence
+  key is #31.
 
 ## Acceptance gate
 

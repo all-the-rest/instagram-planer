@@ -1,6 +1,6 @@
 # Decisions and open points
 
-**Status:** Partly implemented — planning decisions settled; transport (#18) implementation in progress; macOS sandbox runtime proof (#3) and consent-based Meta/OpenTunnel test still open.
+**Status:** Partly implemented — planning decisions settled; transport (#18) implementation in progress; consent-based Meta/OpenTunnel test still open (the macOS sandbox runtime proof passed on macOS 27, #3).
 
 ## Settled planning decisions (from user clarification)
 

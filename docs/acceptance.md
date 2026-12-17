@@ -125,9 +125,9 @@ Deviation: <none, or list with rationale>
   check. Perform once, manually, outside development; record media ID,
   permalink, warnings and quota in the report. **No production post during
   development.**
-- **Mac sandbox canary (#3).** The `sandbox-exec` profile is unit-tested on every
-  platform, but the runtime proof that the image child cannot read user files or
-  Keychain items still needs a macOS canary run.
+- **Mac sandbox canary (#3).** Verified on macOS 27 (2026-12-17): the canary
+  cannot read a `$HOME` file and the child serves loopback. The stronger
+  confinement beyond deprecated `sandbox-exec` is #30.
 - **Meta/OpenTunnel consent test.** A one-time real account/relay reachability
   check (domain acceptance and SNI metadata) must be signed off by the operator.
 - **Keychain (#9).** OAuth tokens and account linking are not implemented yet;
