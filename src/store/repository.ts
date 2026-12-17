@@ -596,6 +596,20 @@ export class Repository {
     return id;
   }
 
+  /** One source volume by id; the identity is what revalidation compares. */
+  getVolume(id: string): { id: string; label: string; identity: string; kind: string } | null {
+    const row = this.db
+      .prepare("SELECT id, label, volume_identity, kind FROM source_volumes WHERE id = ?")
+      .get(id);
+    if (!row) return null;
+    return {
+      id: str(row, "id"),
+      label: str(row, "label"),
+      identity: str(row, "volume_identity"),
+      kind: str(row, "kind"),
+    };
+  }
+
   // ---------------------------------------------------------------- assets
 
   /**
@@ -667,6 +681,7 @@ export class Repository {
 
   getAsset(id: string): {
     id: string;
+    sourceVolumeId: string | null;
     originalName: string | null;
     relativePath: string | null;
     contentHash: string | null;
@@ -678,6 +693,7 @@ export class Repository {
     if (!row) throw new AppError(ERROR_CODES.notFound, `asset not found: ${id}`);
     return {
       id: str(row, "id"),
+      sourceVolumeId: optStr(row, "source_volume_id"),
       originalName: optStr(row, "original_name"),
       relativePath: optStr(row, "relative_path"),
       contentHash: optStr(row, "content_hash"),

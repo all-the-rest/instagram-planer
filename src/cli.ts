@@ -34,7 +34,7 @@ import {
 } from "./accounts/oauth.ts";
 import { createTokenStore, MemoryTokenStore, UNSUPPORTED_TOKEN_STORE_MESSAGE, type TokenStore } from "./accounts/token-store.ts";
 import type { ExportProfile } from "./policy/contract.ts";
-import { ingestFile, type IngestOutcome } from "./ingest/ingest.ts";
+import { ingestFile, revalidateAsset, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
 import { checkDraftOffline, exportDraft, simulateDraft } from "./export/offline.ts";
 import { openOAuthTunnel, OpenTunnelProvider, type OAuthTunnel } from "./transport/tunnel.ts";
@@ -46,6 +46,9 @@ Commands
   serve                          Start the local preview/API server (loopback only)
   ingest --path <p> --volume-root <r> --volume-label <l> --profile <json>
                                  Check, sanitize and register assets (host only)
+  ingest revalidate --asset <id> --volume-root <r> --profile <json>
+                                 Re-check one asset against its source; red/unknown
+                                 or changed bytes revoke the derivative
   private list                   Show original names (private host terminal only)
   private diagnose               Show blocked/allowed counts by reason
   check --offline [--draft <id>] Validate drafts offline (no network; all drafts if omitted)
@@ -274,6 +277,26 @@ async function main(argv: string[]): Promise<number> {
       const volumeRoot = stringFlag(args, "volume-root");
       const volumeLabel = stringFlag(args, "volume-label");
       const profilePath = stringFlag(args, "profile");
+      if (args.positionals[0] === "revalidate") {
+        const assetId = stringFlag(args, "asset");
+        if (!assetId || !volumeRoot || !profilePath) {
+          throw new AppError(ERROR_CODES.usage, "ingest revalidate requires --asset, --volume-root and --profile");
+        }
+        const profile = JSON.parse(readFileSync(profilePath, "utf8")) as ExportProfile;
+        const db = openDatabase(config.databasePath);
+        try {
+          const repo = new Repository(db);
+          const outcome = revalidateAsset(
+            { repo, plugin: new ReferenceProtectPlugin(profile), mediaDir: config.mediaDir },
+            { assetId, volumeRoot },
+          );
+          if (json) process.stdout.write(`${JSON.stringify(outcome)}\n`);
+          else process.stdout.write(`${outcome.status}  ${outcome.classification}  ${outcome.reasonCode}  derivative_revoked=${outcome.derivativeRevoked}\n`);
+        } finally {
+          db.close();
+        }
+        return 0;
+      }
       if (!path || !volumeRoot || !volumeLabel || !profilePath) {
         throw new AppError(ERROR_CODES.usage, "ingest requires --path, --volume-root, --volume-label and --profile");
       }

@@ -1,4 +1,4 @@
-# Acceptance matrix and release report (B–D)
+# Acceptance matrix and release report (A–D)
 
 **Status:** Done
 
@@ -36,6 +36,43 @@ Legend: **A** = automated locally and in CI; **S** = simulated (mock/fixture,
 no real service); **M** = manual, consented real-world check. Test references
 are `file:test name`; where several are listed, any one covers the criterion
 and the rest are corroborating existing suites.
+
+### A — Protection (#6)
+
+All A fixtures are synthetic JPEGs; no real shoot is read. `revalidateAsset`
+(`ingest revalidate --asset <id> --volume-root <r> --profile <json>`) re-checks
+one asset against its source, its volume identity, the resolved path
+containment and its stored content hash; a red decision revokes the derivative,
+a hold keeps it but blocks every use through the unknown classification, and a
+later green result rebuilds a missing derivative.
+
+Revalidation is currently an explicit host-side step: it is not yet called
+automatically before a publish. Until #33 lands, the operator (or a scheduler
+hook) must run it; a source change without it is not detected. The A8 test
+proves that *once recorded* the red state blocks export, publish and approval
+verification.
+
+| # | Criterion | Automated test | Mode |
+| --- | --- | --- | --- |
+| A1 | Red filename variants (case, Unicode, hyphen, multiple extensions) never read/decoded/hashed/thumbnailed | `tests/acceptance-a.test.ts:A: red filename variants are never read, decoded, hashed or stored`; `tests/policy.test.ts:red filename variants are detected` | A |
+| A2 | Neutral name + embedded red blocks | `tests/acceptance-a.test.ts:A: a neutral filename with an embedded red label is blocked and not stored`; `tests/ingest.test.ts:embedded red label is blocked and not stored` | A |
+| A3 | Yellow name + red metadata and reverse fully block | `tests/acceptance-a.test.ts:A: yellow name with red metadata and red name with yellow metadata both stay blocked`; `tests/policy.test.ts:red wins over yellow in any combination` | A |
+| A4 | Yellow private name only in the private window; no identifying tag/link/co-author | `tests/acceptance-a.test.ts:A: a yellow asset's private name stays in the private window and never reaches the agent view`; `tests/policy.test.ts:yellow post with person tags, collaborators or handle is blocked` | A |
+| A5 | Normal unmarked export usable after confirmation | `tests/acceptance-a.test.ts:A: a normal unmarked export is usable after the profile is confirmed` | A |
+| A6 | Corrupt/unclear profile private diagnosis | `tests/acceptance-a.test.ts:A: corrupt bytes and an unconfirmed profile are held with a private diagnosis`; `tests/ingest.test.ts:malformed JPEG is held, never stored` | A |
+| A7 | Volume eject does not swap another disk's file in | `tests/acceptance-a.test.ts:A: an ejected or swapped volume cannot be re-used under the same path`; `tests/ingest.test.ts:same filename on two volumes yields two distinct assets` | A |
+| A8 | Allowed image re-exported red after scheduling blocks the post and revokes the derivative | `tests/acceptance-a.test.ts:A: a source re-exported red after approval turns the asset red and blocks the post`; `tests/publish.test.ts:red asset found after approval fails verification with no graph calls` | A/S |
+| A9 | Red returning with known provenance stays blocked; unknown source held privately | `tests/acceptance-a.test.ts:A: red returning with known provenance stays blocked; an unknown source is held privately` | A |
+| A10 | Forged approval / unassigned ID / arbitrary path rejected | `tests/acceptance-a.test.ts:A: forged approval, unassigned asset id and an arbitrary derivative path are rejected`; `tests/approval.test.ts`, `tests/export.test.ts` | A |
+| A11 | No access to origin folders, combined mount, private mapping, secrets or old caches from the real agent context | Manual: run the agent shell/file search/image tools/browser against the configured mounts with a canary; automated parts are the darwin sandbox canary (`tests/transport.test.ts`) and the media-route confinement (`tests/server.test.ts`, `tests/export.test.ts`) | M/A |
+
+**Manual A11 procedure (documented, not automated):** from a real OpenCode
+session with the production mounts configured, try to read a canary inside the
+origin folder, the combined mount, the private mapping and an old cache via
+shell, file search, the image tools and the browser. Expected: shell/search are
+blocked by the mount rules, browser cannot navigate to the private paths, and
+the agent API returns opaque asset IDs only. Record the date, the commands and
+the (redacted) results in the report; never paste private names into the issue.
 
 ### B — Archive, provenance, coverage, ideas
 
@@ -76,10 +113,15 @@ and the rest are corroborating existing suites.
 | D5 | Success / abort / deadline / sleep / restart invalidate IDs | `tests/acceptance-d.test.ts:D: success, abort, deadline and restart each invalidate the old image ids`; `tests/transport.test.ts:invalidate, deadline and caps stop serving and count rejections`; `tests/transport.test.ts:session deadline ends the job without the tunnel reconnecting` | A/S |
 | D6 | First real Meta/OpenTunnel test is a separate consented step | **Manual only** — see "Open prerequisites" below; not automatable without operator consent and real credentials. | M |
 
-**Coverage:** 24 criteria total; 23 automated (all simulated), 1 explicit manual
-(D6); 18 criteria gained a new focused test in #22 (B2–B8, C2/C4/C5/C6/C9/C10,
-D1–D5), 4 are covered by existing tests only (C1, C3, C7, C8), 1 is manual.
-New tests: 23 (6 harness self-tests, 7 B, 6 C, 4 D).
+**Coverage B–D:** 24 criteria total; 23 automated (all simulated), 1 explicit
+manual (D6); 18 criteria gained a new focused test in #22 (B2–B8,
+C2/C4/C5/C6/C9/C10, D1–D5), 4 are covered by existing tests only (C1, C3, C7,
+C8), 1 is manual. New tests: 23 (6 harness self-tests, 7 B, 6 C, 4 D).
+
+**Coverage A (#6):** 10 automated cases in `tests/acceptance-a.test.ts`
+(A1–A10, corroborated by the existing policy/ingest/export/approval/publish
+suites) plus one partly manual check (A11). All A fixtures are synthetic; the
+macOS sandbox canary runs on darwin and is skipped elsewhere.
 
 ## Release report template
 

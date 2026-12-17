@@ -248,7 +248,7 @@ named issue for the stage that can prove it.
 | I12 | Order is never identity: reordering preserves alt text, tags and comments. | `tests/store.test.ts` |
 | I13 | Stale revisions are rejected, never silently merged over a human edit. | `tests/store.test.ts`, `tests/approval.test.ts` |
 | I14 | "Stop publishing" locks all unsent jobs and closes only this tool's image routes. | `tests/approval.test.ts` |
-| I15 | A later red/unknown finding revokes derivatives and active media URLs and halts the affected post. | #4/#5 revalidation + #18 revocation |
+| I15 | Once a later red/unknown finding is recorded, it revokes derivatives, blocks the post and its media URLs are torn down. Detection before every publish is #33. | `tests/acceptance-a.test.ts` (source revalidation via `ingest revalidate`), `tests/publish.test.ts` (red after approval, zero graph calls); active URL teardown via `stop-all` (#18) |
 | I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); confinement beyond `sandbox-exec` in #30 |
 
 ### Acceptance A-D coverage (reviewed 2026-12-17)
@@ -258,7 +258,7 @@ above; no new gap beyond the tracked issues was found.
 
 | Acceptance | Security-relevant part | Covered by |
 | --- | --- | --- |
-| A (suite A, #6) | red/yellow/unknown never read, decoded or thumbnailed; private-name handling; corrupt profile; volume eject; re-export after scheduling; forged approval/unassigned ID/arbitrary path | I1-I3, I6, I8-I11, I15; runtime suite #6; volume-eject revalidation is part of #6 |
+| A (suite A, #6) | red/yellow/unknown never read, decoded or thumbnailed; private-name handling; corrupt profile; volume eject; re-export after scheduling; forged approval/unassigned ID/arbitrary path | I1-I3, I6, I8-I11, I15; `tests/acceptance-a.test.ts` (A1–A10 automated, A11 manual, see docs/acceptance.md) |
 | B (B1-B8) | archive provenance and decisions survive re-import/moves; no duplicate after own publish | "Local app ↔ Meta API" boundary, I12, I13 |
 | C (C1-C10) | agent suggestions preserve human edits; order is never identity; browser automation cannot approve; no credentials means local-only approval; publish once on partial success; export leaks no names/paths/tokens | I5, I10-I14 |
 | D (D1-D6) | no public route outside a due job; only opaque IDs/methods; invalidation on success/abort/deadline/sleep/restart; first real run is a separate consent | I7-I9; D6 is a manual prerequisite in `docs/acceptance.md` |

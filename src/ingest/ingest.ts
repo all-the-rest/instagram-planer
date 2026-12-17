@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
 import { newPrefixedId } from "../core/ids.ts";
-import type { EligibilityPlugin } from "../policy/contract.ts";
+import type { EligibilityPlugin, Classification } from "../policy/contract.ts";
 import type { Repository } from "../store/repository.ts";
 import { inspectJpeg, sanitizeJpeg } from "./jpeg.ts";
 
@@ -71,25 +71,47 @@ export function ingestFile(options: IngestOptions, request: IngestRequest): Inge
     return { status: "held", classification: "unknown", reasonCode: "source_unreadable" };
   }
 
-  const bytes = readFile(request.sourcePath);
-
-  let after: FileIdentity;
-  try {
-    after = statFile(request.sourcePath);
-  } catch {
-    return { status: "held", classification: "unknown", reasonCode: "source_unreadable" };
-  }
-  if (!sameIdentity(before, after) || before.size !== bytes.length) {
-    // The file changed between check and copy: never trust either version.
-    return { status: "held", classification: "unknown", reasonCode: "source_changed_during_read" };
-  }
+  // Bytes are read lazily: a red filename (or an unproven provenance) is
+  // decided before any content is read, hashed, decoded or thumbnailed.
+  let bytes: Buffer<ArrayBufferLike> | null = null;
+  let readFailure: "source_unreadable" | "source_changed_during_read" | null = null;
+  const readChecked = (): Buffer<ArrayBufferLike> => {
+    if (bytes !== null) return bytes;
+    if (readFailure !== null) throw new Error(readFailure);
+    let data: Buffer<ArrayBufferLike>;
+    try {
+      data = readFile(request.sourcePath);
+    } catch {
+      readFailure = "source_unreadable";
+      throw new Error(readFailure);
+    }
+    let after: FileIdentity;
+    try {
+      after = statFile(request.sourcePath);
+    } catch {
+      readFailure = "source_unreadable";
+      throw new Error(readFailure);
+    }
+    if (!sameIdentity(before, after) || before.size !== data.length) {
+      // The file changed between check and copy: never trust either version.
+      readFailure = "source_changed_during_read";
+      throw new Error(readFailure);
+    }
+    bytes = data;
+    return data;
+  };
 
   const decision = options.plugin.evaluate({
     assetId: "pending",
     filename: basename(request.sourcePath),
-    metadataLabels: () => inspectJpeg(bytes).xmpLabels,
+    metadataLabels: () => inspectJpeg(readChecked()).xmpLabels,
     provenanceKnown: true,
   });
+  // The plugin maps an unreadable metadata callback to `unknown`; keep the
+  // precise host-side reason instead of that generic one.
+  if (readFailure !== null) {
+    return { status: "held", classification: "unknown", reasonCode: readFailure };
+  }
 
   if (decision.classification === "red") {
     return { status: "blocked", classification: "red", reasonCode: decision.reasonCode };
@@ -98,15 +120,16 @@ export function ingestFile(options: IngestOptions, request: IngestRequest): Inge
     return { status: "held", classification: "unknown", reasonCode: decision.reasonCode };
   }
 
+  const data = readChecked();
   let sanitized;
   try {
-    sanitized = sanitizeJpeg(bytes);
+    sanitized = sanitizeJpeg(data);
   } catch {
     return { status: "held", classification: "unknown", reasonCode: "jpeg_malformed" };
   }
 
   const assetId = newPrefixedId("as");
-  const originalHash = createHash("sha256").update(bytes).digest("hex");
+  const originalHash = createHash("sha256").update(data).digest("hex");
   const derivativeHash = createHash("sha256").update(sanitized.data).digest("hex");
   const assetDir = join(options.mediaDir, assetId);
   mkdirSync(assetDir, { recursive: true, mode: 0o700 });
@@ -144,6 +167,182 @@ export function ingestFile(options: IngestOptions, request: IngestRequest): Inge
     derivativePath,
   };
   return outcome;
+}
+
+export interface RevalidateRequest {
+  assetId: string;
+  /** Root of the volume the asset is expected to live on, as mounted now. */
+  volumeRoot: string;
+}
+
+export interface RevalidateOutcome {
+  assetId: string;
+  status: "unchanged" | "reclassified" | "held";
+  classification: Classification;
+  reasonCode: string;
+  /** True when the sanitized derivative was removed (red/unknown/held). */
+  derivativeRevoked: boolean;
+}
+
+/**
+ * Re-check one registered asset against its source (#6, I15). The caller runs
+ * this before an export or publish; automatic revalidation in the publish path
+ * is #33. The stored volume identity must still match the mounted volume and
+ * the stored path must resolve inside it, so an ejected or swapped disk cannot
+ * be used. A red decision revokes the derivative, an unknown decision marks the
+ * asset; both block every draft that uses it.
+ */
+export function revalidateAsset(options: IngestOptions, request: RevalidateRequest): RevalidateOutcome {
+  const asset = options.repo.getAsset(request.assetId);
+  const statFile = options.statFile ?? defaultStat;
+  const readFile = options.readFile ?? ((path: string) => readFileSync(path));
+
+  const record = (classification: Classification, reasonCode: string, version: string | null, contentHash: string | null): void => {
+    options.repo.registerAsset({
+      id: asset.id,
+      sourceVolumeId: asset.sourceVolumeId,
+      relativePath: asset.relativePath,
+      originalName: asset.originalName,
+      contentHash,
+      classification,
+      classificationReason: reasonCode,
+      classificationVersion: version,
+    });
+  };
+  // A hold keeps the derivative on disk: the unknown classification alone
+  // blocks preview, export and publish, and a later successful revalidation
+  // can recover without a re-ingest. Only a red decision destroys it.
+  const hold = (reasonCode: string): RevalidateOutcome => {
+    record("unknown", reasonCode, asset.classificationVersion, asset.contentHash);
+    return { assetId: asset.id, status: "held", classification: "unknown", reasonCode, derivativeRevoked: false };
+  };
+
+  const volume = asset.sourceVolumeId === null ? null : options.repo.getVolume(asset.sourceVolumeId);
+  if (volume === null) return hold("source_volume_unknown");
+  let identity: string;
+  try {
+    identity = (options.volumeIdentity ?? defaultVolumeIdentity)(request.volumeRoot);
+  } catch {
+    return hold("volume_unavailable");
+  }
+  if (identity !== volume.identity) return hold("volume_mismatch");
+  if (asset.relativePath === null) return hold("source_unreadable");
+  // The identity proves the mounted root, not that the stored path is on it:
+  // a symlink or nested mount must not redirect the read elsewhere.
+  const placement = checkInside(request.volumeRoot, asset.relativePath);
+  if (placement === "unreadable") return hold("source_unreadable");
+  if (placement === "outside") return hold("source_outside_volume");
+
+  let before: FileIdentity;
+  try {
+    before = statFile(asset.relativePath);
+  } catch {
+    return hold("source_unreadable");
+  }
+  let data: Buffer<ArrayBufferLike>;
+  try {
+    data = readFile(asset.relativePath);
+  } catch {
+    return hold("source_unreadable");
+  }
+  let after: FileIdentity;
+  try {
+    after = statFile(asset.relativePath);
+  } catch {
+    return hold("source_unreadable");
+  }
+  if (!sameIdentity(before, after) || before.size !== data.length) {
+    return hold("source_changed_during_read");
+  }
+
+  const contentHash = createHash("sha256").update(data).digest("hex");
+  const decision = options.plugin.evaluate({
+    assetId: asset.id,
+    filename: basename(asset.relativePath),
+    metadataLabels: () => inspectJpeg(data).xmpLabels,
+    provenanceKnown: true,
+  });
+
+  if (decision.classification === "red" || decision.classification === "unknown") {
+    // Keep the old content hash: the new bytes are never bound to the asset.
+    record(decision.classification, decision.reasonCode, decision.policyVersion, asset.contentHash);
+    const revoked = revokeDerivatives(options.mediaDir, asset.id);
+    return {
+      assetId: asset.id,
+      status: decision.classification === "red" ? "reclassified" : "held",
+      classification: decision.classification,
+      reasonCode: decision.reasonCode,
+      derivativeRevoked: revoked,
+    };
+  }
+
+  if (asset.contentHash !== null && asset.contentHash !== contentHash) {
+    // Different bytes under the old asset id: never re-bind silently.
+    return hold("source_changed");
+  }
+
+  // A previously red asset may have lost its derivative; the verified source
+  // bytes can rebuild the sanitized copy without a re-ingest.
+  if (!ensureDerivative(options.mediaDir, asset.id, data)) return hold("derivative_unavailable");
+
+  if (asset.classification === decision.classification && asset.classificationVersion === decision.policyVersion) {
+    return {
+      assetId: asset.id,
+      status: "unchanged",
+      classification: decision.classification,
+      reasonCode: decision.reasonCode,
+      derivativeRevoked: false,
+    };
+  }
+  record(decision.classification, decision.reasonCode, decision.policyVersion, contentHash);
+  return {
+    assetId: asset.id,
+    status: "reclassified",
+    classification: decision.classification,
+    reasonCode: decision.reasonCode,
+    derivativeRevoked: false,
+  };
+}
+
+/** Remove only the derivative directory of a generated asset id; false if skipped. */
+function revokeDerivatives(mediaDir: string, assetId: string): boolean {
+  const root = resolve(mediaDir);
+  const dir = resolve(root, assetId);
+  if (!/^as_[A-Za-z0-9_-]+$/u.test(assetId) || !dir.startsWith(`${root}${sep}`)) return false;
+  rmSync(dir, { recursive: true, force: true });
+  return true;
+}
+
+/** Rebuild a missing sanitized derivative from already verified source bytes. */
+function ensureDerivative(mediaDir: string, assetId: string, data: Buffer<ArrayBufferLike>): boolean {
+  const root = resolve(mediaDir);
+  const dir = resolve(root, assetId);
+  if (!/^as_[A-Za-z0-9_-]+$/u.test(assetId) || !dir.startsWith(`${root}${sep}`)) return false;
+  if (existsSync(dir) && readdirSync(dir).some((entry) => entry.endsWith(".jpg"))) return true;
+  try {
+    const sanitized = sanitizeJpeg(data);
+    const hash = createHash("sha256").update(sanitized.data).digest("hex");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, `${hash}.jpg`);
+    writeFileSync(file, sanitized.data, { mode: 0o600 });
+    chmodSync(file, 0o600);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Does the resolved source file really live under the resolved root? */
+function checkInside(volumeRoot: string, sourcePath: string): "inside" | "outside" | "unreadable" {
+  let root: string;
+  let file: string;
+  try {
+    root = realpathSync(resolve(volumeRoot));
+    file = realpathSync(resolve(sourcePath));
+  } catch {
+    return "unreadable";
+  }
+  return file === root || file.startsWith(`${root}${sep}`) ? "inside" : "outside";
 }
 
 /**
