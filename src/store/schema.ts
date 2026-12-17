@@ -7,6 +7,12 @@ export interface Migration {
   version: number;
   name: string;
   sql: string;
+  /**
+   * Skip the SQL (but still record the version) when the column already
+   * exists. Used for column migrations that are also part of the fresh V1
+   * CREATE TABLE, so a new database does not try to add the column twice.
+   */
+  skipIfColumn?: { table: string; name: string };
 }
 
 const V1 = `
@@ -225,6 +231,7 @@ CREATE TABLE approvals (
   revision INTEGER NOT NULL,
   account_id TEXT,
   media_hashes_json TEXT NOT NULL,
+  payload_json TEXT,
   schedule_utc TEXT,
   policy_state TEXT NOT NULL,
   signature TEXT NOT NULL,
@@ -275,4 +282,14 @@ CREATE TABLE settings (
 );
 `;
 
-export const MIGRATIONS: Migration[] = [{ version: 1, name: "initial", sql: V1 }];
+const V2 = "ALTER TABLE approvals ADD COLUMN payload_json TEXT";
+
+export const MIGRATIONS: Migration[] = [
+  { version: 1, name: "initial", sql: V1 },
+  {
+    version: 2,
+    name: "approval_payload_json",
+    sql: V2,
+    skipIfColumn: { table: "approvals", name: "payload_json" },
+  },
+];

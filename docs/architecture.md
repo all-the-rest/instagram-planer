@@ -292,6 +292,15 @@ trusted as authentication.
   browser or a plain local endpoint is not sufficient if an automated agent can
   trigger it. Where OS support cannot provide this, the limitation is
   documented and approval requires a separately started private process.
+- Current implementation (#20): `src/approval/approve.ts` builds the fixed-order
+  canonical payload and signs it with `src/approval/keystore.ts` (local Ed25519
+  file key); the pipeline verifies signature and binding before any lease or
+  network call. Approval, private preview, export and stop-all are CLI-only
+  host-terminal commands; the loopback HTTP API has only the read-only
+  `GET /api/v1/operator` overview. The UI session token is not an approval
+  credential, so no dangerous action is reachable from the browser or an agent
+  token. This is a host-file boundary, **not** the pending macOS user-presence
+  proof; see docs/security-model.md for the explicit limitation.
 - The central **stop publishing** action locks all not-yet-sent jobs and closes
   only this tool's image routes; it never deletes originals, album content or
   already published posts.

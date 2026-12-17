@@ -1,9 +1,10 @@
 import { strict as assert } from "node:assert";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { backupDatabase, eraseDatabase, openDatabase } from "../src/store/db.ts";
+import { backupDatabase, eraseDatabase, migrate, openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
 
 function freshRepo(): { repo: Repository; close: () => void } {
@@ -14,7 +15,23 @@ function freshRepo(): { repo: Repository; close: () => void } {
 test("migrations apply once", () => {
   const db = openDatabase(":memory:");
   const rows = db.prepare("SELECT version FROM schema_migrations").all();
-  assert.deepEqual(rows.map((r) => Number(r["version"])), [1]);
+  assert.deepEqual(rows.map((r) => Number(r["version"])), [1, 2]);
+  // V2 adds payload_json to pre-existing approvals; on a fresh DB V1 already
+  // has the column and the guarded V2 migration must not duplicate it.
+  const columns = db.prepare("PRAGMA table_info('approvals')").all() as { name: string }[];
+  assert.equal(columns.filter((column) => column.name === "payload_json").length, 1);
+  db.close();
+});
+
+test("a legacy V1 approvals table gains the nullable payload column", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)");
+  db.exec("CREATE TABLE approvals (id TEXT PRIMARY KEY, draft_id TEXT, revision INTEGER, signature TEXT)");
+  db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'initial', 'x')").run();
+  assert.equal(migrate(db), 1);
+  const columns = db.prepare("PRAGMA table_info('approvals')").all() as { name: string }[];
+  assert.equal(columns.filter((column) => column.name === "payload_json").length, 1);
+  assert.equal(migrate(db), 0);
   db.close();
 });
 

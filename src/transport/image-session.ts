@@ -19,6 +19,44 @@ const CHILD_EXIT_TIMEOUT_MS = 2_000;
 /** Harmless, non-private bytes for the temporary public-reachability resource. */
 const PREFLIGHT_BYTES = Buffer.from("preflight-ok", "utf8");
 
+/**
+ * In-process registry of live sessions. It contains only overview fields,
+ * never opaque image ids, public URLs or tunnel tokens: a stop-all command can
+ * close this tool's routes without learning what those routes serve.
+ */
+const activeSessions = new Set<ImageJobSession>();
+
+export interface ActiveImageSession {
+  routeName: string;
+  imageCount: number;
+  deadlineAt: string;
+}
+
+export function activeImageSessionCount(): number {
+  return activeSessions.size;
+}
+
+export function listActiveImageSessions(): ActiveImageSession[] {
+  return [...activeSessions].map((session) => ({
+    routeName: session.routeName,
+    imageCount: session.imageCount,
+    deadlineAt: session.deadlineAt.toISOString(),
+  }));
+}
+
+/** Best-effort shutdown of every session in this process; idempotent. */
+export async function stopAllImageSessions(): Promise<{ stopped: number }> {
+  const sessions = [...activeSessions];
+  await Promise.all(sessions.map(async (session) => {
+    try {
+      await session.stop();
+    } catch {
+      // Teardown is deliberately best effort; all sessions get a turn.
+    }
+  }));
+  return { stopped: sessions.length };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -182,6 +220,7 @@ export interface StartImageJobSessionOptions {
 
 export interface ImageJobSession {
   readonly routeName: string;
+  readonly imageCount: number;
   readonly publicUrls: readonly string[];
   readonly port: number;
   readonly deadlineAt: Date;
@@ -234,6 +273,7 @@ export async function startImageJobSession(
   let connection: TunnelConnection | undefined;
   let deadlineTimer: NodeJS.Timeout | undefined;
   let stopPromise: Promise<void> | undefined;
+  let registered: ImageJobSession | undefined;
   const stop = (): Promise<void> => {
     if (stopPromise !== undefined) return stopPromise;
     stopPromise = (async () => {
@@ -257,7 +297,9 @@ export async function startImageJobSession(
       }
       // 4. Kill the listener; its close/exit callback means the port is free.
       await teardownListener(server, child);
-    })();
+    })().finally(() => {
+      if (registered !== undefined) activeSessions.delete(registered);
+    });
     return stopPromise;
   };
 
@@ -306,6 +348,7 @@ export async function startImageJobSession(
 
   const session: ImageJobSession = {
     routeName,
+    imageCount: options.images.length,
     publicUrls,
     port,
     deadlineAt,
@@ -347,6 +390,10 @@ export async function startImageJobSession(
     stop,
   };
 
+  registered = session;
+  // A deadline can fire before construction finishes; never re-register a
+  // session that is already stopping.
+  if (stopPromise === undefined) activeSessions.add(session);
   return session;
 }
 

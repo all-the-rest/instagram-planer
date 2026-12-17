@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; macOS sandbox runtime proof (#3) and real Meta/OpenTunnel consent test remain open.
+**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key, but macOS sandbox runtime proof (#3), a Keychain/Secure Enclave user-presence key (#3/#9) and a real Meta/OpenTunnel consent test remain open.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -98,6 +98,39 @@ GitHub Issues.
   protected signing key or a separately started private process proves the
   human action. If the target OS cannot provide a strong boundary, the
   limitation is documented and the fallback requires a separate process.
+- Implemented in #20: approval, private preview, export and stop-all are
+  **CLI-only in the private host terminal** (`igplan approve`,
+  `igplan approval-preview`, `igplan export`, `igplan stop-all`). The loopback
+  HTTP API intentionally has **no** approve/export/approval-preview/stop-all
+  routes: only the read-only `GET /api/v1/operator` overview remains. The
+  loopback session token identifies the local UI session and is **not** an
+  approval credential; an agent can omit its bearer token and present the UI
+  session token, so no dangerous action may hang off that session. There is no
+  agent capability that can create an executable approval.
+- The terminal CLI signs a canonical payload (fixed key order, exact stored
+  bytes) with an Ed25519 key under `<dataDir>/keys/` (directory 0700, private
+  PKCS8 PEM 0600, public SPKI PEM 0644). The publish pipeline re-verifies the
+  signature and re-binds revision, caption, alt texts, confirmed people,
+  format, sanitized media hashes/order, account, schedule (re-derived from the
+  current draft) and policy versions **before** acquiring a lease or making any
+  network call.
+- Implemented boundary and its **limitation**: the Ed25519 key file remains a
+  host-file boundary, not an OS user-presence proof. The loopback session token
+  only identifies the local UI session; a plain UI boolean or agent JSON is
+  never accepted. A process running as the operator with filesystem access to
+  the private data directory could read the key file and sign. The design
+  assumes the agent has no access to private host data or blanket write tools;
+  a Keychain/Secure Enclave/Touch-ID-backed key or a separately started private
+  signing process is still pending (#3/#9). Do not claim a strong OS boundary
+  until that runtime proof exists.
+- CLI action wording is explicit: `igplan approve` means "Jetzt veröffentlichen"
+  (signed approval plus a due job), `--schedule-local <iso>` means
+  "Terminieren für <local>" (a `scheduled` job), and `--export-only` means
+  "Nur exportieren" (exportDraft only, no approval and no job). Approval does
+  not send bytes; sending happens in the scheduler/runner process (#21), which
+  repeats verification. A story with `manualFinish` is parked in
+  `manual_finish` before any tunnel/Graph call so stickers can be inserted by
+  a human; other formats store the flag but ignore it.
 
 ### Token leakage or expiry
 
@@ -116,6 +149,15 @@ A single "stop publishing" command locks all not-yet-sent jobs, aborts tunnel
 connections/reconnects, invalidates image IDs, terminates the image listener/
 child process and closes only this tool's routes. Originals, album contents and
 already published posts are untouched.
+
+Implemented in #20 as the CLI-only `igplan stop-all` command (no HTTP route and
+no browser button): jobs in `approved`/`scheduled`/`publishing`/
+`status_unknown` become terminal `stopped` with their leases cleared in one
+transaction, then every image session in that process is stopped (ids dropped,
+reconnect aborted, listener/child killed). Stopped jobs cannot be resumed or
+reconciled. The CLI only changes the database; it has no live sessions, so it
+cannot close a running server's routes. Approvals and published rows remain as
+records.
 
 ## Non-goals / irreducible limits
 
@@ -139,16 +181,16 @@ named issue for the stage that can prove it.
 | I2 | Red wins over any other marker, in any field combination. | `tests/policy.test.ts` |
 | I3 | Damaged metadata, unknown provenance/profile or unreadable source is held as unknown (fail closed). | `tests/policy.test.ts`, `tests/ingest.test.ts` |
 | I4 | An agent-supplied `allowed=true`/approval boolean is ignored by the gate. | `tests/policy.test.ts` |
-| I5 | Yellow needs a human confirmation bound to draft revision and every yellow asset version. | `tests/policy.test.ts`; host-only confirmation in #20 |
+| I5 | Yellow needs a human confirmation bound to draft revision and every yellow asset version. | `tests/policy.test.ts`, `tests/approval.test.ts`, `tests/publish.test.ts` |
 | I6 | A yellow post carries no person tags, handles or collaborators; conflicts stop instead of renaming. | `tests/policy.test.ts` |
 | I7 | The control/preview/agent API is never routed through OpenTunnel; only a separate per-job image listener is. | #18 (transport tests) |
 | I8 | `Host`, forwarding headers and loopback peer are never trusted as authentication. | `tests/server.test.ts` (Host check); #18 |
-| I9 | The image listener serves only registered opaque IDs, GET/HEAD, approved JPEG bytes, and dies with the job. | #18 |
+| I9 | The image listener serves only registered opaque IDs, GET/HEAD, approved JPEG bytes, and dies with the job. | #18, `tests/approval.test.ts` (stop-all closes sessions) |
 | I10 | Tokens/secrets never appear in frontend, process arguments, chat, logs or Git. | #9 (OAuth tests + secret scan) |
-| I11 | The agent cannot create an executable approval; approval is bound to the exact revision/hashes/account/schedule. | #20 |
+| I11 | The agent cannot create an executable approval; approval is bound to the exact revision/hashes/account/schedule. | `tests/approval.test.ts`, `tests/publish.test.ts` |
 | I12 | Order is never identity: reordering preserves alt text, tags and comments. | `tests/store.test.ts` |
-| I13 | Stale revisions are rejected, never silently merged over a human edit. | `tests/store.test.ts` |
-| I14 | "Stop publishing" locks all unsent jobs and closes only this tool's image routes. | #20 |
+| I13 | Stale revisions are rejected, never silently merged over a human edit. | `tests/store.test.ts`, `tests/approval.test.ts` |
+| I14 | "Stop publishing" locks all unsent jobs and closes only this tool's image routes. | `tests/approval.test.ts` |
 | I15 | A later red/unknown finding revokes derivatives and active media URLs and halts the affected post. | #4/#5 revalidation + #18 revocation |
 
 ## macOS process isolation (design, feasibility open)

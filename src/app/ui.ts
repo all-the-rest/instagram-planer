@@ -125,7 +125,7 @@ export function renderIndex(options: { sessionToken: string }): string {
   const state = {
     draft: null, comments: [], suggestions: [], imageIndex: 0, tagMode: false, showRisk: false,
     pureImage: false, captionExpanded: false, riskZones: store.riskZones, conflict: null, pollTimer: null,
-    showGrid: false,
+    showGrid: false, operator: null,
   };
 
   async function api(path, options = {}) {
@@ -189,9 +189,11 @@ export function renderIndex(options: { sessionToken: string }): string {
     state.suggestions = (await api("/api/v1/drafts/" + id + "/suggestions")).suggestions;
     state.imageIndex = Math.min(state.imageIndex, Math.max(0, images().length - 1));
     state.conflict = null;
+    state.operator = null;
     $("#draft-editor").classList.remove("hidden");
     renderDraft();
     renderSide();
+    void loadOperator();
     startPolling();
   }
 
@@ -450,7 +452,11 @@ export function renderIndex(options: { sessionToken: string }): string {
       (yellow ? '<div class="warn">Gelber Beitrag: keine Erwähnungen, Tags oder Co-Autoren möglich.</div>' : "") +
       '<div class="row"><input type="text" id="mention-handle" placeholder="@handle" style="width:60%" ' + (yellow ? "disabled" : "") + '><button class="btn" id="add-mention" ' + (yellow ? "disabled" : "") + ">Erwähnen</button></div>" +
       '<div class="row"><input type="text" id="collab-handle" placeholder="@collaborator" style="width:60%" ' + (yellow ? "disabled" : "") + '><button class="btn" id="add-collab" ' + (yellow ? "disabled" : "") + ">Co-Autor</button></div>" +
-      '<p class="muted">' + (draft ? "Format " + esc(draft.format) + " · aktualisiert " + esc(draft.updatedAt) : "") + "</p>";
+      '<p class="muted">' + (draft ? "Format " + esc(draft.format) + " · aktualisiert " + esc(draft.updatedAt) : "") + "</p>" +
+      "<h3>Freigabe & Stopp</h3>" +
+      '<p class="muted">Freigabe, Export und Stopp erfolgen im Terminal: igplan approve|approval-preview|export|stop-all</p>' +
+      "<h3>Betrieb</h3>" +
+      '<div id="operator-panel" class="muted">Überblick wird geladen …</div>';
 
     $("#send-comment").onclick = async () => {
       const target = $("#comment-target").value;
@@ -476,6 +482,45 @@ export function renderIndex(options: { sessionToken: string }): string {
     });
     $("#add-mention").onclick = () => addPerson($("#mention-handle").value, "mention");
     $("#add-collab").onclick = () => addPerson($("#collab-handle").value, "collaborator");
+    renderOperatorPanel();
+  }
+
+  async function loadOperator() {
+    try {
+      state.operator = await api("/api/v1/operator");
+      renderOperatorPanel();
+    } catch (error) { setStatus(error.message, true); }
+  }
+
+  function renderOperatorPanel() {
+    const panel = $("#operator-panel");
+    const overview = state.operator;
+    if (!panel || !overview) return;
+    const rows = (entries, empty) => entries.length ? entries : '<tr><td colspan="4" class="muted">' + empty + "</td></tr>";
+    const accounts = rows(overview.accounts.map((account) =>
+      "<tr><td>" + esc(account.username) + "</td><td>" + esc(account.loginMethod) + "</td><td>" +
+      esc(account.externalAccountId) + "</td><td>" + esc(account.id) + "</td></tr>").join(""), "keine");
+    const approvals = rows(overview.approvals.map((approval) =>
+      "<tr><td>" + esc(approval.draftId) + "</td><td>" + esc(approval.revision) + "</td><td>" +
+      esc(approval.signer) + "</td><td>" + esc(approval.createdAt) + "</td></tr>").join(""), "keine");
+    const jobs = rows(overview.jobs.map((job) =>
+      "<tr><td>" + esc(job.draftId) + "</td><td>" + esc(job.state) + "</td><td>" +
+      esc(job.scheduledUtc || "–") + "</td><td>" + esc(job.accountId || "–") + "</td></tr>").join(""), "keine");
+    const routes = overview.imageSessions.routes.length
+      ? overview.imageSessions.routes.map((route) =>
+        '<div class="tag">' + esc(route.routeName) + " · " + esc(route.imageCount) +
+        " Bilder · bis " + esc(route.deadlineAt) + "</div>").join("")
+      : '<span class="muted">keine aktiven Bildrouten</span>';
+    const sync = overview.lastArchiveSync;
+    panel.innerHTML =
+      "<h4>Konten</h4><table><thead><tr><th>Name</th><th>Login</th><th>Externe ID</th><th>ID</th></tr></thead><tbody>" +
+      accounts + "</tbody></table>" +
+      "<h4>Aktive Freigaben</h4><table><thead><tr><th>Entwurf</th><th>Rev.</th><th>Signer</th><th>Zeit</th></tr></thead><tbody>" +
+      approvals + "</tbody></table>" +
+      "<h4>Offene Jobs</h4><table><thead><tr><th>Entwurf</th><th>Status</th><th>Termin (UTC)</th><th>Konto</th></tr></thead><tbody>" +
+      jobs + "</tbody></table>" +
+      "<h4>Archiv-Sync</h4><p class=\"muted\">" + esc(sync ? sync.status + " · " + (sync.lastSuccessAt || "nie") : "keine Aufzeichnung") + "</p>" +
+      "<h4>Bildrouten</h4><p>" + routes + "</p>";
   }
 
   async function addPerson(handle, role) {

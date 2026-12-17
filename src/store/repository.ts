@@ -12,12 +12,16 @@ import type { Database } from "./db.ts";
 export const PUBLISH_JOB_STATES = [
   "approved", "scheduled", "publishing", "published",
   "published_with_warnings", "failed", "status_unknown",
+  "manual_finish", "stopped",
 ] as const;
 export type PublishJobState = (typeof PUBLISH_JOB_STATES)[number];
 
 /** States a publishing process may lease, renew or resume. */
+// `stopped` and `manual_finish` are deliberately excluded: stop-all parks a
+// job permanently and a story awaiting manual stickers is not auto-resumable.
 export const RESUMABLE_PUBLISH_JOB_STATES = ["approved", "scheduled", "publishing", "failed"] as const;
 /** States that still represent a planned (not yet published) job in coverage. */
+// Excludes `stopped` and `manual_finish` for the same reason.
 export const PLANNED_PUBLISH_JOB_STATES = ["approved", "scheduled", "publishing"] as const;
 
 const RESUMABLE_STATE_SQL = RESUMABLE_PUBLISH_JOB_STATES.map((state) => `'${state}'`).join(", ");
@@ -99,10 +103,13 @@ export interface Approval {
   revision: number;
   accountId: string | null;
   mediaHashes: string[];
+  /** Exact signed bytes; null on legacy rows without a canonical payload. */
+  payloadJson: string | null;
   policyState: "green" | "yellow" | "red" | "unknown" | "mixed";
   signature: string;
   signer: string;
   scheduleUtc: string | null;
+  createdAt: string;
 }
 
 export interface PublishJob {
@@ -1149,11 +1156,84 @@ export class Repository {
       revision: num(row, "revision"),
       accountId: optStr(row, "account_id"),
       mediaHashes: JSON.parse(str(row, "media_hashes_json")) as string[],
+      payloadJson: optStr(row, "payload_json"),
       policyState: str(row, "policy_state") as Approval["policyState"],
       signature: str(row, "signature"),
       signer: str(row, "signer"),
       scheduleUtc: optStr(row, "schedule_utc"),
+      createdAt: optStr(row, "created_at") ?? "",
     };
+  }
+
+  /** Insert the canonical signed approval record (host-only, never agent-facing). */
+  addApproval(input: {
+    id: string;
+    draftId: string;
+    revision: number;
+    accountId: string;
+    mediaHashes: string[];
+    payloadJson: string;
+    signature: string;
+    signer: string;
+    policyState: Approval["policyState"];
+    scheduleLocal?: string | null;
+    scheduleUtc?: string | null;
+    createdAt?: string;
+  }): Approval {
+    const timestamp = input.createdAt ?? now();
+    this.db
+      .prepare(
+        `INSERT INTO approvals (id, draft_id, revision, account_id, media_hashes_json, payload_json,
+           schedule_utc, policy_state, signature, signer, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.id,
+        input.draftId,
+        input.revision,
+        input.accountId,
+        JSON.stringify(input.mediaHashes),
+        input.payloadJson,
+        input.scheduleUtc ?? null,
+        input.policyState,
+        input.signature,
+        input.signer,
+        timestamp,
+      );
+    return this.getApproval(input.id);
+  }
+
+  /** Approvals that still bind the current draft revision (operator overview). */
+  listActiveApprovals(): {
+    id: string; draftId: string; revision: number; signer: string; createdAt: string;
+  }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT a.id, a.draft_id, a.revision, a.signer, a.created_at
+         FROM approvals a JOIN drafts d ON d.id = a.draft_id
+         WHERE a.revision = d.revision ORDER BY a.created_at DESC`,
+      )
+      .all() as Row[];
+    return rows.map((row) => ({
+      id: str(row, "id"),
+      draftId: str(row, "draft_id"),
+      revision: num(row, "revision"),
+      signer: str(row, "signer"),
+      createdAt: str(row, "created_at"),
+    }));
+  }
+
+  /** Connected accounts for the operator overview; never includes token refs. */
+  listAccounts(): {
+    id: string; username: string; loginMethod: string; externalAccountId: string;
+  }[] {
+    const rows = this.db.prepare("SELECT * FROM accounts ORDER BY created_at ASC").all() as Row[];
+    return rows.map((row) => ({
+      id: str(row, "id"),
+      username: str(row, "username"),
+      loginMethod: str(row, "login_method"),
+      externalAccountId: str(row, "external_account_id"),
+    }));
   }
 
   // ----------------------------------------------------------- publish jobs
@@ -1249,6 +1329,26 @@ export class Repository {
     this.db
       .prepare("UPDATE publish_jobs SET lease_owner = NULL, lease_until = NULL, updated_at = ? WHERE id = ? AND lease_owner = ?")
       .run(now(), id, owner);
+  }
+
+  /**
+   * Emergency stop for an unsent job: state becomes terminal `stopped` and any
+   * lease is cleared in one transaction, so no runner can resume it. Published
+   * or already failed jobs are untouched.
+   */
+  stopJob(id: string): PublishJob {
+    return this.transaction(() => {
+      const job = this.getJob(id);
+      if (!["approved", "scheduled", "publishing", "status_unknown"].includes(job.state)) return job;
+      const result = this.db
+        .prepare(
+          `UPDATE publish_jobs SET state = 'stopped', lease_owner = NULL, lease_until = NULL, updated_at = ?
+           WHERE id = ? AND state IN ('approved', 'scheduled', 'publishing', 'status_unknown')`,
+        )
+        .run(now(), id);
+      if (Number(result.changes) === 1) this.addEvent(job.draftId, "job.stopped", { jobId: id }, null);
+      return this.getJob(id);
+    });
   }
 
   updateJob(

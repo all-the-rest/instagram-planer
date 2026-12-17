@@ -40,6 +40,7 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { approvalPayload, verifyApproval } from "../approval/approve.ts";
 import type { AppConfig } from "../core/config.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { newPrefixedId } from "../core/ids.ts";
@@ -70,7 +71,6 @@ export interface PublishDeps {
   igUserId: string;
   accountId: string;
   sessionOptions?: { inProcess?: boolean } | undefined;
-  yellowConfirmation?: YellowConfirmation | undefined;
   now?: (() => Date) | undefined;
   sleep?: ((ms: number) => Promise<void>) | undefined;
   pollIntervalMs?: number | undefined;
@@ -383,9 +383,32 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
   if (job.state === "status_unknown") {
     throw new AppError(ERROR_CODES.conflict, "job outcome is unknown; reconcile before publishing", { jobId });
   }
+  if (job.state === "stopped" || job.state === "manual_finish") {
+    throw new AppError(ERROR_CODES.conflict, `job is ${job.state}; it cannot be resumed`, { jobId });
+  }
   if (!PUBLISH_JOB_STATES.includes(job.state as PublishJobState)) {
     throw new AppError(ERROR_CODES.validation, `unsupported job state: ${job.state}`, { jobId });
   }
+
+  // Business failure, not a lease/state conflict: a broken approval never
+  // reaches a lease, graph call or tunnel session.
+  const approval = ((): ReturnType<Repository["getApproval"]> => {
+    try {
+      return repo.getApproval(job.approvalId ?? "");
+    } catch {
+      throw new AppError(ERROR_CODES.conflict, "job has no readable approval", { jobId });
+    }
+  })();
+  const verification = verifyApproval(repo, deps.config, approval.id);
+  if (!verification.ok) {
+    job = repo.updateJob(jobId, {
+      state: "failed",
+      error: sanitize(`approval verification failed: ${verification.reasons[0] ?? "unknown reason"}`),
+    });
+    return job;
+  }
+  // The signature and binding were checked over these exact stored bytes.
+  const payload = approvalPayload(approval);
 
   const owner = deps.leaseOwner ?? newPrefixedId("lease");
   const leaseMs = deps.leaseMs ?? LEASE_MS;
@@ -462,7 +485,6 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
     // --------------------------------------------------------- preconditions
     job = repo.updateJob(jobId, { state: "publishing", attempts: job.attempts + 1 });
     const draft = repo.getDraft(job.draftId);
-    const approval = repo.getApproval(job.approvalId ?? "");
     if (approval.draftId !== job.draftId) {
       throw new AppError(ERROR_CODES.conflict, "approval belongs to a different draft", { jobId });
     }
@@ -530,15 +552,33 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
         ...(tag.assetId === null ? {} : { assetId: tag.assetId }),
       })),
     };
+    // The only accepted yellow confirmation comes from the signed payload;
+    // no caller-supplied boolean can satisfy the gate.
+    const yellowConfirmation: YellowConfirmation | undefined = payload.yellow === null ? undefined : {
+      confirmedAt: payload.createdAt,
+      confirmedBy: "human",
+      draftId: payload.draftId,
+      revision: payload.revision,
+      assetVersions: payload.yellow.assetVersions,
+      statement: "no_depicted_person_named",
+    };
     const gate = evaluatePublishGate({
       decisions,
       post,
-      ...(deps.yellowConfirmation === undefined ? {} : { yellowConfirmation: deps.yellowConfirmation }),
+      ...(yellowConfirmation === undefined ? {} : { yellowConfirmation }),
     });
     for (const warning of gate.warnings) warn(warning);
     if (!gate.allowed) {
       const blocker = gate.blockers[0];
       fail(`${blocker?.code ?? "gate_blocked"}: ${blocker?.message ?? "publish gate blocked the post"}`);
+    }
+
+    // A story that needs stickers is parked before any network/tunnel work.
+    // The flag is stored for every format but only stories act on it: other
+    // formats have no manual-finish step in the current publish flow.
+    if (payload.manualFinish && draft.format === "story") {
+      warn("story requires manual finish (stickers); not auto-published");
+      return finish("manual_finish");
     }
 
     // ------------------------------------------------------ quota best effort
@@ -828,6 +868,9 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
 export async function reconcilePublishJob(jobId: string, deps: PublishDeps): Promise<PublishJob> {
   const repo = deps.repo;
   let job = repo.getJob(jobId);
+  if (job.state === "stopped" || job.state === "manual_finish") {
+    throw new AppError(ERROR_CODES.conflict, `job is ${job.state}; it cannot be reconciled`, { jobId });
+  }
   if (job.state !== "status_unknown") return job;
 
   const steps = loadSteps(job);

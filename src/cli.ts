@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { approvalPreview, createApproval } from "./approval/approve.ts";
+import { operatorOverview, stopAll } from "./approval/stop-all.ts";
 import { AppError, EXIT_CODES, ERROR_CODES } from "./core/errors.ts";
 import { resolveConfig } from "./core/config.ts";
 import { startAppServer } from "./app/server.ts";
@@ -26,6 +28,18 @@ Commands
   check --offline [--draft <id>] Validate drafts offline (no network; all drafts if omitted)
   export --draft <id>            Write sanitized JPEGs and texts for manual posting
   simulate --draft <id>          Show the planned handoff sequence without doing it
+  approve --draft <id> --account <id> [--schedule-local <iso>]
+                                  Private host terminal: "Jetzt veröffentlichen" by
+                                  default, "Terminieren für <local>" with --schedule-local;
+                                  [--yellow-confirmed] [--manual-finish]
+                                  --export-only prints "Nur exportieren" and creates
+                                  no approval/job; --publish-now is explicit
+  approval-preview --draft <id>  Private host terminal: original names beside the
+                                  planned public version (never on the HTTP API)
+  stop-all                       Park unsent jobs in the DB; closes image routes
+                                  only when run in the same process as the server
+                                  (a CLI invocation has no live routes)
+  status                         Print the operator overview as JSON
   archive link-manual --article <id> --media <id>
                                  Link a manual post in the archive (never verified published)
   tunnel remove-profile           Remove this tool's dedicated OpenTunnel profile (never foreign)
@@ -261,6 +275,115 @@ async function main(argv: string[]): Promise<number> {
         const result = simulateDraft(new Repository(db), config, draftId);
         if (json) process.stdout.write(`${JSON.stringify(result)}\n`);
         else for (const step of result.steps) process.stdout.write(`${step.step}: ${step.detail}\n`);
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
+    case "approval-preview": {
+      const draftId = stringFlag(args, "draft");
+      if (!draftId) throw new AppError(ERROR_CODES.usage, "approval-preview requires --draft <id>");
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
+      if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
+      const db = openDatabase(config.databasePath);
+      try {
+        const preview = approvalPreview(new Repository(db), config, draftId);
+        if (json) {
+          process.stdout.write(`${JSON.stringify(preview)}\n`);
+        } else {
+          process.stdout.write("Privat: Originalname / Klasse                 Öffentlich: Alt-Text\n");
+          preview.originals.forEach((original, index) => {
+            process.stdout.write(`${original.originalName || "-"} / ${original.classification}  →  ${preview.public.altTexts[index]?.altText ?? ""}\n`);
+          });
+          process.stdout.write(`Format: ${preview.public.format}\n`);
+          process.stdout.write(`Caption: ${preview.public.caption}\n`);
+          process.stdout.write(`Personen: ${preview.public.people.map((person) => `${person.handle} (${person.role})`).join(", ") || "-"}\n`);
+          process.stdout.write(`Termin: ${preview.public.scheduleLocal || "-"} / ${preview.public.scheduleUtc || "-"}\n`);
+          process.stdout.write(`Policy: ${preview.public.policyState}\n`);
+          for (const warning of preview.public.warnings) process.stdout.write(`Warnung: ${warning}\n`);
+        }
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
+    case "approve": {
+      const draftId = stringFlag(args, "draft");
+      const accountId = stringFlag(args, "account");
+      if (!draftId || !accountId) {
+        throw new AppError(ERROR_CODES.usage, "approve requires --draft <id> and --account <id>");
+      }
+      const scheduleLocal = stringFlag(args, "schedule-local");
+      const exportOnly = args.flags.get("export-only") === true;
+      const publishNow = args.flags.get("publish-now") === true;
+      if (exportOnly && (scheduleLocal !== undefined || publishNow)) {
+        throw new AppError(ERROR_CODES.usage, "--export-only is mutually exclusive with --schedule-local/--publish-now");
+      }
+      if (publishNow && scheduleLocal !== undefined) {
+        throw new AppError(ERROR_CODES.usage, "--publish-now is mutually exclusive with --schedule-local");
+      }
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
+      if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
+      const db = openDatabase(config.databasePath);
+      try {
+        const repo = new Repository(db);
+        if (exportOnly) {
+          // "Nur exportieren": no approval, no job, no signing key involved.
+          const exported = exportDraft(repo, config, draftId);
+          process.stdout.write(`${JSON.stringify({
+            approvalId: null, fingerprint: null, jobId: null, state: "exported",
+            mediaHashesCount: exported.manifest.files.length,
+          })}\n`);
+          process.stdout.write(`Nur exportieren: ${exported.files.length} Dateien in ${exported.dir}\n`);
+          return 0;
+        }
+        const result = createApproval(repo, config, draftId, {
+          accountId,
+          ...(scheduleLocal === undefined ? {} : { scheduleLocal }),
+          ...(args.flags.get("yellow-confirmed") === true ? { yellowNoNamesConfirmed: true } : {}),
+          ...(args.flags.get("manual-finish") === true ? { manualFinish: true } : {}),
+        });
+        const state = repo.getJob(result.jobId).state;
+        process.stdout.write(`${JSON.stringify({
+          approvalId: result.approvalId,
+          fingerprint: result.fingerprint,
+          jobId: result.jobId,
+          state,
+          mediaHashesCount: result.payload.mediaHashes.length,
+        })}\n`);
+        const action = scheduleLocal === undefined
+          ? `Jetzt veröffentlichen: ${result.approvalId}`
+          : `Terminieren für ${scheduleLocal}: ${result.approvalId}`;
+        process.stdout.write(`${action} · ${state} · signer local-key:${result.fingerprint}\n`);
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
+    case "stop-all": {
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
+      if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
+      const db = openDatabase(config.databasePath);
+      try {
+        const result = await stopAll(new Repository(db));
+        process.stdout.write(json
+          ? `${JSON.stringify(result)}\n`
+          : `stopped ${result.jobsStopped} job(s), ${result.sessionsStopped} image session(s) in this process\n`);
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
+    case "status": {
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
+      if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
+      const db = openDatabase(config.databasePath);
+      try {
+        process.stdout.write(`${JSON.stringify(operatorOverview(new Repository(db)))}\n`);
       } finally {
         db.close();
       }

@@ -395,6 +395,22 @@ export function exportDraft(
   return { dir: target, files, manifest };
 }
 
+/**
+ * Recompute the canonical media hashes without writing an export bundle.
+ * Uses the same derivative lookup, sanitizer and order as `exportDraft`, so
+ * approval verification can detect changed or reordered media cheaply.
+ */
+export function sanitizedDraftHashes(repo: Repository, config: AppConfig, draftId: string): string[] {
+  return mainImages(repo, draftId).map((image) => {
+    const path = findDerivative(config, image.assetId);
+    if (path === null) {
+      throw new AppError(ERROR_CODES.policy, `derivative missing or outside media dir for image ${image.assetId}`);
+    }
+    const clean = sanitizeJpeg(readFileSync(path)).data;
+    return createHash("sha256").update(clean).digest("hex");
+  });
+}
+
 /** Pure handoff preview: describes the planned sequence without doing any of it. */
 export function simulateDraft(repo: Repository, config: AppConfig, draftId: string): SimulationResult {
   const draft = repo.getDraft(draftId);

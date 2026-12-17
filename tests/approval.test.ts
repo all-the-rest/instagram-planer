@@ -1,0 +1,736 @@
+import { strict as assert } from "node:assert";
+import { execFile } from "node:child_process";
+import { createHash, createPrivateKey, sign } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { test } from "node:test";
+import { approvalPayload, createApproval, verifyApproval } from "../src/approval/approve.ts";
+import { FileKeyStore } from "../src/approval/keystore.ts";
+import { operatorOverview, stopAll } from "../src/approval/stop-all.ts";
+import type { AgentToken } from "../src/app/routes.ts";
+import { startAppServer } from "../src/app/server.ts";
+import type { GraphClient, GraphPage } from "../src/archive/meta-graph.ts";
+import { resolveConfig, type AppConfig } from "../src/core/config.ts";
+import { AppError } from "../src/core/errors.ts";
+import { sanitizeJpeg } from "../src/ingest/jpeg.ts";
+import { reconcilePublishJob, runPublishJob, type PublishDeps } from "../src/publish/pipeline.ts";
+import { openDatabase } from "../src/store/db.ts";
+import { Repository, type DraftFormat } from "../src/store/repository.ts";
+import { activeImageSessionCount, startImageJobSession } from "../src/transport/image-session.ts";
+import { SimulatedTunnelProvider } from "../src/transport/tunnel.ts";
+import { jpegFixture } from "./helpers/jpeg.ts";
+
+const TOKEN = "approval-session-token";
+const run = promisify(execFile);
+
+async function cli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  try {
+    const { stdout, stderr } = await run(process.execPath, ["src/cli.ts", ...args]);
+    return { code: 0, stdout, stderr };
+  } catch (error) {
+    const e = error as { code?: number; stdout?: string; stderr?: string };
+    return { code: e.code ?? 1, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
+  }
+}
+
+interface Fixture {
+  repo: Repository;
+  config: AppConfig;
+  dir: string;
+  draftId: string;
+  assetIds: string[];
+  close: () => void;
+}
+
+function fixture(options: {
+  format?: DraftFormat;
+  count?: number;
+  classification?: "green" | "yellow";
+  version?: string;
+} = {}): Fixture {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-approval-"));
+  const config = resolveConfig({ dataDir: join(dir, "data"), create: true });
+  const db = openDatabase(":memory:");
+  const repo = new Repository(db);
+  repo.db
+    .prepare("INSERT INTO accounts (id, login_method, external_account_id, username, created_at, updated_at) VALUES ('acc','instagram_login','ext','tester','x','x')")
+    .run();
+  const format = options.format ?? "feed";
+  const count = options.count ?? (format === "carousel" ? 3 : format === "story" ? 2 : 1);
+  const draft = repo.createDraft({
+    format, sourceKind: "folder", caption: "Ein schöner Abend.", accountId: "acc",
+  });
+  const bytes = jpegFixture({ width: 1080, height: format === "story" ? 1920 : 1350 });
+  const assetIds: string[] = [];
+  for (let index = 0; index < count; index++) {
+    const assetId = repo.registerAsset({
+      classification: options.classification ?? "green",
+      classificationVersion: options.version ?? "v1",
+      originalName: `geheim-${index}.jpg`,
+      contentHash: `hash-${index}`,
+    });
+    repo.addDraftImage(draft.id, assetId, { altText: `Alt ${index + 1}` });
+    mkdirSync(join(config.mediaDir, assetId), { recursive: true });
+    writeFileSync(join(config.mediaDir, assetId, "derivative.jpg"), bytes);
+    assetIds.push(assetId);
+  }
+  return {
+    repo, config, dir, draftId: draft.id, assetIds,
+    close: () => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+interface ApprovalRow {
+  payload_json: string | null;
+  signature: string;
+  media_hashes_json: string;
+  account_id: string | null;
+  revision: number;
+  policy_state: string;
+  created_at: string;
+}
+
+function approvalRow(f: Fixture, id: string): ApprovalRow {
+  return f.repo.db.prepare("SELECT * FROM approvals WHERE id = ?").get(id) as unknown as ApprovalRow;
+}
+
+function patchApproval(f: Fixture, id: string, patch: Partial<ApprovalRow>): void {
+  for (const [column, value] of Object.entries(patch)) {
+    if (!["payload_json", "signature", "media_hashes_json", "account_id", "revision", "policy_state"].includes(column)) {
+      throw new Error(`unsupported approval column ${column}`);
+    }
+    f.repo.db.prepare(`UPDATE approvals SET ${column} = ? WHERE id = ?`).run(value, id);
+  }
+}
+
+/** Tamper a payload but re-sign it with the real private key: binding must fail. */
+function reSignPayload(f: Fixture, id: string, mutate: (payload: Record<string, unknown>) => void): void {
+  const row = approvalRow(f, id);
+  const payload = JSON.parse(row.payload_json as string) as Record<string, unknown>;
+  mutate(payload);
+  const json = JSON.stringify(payload);
+  const privatePem = readFileSync(join(f.config.dataDir, "keys", "approval.key.pem"), "utf8");
+  const signature = sign(null, Buffer.from(json, "utf8"), createPrivateKey(privatePem)).toString("base64");
+  patchApproval(f, id, { payload_json: json, signature });
+}
+
+class NoCallGraph implements GraphClient {
+  calls = 0;
+  private fail(): never {
+    this.calls += 1;
+    throw new Error("graph must not be called");
+  }
+  async get(_path: string, _params?: Record<string, string>): Promise<GraphPage> {
+    return this.fail();
+  }
+  async post(_path: string, _form: Record<string, string>): Promise<Record<string, unknown>> {
+    return this.fail();
+  }
+}
+
+function deps(f: Fixture, graph: GraphClient): PublishDeps {
+  return {
+    repo: f.repo,
+    config: f.config,
+    graph,
+    tunnelProvider: new SimulatedTunnelProvider(),
+    igUserId: "ig-1",
+    accountId: "acc",
+    now: () => new Date("2026-01-10T12:00:00Z"),
+    sleep: async () => {},
+    pollIntervalMs: 1,
+    maxPollMs: 1000,
+    leaseOwner: "owner-1",
+  };
+}
+
+async function withServer(
+  f: Fixture,
+  runFn: (ctx: { url: string; agentToken: Map<string, AgentToken> }) => Promise<void>,
+): Promise<void> {
+  const agentToken = new Map<string, AgentToken>([
+    ["all-agent", {
+      capabilities: [
+        "draft:read", "comment:write", "suggest:write",
+        "archive:read", "archive:propose", "archive:sync",
+      ],
+    }],
+  ]);
+  const running = await startAppServer({
+    config: f.config, repo: f.repo, sessionToken: TOKEN, agentTokens: agentToken,
+  });
+  try {
+    await runFn({ url: running.url, agentToken });
+  } finally {
+    await running.close();
+  }
+}
+
+// --------------------------------------------------------------- canonical signing
+
+test("createApproval signs canonical bytes, verifies and creates the right job state", () => {
+  const f = fixture();
+  try {
+    const now = new Date("2026-01-09T10:00:00Z");
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc", now: () => now });
+    const approval = f.repo.getApproval(created.approvalId);
+    assert.equal(approval.payloadJson, JSON.stringify(created.payload)); // exact signed bytes
+    assert.equal(approval.signer, `local-key:${created.fingerprint}`);
+    assert.equal(approval.revision, 1);
+    assert.equal(approval.accountId, "acc");
+    assert.equal(approval.policyState, "green");
+    assert.equal(created.payload.v, 1);
+    assert.equal(created.payload.createdAt, now.toISOString());
+    assert.equal(created.payload.format, "feed");
+    assert.equal(created.payload.caption, "Ein schöner Abend.");
+    assert.deepEqual(created.payload.altTexts, ["Alt 1"]);
+    assert.deepEqual(created.payload.people, []);
+    assert.equal(created.payload.yellow, null);
+    assert.equal(created.payload.manualFinish, false);
+    const expectedHash = createHashFor(join(f.config.mediaDir, f.assetIds[0]!, "derivative.jpg"));
+    assert.deepEqual(created.payload.mediaHashes, [expectedHash]);
+    assert.equal(f.repo.getJob(created.jobId).state, "approved");
+    assert.deepEqual(verifyApproval(f.repo, f.config, created.approvalId), { ok: true, reasons: [] });
+    assert.equal(approvalPayload(approval).draftId, f.draftId);
+    // Approval metadata is set explicitly without bumping the draft revision.
+    const approvedDraft = f.repo.getDraft(f.draftId);
+    assert.equal(approvedDraft.revision, 1);
+    assert.equal(approvedDraft.approvedRevision, 1);
+    assert.equal(approvedDraft.approvedAt, now.toISOString());
+    assert.equal(approvedDraft.approvalRecordId, created.approvalId);
+
+    const scheduled = createApproval(f.repo, f.config, f.draftId, {
+      accountId: "acc", scheduleLocal: "2026-12-20T18:00", now: () => now,
+    });
+    assert.equal(scheduled.payload.scheduleLocal, "2026-12-20T18:00");
+    assert.equal(scheduled.payload.scheduleUtc, "2026-12-20T17:00:00.000Z");
+    assert.equal(f.repo.getJob(scheduled.jobId).state, "scheduled");
+    assert.equal(f.repo.getJob(scheduled.jobId).scheduledUtc, "2026-12-20T17:00:00.000Z");
+    assert.equal(f.repo.getDraft(f.draftId).scheduleLocal, "2026-12-20T18:00");
+    assert.equal(f.repo.getDraft(f.draftId).scheduleUtc, "2026-12-20T17:00:00.000Z");
+    assert.equal(verifyApproval(f.repo, f.config, scheduled.approvalId).ok, true);
+  } finally {
+    f.close();
+  }
+});
+
+function createHashFor(path: string): string {
+  return createHash("sha256").update(sanitizeJpeg(readFileSync(path)).data).digest("hex");
+}
+
+test("a flipped signature and a changed payload caption both fail verification", () => {
+  const f = fixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const signature = approvalRow(f, created.approvalId).signature;
+    const flipped = `${signature[0] === "A" ? "B" : "A"}${signature.slice(1)}`;
+    patchApproval(f, created.approvalId, { signature: flipped });
+    assert.equal(verifyApproval(f.repo, f.config, created.approvalId).ok, false);
+    assert.match(verifyApproval(f.repo, f.config, created.approvalId).reasons[0] ?? "", /signature/);
+
+    patchApproval(f, created.approvalId, { signature });
+    const row = approvalRow(f, created.approvalId);
+    const payload = JSON.parse(row.payload_json as string) as { caption: string };
+    payload.caption = "geändert";
+    patchApproval(f, created.approvalId, { payload_json: JSON.stringify(payload) });
+    const result = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(result.ok, false);
+    assert.match(result.reasons[0] ?? "", /signature/);
+  } finally {
+    f.close();
+  }
+});
+
+test("re-signed tampered payloads still fail the binding checks", () => {
+  interface Case {
+    name: string;
+    prepare?: (f: Fixture) => void;
+    options?: { accountId: string; yellowNoNamesConfirmed?: boolean };
+    mutate: (payload: Record<string, unknown>, f: Fixture) => void;
+    reason: RegExp;
+  }
+  const cases: Case[] = [
+    {
+      name: "caption",
+      mutate: (payload) => { payload["caption"] = "geändert"; },
+      reason: /caption changed/,
+    },
+    {
+      name: "alt text",
+      mutate: (payload) => { (payload["altTexts"] as string[])[0] = "falsch"; },
+      reason: /alt text changed/,
+    },
+    {
+      name: "person coordinates",
+      prepare: (f) => {
+        f.repo.addPersonTag({
+          draftId: f.draftId, assetId: f.assetIds[0] ?? null,
+          handle: "friend", role: "image_tag", x: 0.2, y: 0.3, confirmed: true,
+        });
+      },
+      mutate: (payload) => {
+        const people = payload["people"] as { x: number | null; y: number | null }[];
+        const person = people[0];
+        if (person !== undefined) person.x = 0.9;
+      },
+      reason: /person tags changed/,
+    },
+    {
+      name: "media hash order",
+      prepare: (f) => {
+        writeFileSync(
+          join(f.config.mediaDir, f.assetIds[1] ?? "", "derivative.jpg"),
+          jpegFixture({ width: 1080, height: 1342 }),
+        );
+      },
+      options: { accountId: "acc" },
+      mutate: (payload) => { (payload["mediaHashes"] as string[]).reverse(); },
+      reason: /media changed since approval/,
+    },
+    {
+      name: "yellow asset version",
+      options: { accountId: "acc", yellowNoNamesConfirmed: true },
+      mutate: (payload) => {
+        const yellow = payload["yellow"] as { assetVersions: Record<string, string> };
+        const assetId = Object.keys(yellow.assetVersions)[0] as string;
+        yellow.assetVersions[assetId] = "v0";
+      },
+      reason: /policy versions changed/,
+    },
+  ];
+  for (const entry of cases) {
+    const f = fixture({
+      format: entry.name === "media hash order" ? "carousel" : "feed",
+      count: entry.name === "media hash order" ? 2 : 1,
+      classification: entry.name === "yellow asset version" ? "yellow" : "green",
+    });
+    try {
+      entry.prepare?.(f);
+      const created = createApproval(
+        f.repo, f.config, f.draftId,
+        entry.options ?? { accountId: "acc" },
+      );
+      assert.equal(verifyApproval(f.repo, f.config, created.approvalId).ok, true, entry.name);
+      reSignPayload(f, created.approvalId, (payload) => entry.mutate(payload, f));
+      const result = verifyApproval(f.repo, f.config, created.approvalId);
+      assert.equal(result.ok, false, entry.name);
+      assert.equal(result.reasons.some((reason) => /signature/.test(reason)), false, entry.name);
+      assert.match(result.reasons.join(" "), entry.reason, entry.name);
+    } finally {
+      f.close();
+    }
+  }
+});
+
+test("a tampered signature makes the pipeline fail with zero graph calls", async () => {
+  const f = fixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const signature = approvalRow(f, created.approvalId).signature;
+    patchApproval(f, created.approvalId, {
+      signature: `${signature[0] === "A" ? "B" : "A"}${signature.slice(1)}`,
+    });
+    const graph = new NoCallGraph();
+    const job = await runPublishJob(created.jobId, deps(f, graph));
+    assert.equal(job.state, "failed");
+    assert.match(job.error ?? "", /approval verification failed/);
+    assert.equal(graph.calls, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test("post-approval edits invalidate the signed record", () => {
+  const cases: { name: string; change: (f: Fixture, id: string) => void; reason: RegExp }[] = [
+    {
+      name: "confirmed person tag",
+      reason: /person tags changed/,
+      change: (f) => {
+        f.repo.addPersonTag({
+          draftId: f.draftId, assetId: f.assetIds[0] ?? null,
+          handle: "newperson", role: "image_tag", x: 0.2, y: 0.3, confirmed: true,
+        });
+      },
+    },
+    {
+      name: "alt text",
+      reason: /alt text changed/,
+      change: (f) => {
+        f.repo.setDraftImageFields(f.draftId, f.assetIds[0] ?? "", { altText: "Anders" });
+      },
+    },
+    {
+      name: "caption (revision bump)",
+      reason: /draft changed since approval/,
+      change: (f) => {
+        f.repo.updateDraft(f.draftId, 1, { caption: "Anders" });
+      },
+    },
+  ];
+  for (const entry of cases) {
+    const f = fixture();
+    try {
+      const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+      assert.equal(verifyApproval(f.repo, f.config, created.approvalId).ok, true);
+      entry.change(f, created.approvalId);
+      const result = verifyApproval(f.repo, f.config, created.approvalId);
+      assert.equal(result.ok, false, entry.name);
+      assert.match(result.reasons[0] ?? "", entry.reason, entry.name);
+    } finally {
+      f.close();
+    }
+  }
+});
+
+test("a direct schedule edit without a revision bump invalidates approval", () => {
+  const f = fixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, {
+      accountId: "acc", scheduleLocal: "2026-12-20T18:00",
+    });
+    assert.equal(verifyApproval(f.repo, f.config, created.approvalId).ok, true);
+    f.repo.db.prepare("UPDATE drafts SET schedule_local = ? WHERE id = ?")
+      .run("2026-12-21T18:00", f.draftId);
+    assert.equal(f.repo.getDraft(f.draftId).revision, 1); // no revision bump
+    const result = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(result.ok, false);
+    assert.match(result.reasons.join(" "), /schedule changed since approval/);
+  } finally {
+    f.close();
+  }
+});
+
+test("yellow confirmation is mandatory and bound to the signed payload", () => {
+  const f = fixture({ classification: "yellow" });
+  try {
+    assert.throws(
+      () => createApproval(f.repo, f.config, f.draftId, { accountId: "acc" }),
+      (error: unknown) => error instanceof AppError && error.code === "policy" &&
+        /manual confirmation required/.test(error.message),
+    );
+    const created = createApproval(f.repo, f.config, f.draftId, {
+      accountId: "acc", yellowNoNamesConfirmed: true,
+    });
+    assert.deepEqual(created.payload.yellow?.statement, "no_depicted_person_named");
+    assert.deepEqual(created.payload.yellow?.assetVersions, { [f.assetIds[0] ?? ""]: "v1" });
+    assert.equal(verifyApproval(f.repo, f.config, created.approvalId).ok, true);
+
+    // A re-signed payload with an old policy version is still rejected.
+    const row = approvalRow(f, created.approvalId);
+    const payload = JSON.parse(row.payload_json as string) as {
+      yellow: { assetVersions: Record<string, string> };
+    };
+    payload.yellow.assetVersions[f.assetIds[0] ?? ""] = "v0";
+    const reSigned = JSON.stringify(payload);
+    patchApproval(f, created.approvalId, {
+      payload_json: reSigned,
+      signature: FileKeyStore.loadOrCreate(f.config).sign(reSigned),
+    });
+    const result = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(result.ok, false);
+    assert.match(result.reasons.join(" "), /policy versions changed/);
+  } finally {
+    f.close();
+  }
+});
+
+// ------------------------------------------------ dangerous actions are CLI-only
+
+test("approval/export/preview/stop-all HTTP routes are gone, even with a valid session", async () => {
+  const f = fixture();
+  try {
+    await withServer(f, async ({ url }) => {
+      const endpoints: { method: string; path: string }[] = [
+        { method: "POST", path: `/api/v1/drafts/${f.draftId}/approve` },
+        { method: "POST", path: `/api/v1/drafts/${f.draftId}/export` },
+        { method: "GET", path: `/api/v1/drafts/${f.draftId}/approval-preview` },
+        { method: "POST", path: "/api/v1/stop-all" },
+      ];
+      // The UI token is handed out by GET /, so an agent can present it. It
+      // must not unlock any dangerous action: those routes simply do not exist.
+      const identities: Record<string, string>[] = [
+        { "x-session-token": TOKEN },
+        { authorization: "Bearer all-agent" },
+      ];
+      for (const auth of identities) {
+        for (const endpoint of endpoints) {
+          const init: RequestInit = { method: endpoint.method, headers: { ...auth, "content-type": "application/json" } };
+          if (endpoint.method === "POST") init.body = JSON.stringify({ accountId: "acc" });
+          const response = await fetch(`${url}${endpoint.path}`, init);
+          assert.equal(response.status, 404, `${endpoint.method} ${endpoint.path}`);
+        }
+      }
+      const operator = await fetch(`${url}/api/v1/operator`, { headers: { "x-session-token": TOKEN } });
+      assert.equal(operator.status, 200);
+      const raw = await operator.text();
+      assert.equal(raw.includes("geheim-0.jpg"), false);
+      assert.equal(raw.includes("PRIVATE KEY"), false);
+      const unknown = await fetch(`${url}/api/v1/operator`, { headers: { authorization: "Bearer not-issued" } });
+      assert.equal(unknown.status, 401);
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("the loopback UI only points to the terminal for approval/stop actions", async () => {
+  const f = fixture();
+  try {
+    await withServer(f, async ({ url }) => {
+      const page = await fetch(`${url}/`, { headers: { cookie: `igplan_session=${TOKEN}` } });
+      assert.equal(page.status, 200);
+      const html = await page.text();
+      assert.match(html, /Freigabe, Export und Stopp erfolgen im Terminal: igplan approve\|approval-preview\|export\|stop-all/);
+      for (const forbidden of [
+        "Nur exportieren", "Jetzt veröffentlichen", "Terminieren", "Alles stoppen",
+        "approval-panel", "/api/v1/stop-all", "/approval-preview",
+      ]) {
+        assert.equal(html.includes(forbidden), false, forbidden);
+      }
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("keystore uses restrictive modes and a stable public fingerprint", () => {
+  const f = fixture();
+  try {
+    const first = FileKeyStore.loadOrCreate(f.config);
+    const second = FileKeyStore.loadOrCreate(f.config);
+    assert.equal(first.fingerprint, second.fingerprint);
+    const keysDir = join(f.config.dataDir, "keys");
+    assert.equal(statSync(keysDir).mode & 0o777, 0o700);
+    assert.equal(statSync(join(keysDir, "approval.key.pem")).mode & 0o777, 0o600);
+    assert.equal(statSync(join(keysDir, "approval.pub.pem")).mode & 0o777, 0o644);
+    const privatePem = readFileSync(join(keysDir, "approval.key.pem"), "utf8");
+    assert.match(privatePem, /BEGIN PRIVATE KEY/);
+    assert.equal(Object.prototype.hasOwnProperty.call(first, "privatePem"), false);
+  } finally {
+    f.close();
+  }
+});
+
+// --------------------------------------------------------------- stop and status
+
+test("stop-all parks unsent jobs, closes sessions and leaves published work intact", async () => {
+  const f = fixture();
+  let session: Awaited<ReturnType<typeof startImageJobSession>> | undefined;
+  try {
+    const approved = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const scheduled = createApproval(f.repo, f.config, f.draftId, {
+      accountId: "acc", scheduleLocal: "2099-01-01T12:00",
+    });
+    const publishing = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const published = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const failed = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    f.repo.updateJob(publishing.jobId, { state: "publishing" });
+    assert.equal(f.repo.acquireJobLease(publishing.jobId, "runner", 60_000), true);
+    f.repo.updateJob(published.jobId, { state: "published", mediaId: "media_1" });
+    f.repo.updateJob(failed.jobId, { state: "failed", error: "old" });
+
+    session = await startImageJobSession({
+      images: [Buffer.from("fixture-image")],
+      provider: new SimulatedTunnelProvider(),
+      inProcess: true,
+    });
+    assert.equal(activeImageSessionCount(), 1);
+    const assetCountBefore = f.repo.db.prepare("SELECT COUNT(*) AS c FROM assets").get();
+    const imageUrl = session.publicUrls[0] as string;
+
+    const result = await stopAll(f.repo);
+    assert.deepEqual(result, { jobsStopped: 3, sessionsStopped: 1 });
+    assert.equal(f.repo.getJob(approved.jobId).state, "stopped");
+    assert.equal(f.repo.getJob(scheduled.jobId).state, "stopped");
+    assert.equal(f.repo.getJob(publishing.jobId).state, "stopped");
+    assert.equal(f.repo.getJob(publishing.jobId).leaseOwner, null);
+    assert.equal(f.repo.getJob(publishing.jobId).leaseUntil, null);
+    assert.equal(f.repo.getJob(published.jobId).state, "published");
+    assert.equal(f.repo.getJob(failed.jobId).state, "failed");
+    assert.equal(activeImageSessionCount(), 0);
+    await assert.rejects(() => fetch(imageUrl, { redirect: "error" }));
+    const assetCountAfter = f.repo.db.prepare("SELECT COUNT(*) AS c FROM assets").get();
+    assert.deepEqual(assetCountAfter, assetCountBefore);
+    const approvalCount = f.repo.db.prepare("SELECT COUNT(*) AS c FROM approvals").get() as { c: number } | undefined;
+    assert.equal(approvalCount?.c, 5);
+    const graph = new NoCallGraph();
+    await assert.rejects(
+      () => runPublishJob(approved.jobId, deps(f, graph)),
+      (error: unknown) => error instanceof AppError && error.code === "conflict",
+    );
+  } finally {
+    if (session !== undefined) await session.stop();
+    f.close();
+  }
+});
+
+test("stop-all also parks status_unknown jobs and reconciliation then conflicts", async () => {
+  const f = fixture();
+  try {
+    const unknownJob = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const published = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const failed = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    f.repo.updateJob(unknownJob.jobId, { state: "status_unknown", error: "outcome unknown" });
+    f.repo.acquireJobLease(unknownJob.jobId, "runner", 60_000);
+    f.repo.updateJob(published.jobId, { state: "published", mediaId: "media_1" });
+    f.repo.updateJob(failed.jobId, { state: "failed", error: "old" });
+
+    const result = await stopAll(f.repo);
+    assert.equal(result.jobsStopped, 1);
+    assert.equal(f.repo.getJob(unknownJob.jobId).state, "stopped");
+    assert.equal(f.repo.getJob(unknownJob.jobId).leaseOwner, null);
+    assert.equal(f.repo.getJob(published.jobId).state, "published");
+    assert.equal(f.repo.getJob(failed.jobId).state, "failed");
+    const graph = new NoCallGraph();
+    await assert.rejects(
+      () => reconcilePublishJob(unknownJob.jobId, deps(f, graph)),
+      (error: unknown) => error instanceof AppError && error.code === "conflict",
+    );
+    assert.equal(graph.calls, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test("operator overview exposes route names but no opaque image ids, URLs or tokens", async () => {
+  const f = fixture();
+  let session: Awaited<ReturnType<typeof startImageJobSession>> | undefined;
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    f.repo.upsertSyncState({
+      source: "instagram", lastSuccessAt: "2026-01-01T00:00:00Z", status: "idle",
+    });
+    session = await startImageJobSession({
+      images: [Buffer.from("fixture-image")],
+      provider: new SimulatedTunnelProvider(),
+      inProcess: true,
+    });
+    const overview = operatorOverview(f.repo);
+    assert.ok(overview.accounts.some((account) => account.username === "tester"));
+    assert.equal(overview.approvals.some((approval) => approval.id === created.approvalId), true);
+    assert.ok(overview.jobs.some((job) => job.id === created.jobId));
+    assert.equal(overview.lastArchiveSync?.status, "idle");
+    assert.equal(overview.imageSessions.active, 1);
+    assert.deepEqual(overview.imageSessions.routes.map((route) => route.routeName), [session.routeName]);
+    assert.equal(overview.imageSessions.routes[0]?.imageCount, 1);
+
+    const opaque = /\/m\/([^.]+)\.jpg/u.exec(session.publicUrls[0] as string)?.[1] ?? "";
+    assert.ok(opaque.length > 0);
+    const serialised = JSON.stringify(overview);
+    assert.equal(serialised.includes(opaque), false);
+    assert.equal(serialised.includes("http"), false);
+    assert.equal(serialised.includes("igplan_session"), false);
+    assert.equal(serialised.includes("PRIVATE KEY"), false);
+  } finally {
+    if (session !== undefined) await session.stop();
+    f.close();
+  }
+});
+
+// ------------------------------------------------------------------------- CLI
+
+test("CLI approve signs on a seeded DB and status/stop-all read the overview", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-approval-cli-"));
+  try {
+    const config = resolveConfig({ dataDir: join(dir, "data"), create: true });
+    const db = openDatabase(config.databasePath);
+    let draftId = "";
+    try {
+      const repo = new Repository(db);
+      repo.db
+        .prepare("INSERT INTO accounts (id, login_method, external_account_id, username, created_at, updated_at) VALUES ('acc','instagram_login','ext','tester','x','x')")
+        .run();
+      const draft = repo.createDraft({ format: "feed", sourceKind: "folder", caption: "CLI", accountId: "acc" });
+      draftId = draft.id;
+      const assetId = repo.registerAsset({
+        classification: "green", contentHash: "h", originalName: "privat-cli.jpg",
+      });
+      repo.addDraftImage(draft.id, assetId, { altText: "Alt" });
+      mkdirSync(join(config.mediaDir, assetId), { recursive: true });
+      writeFileSync(join(config.mediaDir, assetId, "derivative.jpg"), jpegFixture({ width: 1080, height: 1350 }));
+    } finally {
+      db.close();
+    }
+
+    const approved = await cli([
+      "approve", "--draft", draftId, "--account", "acc", "--data-dir", config.dataDir,
+    ]);
+    assert.equal(approved.code, 0, approved.stderr);
+    const [jsonLine, humanLine] = approved.stdout.trim().split("\n");
+    const result = JSON.parse(jsonLine as string) as {
+      approvalId: string; fingerprint: string; jobId: string | null;
+      state: string; mediaHashesCount: number;
+    };
+    assert.match(result.approvalId, /^ap_/);
+    assert.equal(result.jobId !== null, true);
+    assert.equal(result.state, "approved");
+    assert.equal(result.mediaHashesCount, 1);
+    assert.equal(result.fingerprint.length, 16);
+    assert.match(humanLine ?? "", /^Jetzt veröffentlichen: ap_/);
+
+    const preview = await cli([
+      "approval-preview", "--draft", draftId, "--data-dir", config.dataDir, "--json",
+    ]);
+    assert.equal(preview.code, 0, preview.stderr);
+    const body = JSON.parse(preview.stdout) as {
+      originals: { assetId: string; originalName: string; classification: string }[];
+      public: { caption: string; altTexts: { altText: string }[] };
+    };
+    assert.equal(body.originals[0]?.originalName, "privat-cli.jpg");
+    assert.equal(body.public.altTexts[0]?.altText, "Alt");
+    const previewHuman = await cli([
+      "approval-preview", "--draft", draftId, "--data-dir", config.dataDir,
+    ]);
+    assert.match(previewHuman.stdout, /privat-cli\.jpg/);
+
+    const beforeExportOnly = await cli(["status", "--data-dir", config.dataDir]);
+    const approvalsBefore = (JSON.parse(beforeExportOnly.stdout) as { approvals: unknown[] }).approvals.length;
+    const exportOnly = await cli([
+      "approve", "--draft", draftId, "--account", "acc", "--export-only", "--data-dir", config.dataDir,
+    ]);
+    assert.equal(exportOnly.code, 0, exportOnly.stderr);
+    const [exportJson, exportHuman] = exportOnly.stdout.trim().split("\n");
+    const exportResult = JSON.parse(exportJson as string) as {
+      approvalId: string | null; jobId: string | null; state: string; mediaHashesCount: number;
+    };
+    assert.equal(exportResult.approvalId, null);
+    assert.equal(exportResult.jobId, null);
+    assert.equal(exportResult.state, "exported");
+    assert.equal(exportResult.mediaHashesCount, 1);
+    assert.match(exportHuman ?? "", /^Nur exportieren: 1 Dateien in /);
+    const afterExportOnly = await cli(["status", "--data-dir", config.dataDir]);
+    const approvalsAfter = (JSON.parse(afterExportOnly.stdout) as { approvals: unknown[] }).approvals.length;
+    assert.equal(approvalsAfter, approvalsBefore);
+
+    const conflicting = await cli([
+      "approve", "--draft", draftId, "--account", "acc", "--export-only",
+      "--schedule-local", "2026-12-20T18:00", "--data-dir", config.dataDir,
+    ]);
+    assert.equal(conflicting.code, 2);
+    assert.match(conflicting.stderr, /mutually exclusive/);
+
+    const scheduled = await cli([
+      "approve", "--draft", draftId, "--account", "acc",
+      "--schedule-local", "2026-12-20T18:00", "--data-dir", config.dataDir,
+    ]);
+    assert.equal(scheduled.code, 0, scheduled.stderr);
+    const scheduledHuman = scheduled.stdout.trim().split("\n")[1] ?? "";
+    assert.match(scheduledHuman, /^Terminieren für 2026-12-20T18:00: ap_/);
+
+    const status = await cli(["status", "--data-dir", config.dataDir]);
+    assert.equal(status.code, 0, status.stderr);
+    const overview = JSON.parse(status.stdout) as { approvals: { id: string }[] };
+    assert.ok(overview.approvals.some((approval) => approval.id === result.approvalId));
+
+    const stopped = await cli(["stop-all", "--data-dir", config.dataDir]);
+    assert.equal(stopped.code, 0, stopped.stderr);
+    assert.match(stopped.stdout, /stopped 2 job\(s\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

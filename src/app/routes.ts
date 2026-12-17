@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { operatorOverview } from "../approval/stop-all.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import type { AppConfig } from "../core/config.ts";
 import { localToUtc } from "../core/time.ts";
@@ -17,7 +18,9 @@ import type { GraphClient } from "../archive/meta-graph.ts";
 /**
  * Local API with two separate clients:
  * - the human UI: session cookie (or header token) from this server start,
- *   same-origin required for mutations, full control;
+ *   same-origin required for mutations, full draft/comment control and a
+ *   read-only operator overview. Approval, export, private preview and
+ *   stop-all are CLI-only: the session token is not an approval credential.
  * - the agent: a bearer capability token, only the routes that explicitly
  *   list a capability. The agent can never approve, publish, edit the draft
  *   itself, add people or accept its own suggestions.
@@ -708,6 +711,18 @@ const routes: Route[] = [
         mode: body["mode"] === "full" ? "full" : "incremental",
       });
       sendJson(res, 200, summary);
+    },
+  },
+
+  // ---------------------------------------------------------------- operator
+  // Read-only and restricted. Approve, export, private preview and stop-all
+  // are deliberately NOT HTTP routes: the loopback UI session token is not an
+  // approval credential, so those actions live only in the private CLI.
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/operator$/,
+    handler: ({ res, api }) => {
+      sendJson(res, 200, operatorOverview(api.repo));
     },
   },
 ];

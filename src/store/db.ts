@@ -22,6 +22,12 @@ export function openDatabase(path: string): Database {
   return db;
 }
 
+function hasColumn(db: Database, table: string, column: string): boolean {
+  const safeTable = table.replaceAll('"', '""');
+  const rows = db.prepare(`PRAGMA table_info("${safeTable}")`).all() as Record<string, unknown>[];
+  return rows.some((row) => String(row["name"]) === column);
+}
+
 export function migrate(db: Database): number {
   const applied = new Set(
     db.prepare("SELECT version FROM schema_migrations").all().map((row) => Number(row["version"])),
@@ -31,7 +37,8 @@ export function migrate(db: Database): number {
     if (applied.has(migration.version)) continue;
     db.exec("BEGIN");
     try {
-      db.exec(migration.sql);
+      const guard = migration.skipIfColumn;
+      if (guard === undefined || !hasColumn(db, guard.table, guard.name)) db.exec(migration.sql);
       db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
         migration.version,
         migration.name,

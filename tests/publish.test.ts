@@ -4,13 +4,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { createApproval } from "../src/approval/approve.ts";
 import type { GraphClient, GraphPage } from "../src/archive/meta-graph.ts";
 import { resolveConfig, type AppConfig } from "../src/core/config.ts";
 import { AppError } from "../src/core/errors.ts";
 import { DEFAULT_PUBLISH_LIMITS } from "../src/export/offline.ts";
 import { sanitizeJpeg } from "../src/ingest/jpeg.ts";
 import type { Classification } from "../src/policy/contract.ts";
-import type { YellowConfirmation } from "../src/policy/gate.ts";
 import {
   reconcilePublishJob, runPublishJob, type PublishDeps, type PublishSteps,
 } from "../src/publish/pipeline.ts";
@@ -116,6 +116,14 @@ function fixture(): Fixture {
   };
 }
 
+interface SeedTag {
+  handle: string;
+  role: "mention" | "image_tag" | "collaborator";
+  assetIndex?: number;
+  x?: number;
+  y?: number;
+}
+
 interface SeedOptions {
   format?: DraftFormat;
   count?: number;
@@ -126,10 +134,14 @@ interface SeedOptions {
   sourceRef?: string | null;
   draftAccountId?: string | null;
   approvalAccountId?: string | null;
+  /** Tamper the approval row after signing (negative tests only). */
   mediaHashes?: string[];
   /** Distinct sanitized bytes per image so hash order can be tested. */
   distinctBytes?: boolean;
   swapHashes?: boolean;
+  personTags?: SeedTag[];
+  scheduleLocal?: string | null;
+  manualFinish?: boolean;
 }
 
 interface SeedFixture extends Fixture {
@@ -140,6 +152,7 @@ interface SeedFixture extends Fixture {
   hashes: string[];
 }
 
+/** Seed via createApproval: every job has a real signed, verified record. */
 function seed(options: SeedOptions = {}): SeedFixture {
   const f = fixture();
   f.repo.db
@@ -148,14 +161,15 @@ function seed(options: SeedOptions = {}): SeedFixture {
   const format = options.format ?? "feed";
   const count = options.count ?? (format === "carousel" ? 3 : format === "story" ? 2 : 1);
   const classification = options.classification ?? "green";
+  // A red asset cannot be approved at all; negative tests approve green and
+  // then flip the classification to red to exercise verification.
+  const initialClassification: Classification = classification === "red" ? "green" : classification;
   const caption = options.caption ?? "Ein schöner Abend.";
   const bytesFor = (index: number): Buffer<ArrayBufferLike> => {
     const story = format === "story" || format === "reel";
     const height = (story ? 1920 : 1350) - (options.distinctBytes === true ? index * 8 : 0);
     return jpegFixture({ width: 1080, height });
   };
-  const hashes = Array.from({ length: count }, (_, index) =>
-    createHash("sha256").update(sanitizeJpeg(bytesFor(index)).data).digest("hex"));
 
   const draft = f.repo.createDraft({
     format,
@@ -170,7 +184,7 @@ function seed(options: SeedOptions = {}): SeedFixture {
   const altTexts = options.altTexts ?? Array.from({ length: count }, (_, index) => `Alt ${index + 1}`);
   const assetIds = altTexts.map((altText, index) => {
     const assetId = f.repo.registerAsset({
-      classification,
+      classification: initialClassification,
       classificationVersion: options.classificationVersion ?? "v1",
       contentHash: `hash-${index}`,
     });
@@ -179,26 +193,45 @@ function seed(options: SeedOptions = {}): SeedFixture {
     writeFileSync(join(f.config.mediaDir, assetId, "derivative.jpg"), bytesFor(index));
     return assetId;
   });
+  for (const tag of options.personTags ?? []) {
+    f.repo.addPersonTag({
+      draftId: draft.id,
+      handle: tag.handle,
+      role: tag.role,
+      assetId: tag.assetIndex === undefined ? null : assetIds[tag.assetIndex] ?? null,
+      x: tag.x ?? null,
+      y: tag.y ?? null,
+      confirmed: true,
+    });
+  }
 
-  const approvalId = "ap1";
-  const approvalHashes = options.mediaHashes ?? (options.swapHashes === true ? [...hashes].reverse() : hashes);
-  f.repo.db
-    .prepare(
-      "INSERT INTO approvals (id, draft_id, revision, account_id, media_hashes_json, schedule_utc, policy_state, signature, signer, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .run(
-      approvalId, draft.id, 1,
-      options.approvalAccountId === undefined ? null : options.approvalAccountId,
-      JSON.stringify(approvalHashes), null, classification, "sig", "human", "x",
-    );
-  const job = f.repo.createJob({
-    draftId: draft.id,
-    approvalId,
-    approvedRevision: 1,
-    mediaHashes: approvalHashes,
+  const created = createApproval(f.repo, f.config, draft.id, {
     accountId: "acc",
+    ...(options.scheduleLocal === undefined ? {} : { scheduleLocal: options.scheduleLocal }),
+    ...(initialClassification === "yellow" ? { yellowNoNamesConfirmed: true } : {}),
+    ...(options.manualFinish === true ? { manualFinish: true } : {}),
   });
-  return { ...f, draftId: draft.id, assetIds, approvalId, jobId: job.id, hashes };
+  if (classification === "red") {
+    for (const assetId of assetIds) {
+      f.repo.db.prepare("UPDATE assets SET classification = 'red' WHERE id = ?").run(assetId);
+    }
+  }
+  const hashes = created.payload.mediaHashes;
+  const tampered = options.mediaHashes ?? (options.swapHashes === true ? [...hashes].reverse() : null);
+  if (tampered !== null) {
+    f.repo.db.prepare("UPDATE approvals SET media_hashes_json = ? WHERE id = ?")
+      .run(JSON.stringify(tampered), created.approvalId);
+    f.repo.db.prepare("UPDATE publish_jobs SET media_hashes_json = ? WHERE id = ?")
+      .run(JSON.stringify(tampered), created.jobId);
+  }
+  if (options.approvalAccountId !== undefined) {
+    f.repo.db.prepare("UPDATE approvals SET account_id = ? WHERE id = ?")
+      .run(options.approvalAccountId, created.approvalId);
+  }
+  return {
+    ...f, draftId: draft.id, assetIds,
+    approvalId: created.approvalId, jobId: created.jobId, hashes,
+  };
 }
 
 function deps(s: SeedFixture, graph: FakeGraph, overrides: Partial<PublishDeps> = {}): PublishDeps {
@@ -225,14 +258,15 @@ function stepsOf(job: { stepsJson: string }): PublishSteps {
 // ------------------------------------------------------------------ happy paths
 
 test("feed happy path: one container, poll->publish, archive links, session stopped", async () => {
-  const s = seed({ sourceRef: "ar_1" });
-  const imageTag = s.repo.addPersonTag({
-    draftId: s.draftId, assetId: s.assetIds[0]!, handle: "friend",
-    role: "image_tag", x: 0.5, y: 0.5, confirmed: true,
+  // Tags exist BEFORE approval so the signed payload binds them.
+  const s = seed({
+    sourceRef: "ar_1",
+    personTags: [
+      { handle: "friend", role: "image_tag", assetIndex: 0, x: 0.5, y: 0.5 },
+      { handle: "buddy", role: "collaborator" },
+      { handle: "mentioner", role: "mention" },
+    ],
   });
-  s.repo.confirmPersonTag(imageTag);
-  s.repo.addPersonTag({ draftId: s.draftId, handle: "buddy", role: "collaborator", confirmed: true });
-  s.repo.addPersonTag({ draftId: s.draftId, handle: "mentioner", role: "mention", confirmed: true });
 
   const graph = new FakeGraph();
   graph.statusCodes = ["IN_PROGRESS", "FINISHED"];
@@ -369,6 +403,23 @@ test("story: page 2 ERROR fails, rerun publishes only the missing page", async (
   }
 });
 
+test("story with manual finish is parked before any network call and cannot be resumed", async () => {
+  const s = seed({ format: "story", count: 2, manualFinish: true });
+  const graph = new FakeGraph();
+  try {
+    const job = await runPublishJob(s.jobId, deps(s, graph));
+    assert.equal(job.state, "manual_finish");
+    assert.match(job.warningsJson, /manual finish \(stickers\)/);
+    assert.equal(graph.calls.length, 0);
+    await assert.rejects(
+      () => runPublishJob(s.jobId, deps(s, graph, { leaseOwner: "owner-2" })),
+      (error: unknown) => error instanceof AppError && error.code === "conflict",
+    );
+  } finally {
+    s.close();
+  }
+});
+
 // -------------------------------------------------------------- blocked cases
 
 test("quota exhausted fails before any media POST", async () => {
@@ -386,46 +437,60 @@ test("quota exhausted fails before any media POST", async () => {
   }
 });
 
-test("yellow post without confirmation fails at the gate; matching confirmation proceeds", async () => {
-  const blocked = seed({ classification: "yellow", classificationVersion: "v1" });
-  const blockedGraph = new FakeGraph();
+test("yellow approval needs confirmation; tampered asset versions are rejected", async () => {
+  // Approve green first, then reclassify yellow: no approval can be created
+  // for a yellow post without explicit human confirmation.
+  const s = seed({ classificationVersion: "v1" });
+  const assetId = s.assetIds[0]!;
   try {
-    const job = await runPublishJob(blocked.jobId, deps(blocked, blockedGraph));
-    assert.equal(job.state, "failed");
-    assert.match(job.error ?? "", /yellow_confirmation_required/);
-    assert.equal(blockedGraph.calls.length, 0); // gate runs before quota/tunnel
-    assert.equal(blockedGraph.mediaPosts().length, 0);
-
-    const allowed = seed({ classification: "yellow", classificationVersion: "v2" });
-    const confirmation: YellowConfirmation = {
-      confirmedAt: "2026-01-09T00:00:00Z",
-      confirmedBy: "human",
-      draftId: allowed.draftId,
-      revision: 1,
-      assetVersions: { [allowed.assetIds[0]!]: "v2" },
+    s.repo.db.prepare("UPDATE assets SET classification = 'yellow' WHERE id = ?").run(assetId);
+    assert.throws(
+      () => createApproval(s.repo, s.config, s.draftId, { accountId: "acc" }),
+      /manual confirmation required/,
+    );
+    const approved = createApproval(s.repo, s.config, s.draftId, {
+      accountId: "acc", yellowNoNamesConfirmed: true,
+    });
+    assert.deepEqual(approved.payload.yellow, {
       statement: "no_depicted_person_named",
+      assetVersions: { [assetId]: "v1" },
+    });
+
+    const row = s.repo.db.prepare("SELECT payload_json FROM approvals WHERE id = ?")
+      .get(approved.approvalId) as { payload_json: string };
+    const payload = JSON.parse(row.payload_json) as {
+      yellow: { assetVersions: Record<string, string> };
     };
-    const allowedGraph = new FakeGraph();
-    allowedGraph.details["/media_1"] = { permalink: "perm-yellow", timestamp: "2026-01-10T12:30:00Z" };
-    try {
-      const published = await runPublishJob(allowed.jobId, deps(allowed, allowedGraph, { yellowConfirmation: confirmation }));
-      assert.equal(published.state, "published");
-      assert.equal(allowedGraph.publishPosts().length, 1);
-    } finally {
-      allowed.close();
-    }
+    payload.yellow.assetVersions[assetId] = "v0"; // tamper a signed asset version
+    s.repo.db.prepare("UPDATE approvals SET payload_json = ? WHERE id = ?")
+      .run(JSON.stringify(payload), approved.approvalId);
+
+    const blockedGraph = new FakeGraph();
+    const blocked = await runPublishJob(approved.jobId, deps(s, blockedGraph));
+    assert.equal(blocked.state, "failed");
+    assert.match(blocked.error ?? "", /approval verification failed/);
+    assert.equal(blockedGraph.calls.length, 0); // verification before quota/tunnel
+
+    const good = createApproval(s.repo, s.config, s.draftId, {
+      accountId: "acc", yellowNoNamesConfirmed: true,
+    });
+    const goodGraph = new FakeGraph();
+    goodGraph.details["/media_1"] = { permalink: "perm-yellow", timestamp: "2026-01-10T12:30:00Z" };
+    const published = await runPublishJob(good.jobId, deps(s, goodGraph));
+    assert.equal(published.state, "published");
+    assert.equal(goodGraph.publishPosts().length, 1);
   } finally {
-    blocked.close();
+    s.close();
   }
 });
 
-test("precheck-red asset fails with no graph calls", async () => {
+test("red asset found after approval fails verification with no graph calls", async () => {
   const s = seed({ classification: "red" });
   const graph = new FakeGraph();
   try {
     const job = await runPublishJob(s.jobId, deps(s, graph));
     assert.equal(job.state, "failed");
-    assert.match(job.error ?? "", /precheck failed/);
+    assert.match(job.error ?? "", /approval verification failed/);
     assert.equal(graph.calls.length, 0);
   } finally {
     s.close();
