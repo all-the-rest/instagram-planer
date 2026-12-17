@@ -3,6 +3,17 @@
 All notable changes to this project are documented here. Format based on
 [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
+## [Unreleased]
+
+### Added
+
+- **Dual-target delivery model**: `publish_targets` (migration V4) with a
+  per-target state machine, CAS leases, terminal-state guard and a derived
+  `needs_reconcile` mirror; stop-all and the operator overview cover targets
+  (#29 increment 1).
+- **tear property tests** for the image capability ids, tunnel route names and
+  the canonical approval payload binding (`@anomaly/tear`, dev-only).
+
 ## [0.1.2] - 2026-12-17
 
 ### Fixed

@@ -54,6 +54,68 @@
   ratchet gates (`project-gates`) and `AGENTS.md`/skills marker when code work
   starts.
 
+## Dual-target publishing model (#29, decided 2026-12-17)
+
+- **Delivery ledger (decided target architecture, staged):** `publish_targets`
+  is decided to be the authoritative record for delivery (one row per
+  destination and approved revision: Instagram and/or Facebook Page).
+  Increment 1 (this model) adds only the store, the emergency-stop coverage and
+  the operator view – there is no job↔target link yet and no production code
+  creates targets. Increment 2 introduces the link when it moves execution
+  onto target rows, one execution per target; from then on `publish_jobs` is
+  legacy/derived. Until then, a delivery decision is never stored as two
+  independent truths because targets are not yet written in production.
+- **State mapping** (target ↔ job): `planned` = prepared, not yet approved
+  (never in the due list),
+  `approved` ≈ `scheduled`/approved, `publishing` ≈ `publishing`,
+  `published` ≈ `published`/`published_with_warnings`, `failed` ≈ `failed`,
+  `needs_reconcile` ≈ `status_unknown`, `missed` ≈ `missed`,
+  `cancelled` ≈ `stopped`. `manual_finish` has no target equivalent (a story
+  needing manual stickers stays a job-level state). Targets never auto-retry an
+  unknown outcome: `needs_reconcile` requires a human reconcile, exactly like
+  `status_unknown` for jobs. A NULL `due_at` means "due immediately", the same
+  as a NULL `scheduled_utc` for jobs – never "never due".
+- **Leases:** targets are claimed with a compare-and-set
+  (`acquirePublishTargetLease`), never by an unconditional write; `approved`,
+  `publishing` and `failed` (explicit retry) are leasable, nothing else.
+- **Terminal states:** `published`, `cancelled`, `missed` – a later transition
+  may only re-set the same state, and terminal rows are never due again.
+- **One fact, two mirrors:** the `needs_reconcile` integer column mirrors the
+  `needs_reconcile` state and is enforced by a CHECK; it is never set
+  independently. Stop-all parks every target that is neither terminal nor
+  already `needs_reconcile`, beside the jobs: one that was publishing becomes
+  `needs_reconcile` (its external outcome is unknown and a later reconcile may
+  still record the true result), everything else unsent becomes `cancelled`.
+  An uncertain target is never touched again by stop-all – it is already
+  locked against automatic publishing and must stay reconcilable.
+- **Store primitive vs execution contract:** `createPublishTarget` is a store
+  primitive like `createJob`. It starts only at `planned` or `approved` and
+  binds a cited approval to draft, revision, account and media hashes, but the
+  approval gate itself (signature and active-approval check) is enforced by
+  the pipeline before leasing, exactly as `verifyApproval` does for jobs.
+  State changes are not lease-gated at the store layer (same as `updateJob`);
+  the increment-2 executor must hold the lease. A `needs_reconcile` target is
+  resolved by a human setting it back to `approved` (retry) or `published`
+  (outcome confirmed); a dedicated reconcile routine is increment-2 work.
+- Only the draft's current `approved_revision` is due or leasable: older
+  target revisions stay as history but can never execute again. The same
+  guard applies to lease renewal.
+- Stop-all parks `planned`/`approved`/`publishing` targets only. A `failed`
+  target stays parked for a human retry decision, exactly like a failed job.
+- A terminal target (published/cancelled/missed) is never revived; retrying
+  the same destination and revision needs a new draft revision/approval.
+  Rebinding an approval on the same row is increment-2 work.
+- V4 was extended (extra CHECKs, dropped draft index) before this series was
+  ever pushed or released: no database outside local development applied the
+  earlier text, and local DBs from the series must be recreated. From the
+  first release on, the persisted V4 schema is frozen (snapshot test).
+- **Captions and scope** (user decisions 2026-12-17): mirror the base caption
+  with an optional per-target override; Instagram is the primary platform and
+  the Facebook Page a downstream separate target; the first scope is feed
+  photo, feed carousel and story with realistic preview overlays; media
+  delivery for both targets goes through the short-lived tunnel URL (one code
+  path).
+
 ## Open points to resolve during implementation (tracked in issues)
 
 - Concrete Meta login path for the real account (Instagram Login vs Unified

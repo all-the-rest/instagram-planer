@@ -169,8 +169,10 @@ private filenames, paths or tokens appear here.
    more than the tolerance becomes terminal `missed` with its approval
    detached — it needs a brand-new approval and job.
 3. **Revoke routes:** `pnpm cli stop-all` parks unsent jobs as terminal
-   `stopped`, clears leases and closes this tool's image routes *in the server
-   process*. A separate CLI invocation only changes the DB; follow with
+   `stopped`, parks publish targets (`cancelled`; a target that was publishing
+   becomes `needs_reconcile` for a human check), clears leases and closes this
+   tool's image routes *in the server process*. A separate CLI invocation only
+   changes the DB; follow with
    `launchctl bootout gui/$UID/com.all-the-rest.instagram-planer.scheduler` to
    remove the trigger. Stop first, then unload.
 4. **Remove tunnel identity (different action):**

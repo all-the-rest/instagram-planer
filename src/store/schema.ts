@@ -312,6 +312,32 @@ CREATE INDEX rights_scope_idx ON rights_decisions(scope_kind, scope_id, status);
 `;
 
 /**
+ * Publish-target vocabularies. V4's CHECK text is built from them, so the SQL
+ * constraints and the repository types cannot drift apart.
+ *
+ * NOTE: a migration's SQL is applied exactly once and then frozen in
+ * sqlite_master. Adding a platform or state later requires a NEW migration
+ * (table rebuild); editing these arrays alone would only change fresh
+ * databases. V4 was extended (extra CHECKs, dropped draft index) while this
+ * series was still unpushed and unreleased: no database outside local
+ * development ever applied the earlier text, and local DBs from this series
+ * must be recreated.
+ */
+export const PUBLISH_TARGET_PLATFORMS = ["instagram", "facebook_page"] as const;
+export const PUBLISH_TARGET_STATES = [
+  "planned",
+  "approved",
+  "publishing",
+  "published",
+  "failed",
+  "needs_reconcile",
+  "missed",
+  "cancelled",
+] as const;
+
+const sqlInList = (values: readonly string[]): string => values.map((value) => `'${value}'`).join(",");
+
+/**
  * One row per delivery destination of an approved draft. A draft owns its
  * media and base caption; targets carry platform, account, revision, schedule
  * and their own publish lifecycle (including persisted Graph IDs and leases).
@@ -321,12 +347,12 @@ CREATE TABLE publish_targets (
   id TEXT PRIMARY KEY,
   draft_id TEXT NOT NULL REFERENCES drafts(id),
   approval_id TEXT REFERENCES approvals(id),
-  platform TEXT NOT NULL CHECK (platform IN ('instagram','facebook_page')),
-  account_id TEXT NOT NULL,  -- internal accounts.id
+  platform TEXT NOT NULL CHECK (platform IN (${sqlInList(PUBLISH_TARGET_PLATFORMS)})),
+  account_id TEXT NOT NULL,  -- internal accounts.id; soft reference like publish_jobs.account_id (no FK, so history survives account removal)
   target_external_id TEXT NOT NULL,  -- IG user id or Facebook Page id
   caption_override TEXT,  -- NULL means: use the draft caption
   approved_revision INTEGER NOT NULL,
-  state TEXT NOT NULL DEFAULT 'planned' CHECK (state IN ('planned','approved','publishing','published','failed','needs_reconcile','missed','cancelled')),
+  state TEXT NOT NULL DEFAULT 'planned' CHECK (state IN (${sqlInList(PUBLISH_TARGET_STATES)})),
   due_at TEXT,
   media_hashes_json TEXT NOT NULL DEFAULT '[]',
   container_id TEXT,
@@ -335,14 +361,18 @@ CREATE TABLE publish_targets (
   published_at TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
-  needs_reconcile INTEGER NOT NULL DEFAULT 0,
+  needs_reconcile INTEGER NOT NULL DEFAULT 0 CHECK (needs_reconcile IN (0,1)),
   lease_owner TEXT,
   lease_until TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  UNIQUE (draft_id, platform, target_external_id, approved_revision)
+  UNIQUE (draft_id, platform, target_external_id, approved_revision),
+  -- one fact, two mirrors: the flag is derived from the state
+  CHECK ((state = 'needs_reconcile') = (needs_reconcile = 1)),
+  -- the publication marker and the published state imply each other
+  CHECK (published_at IS NULL OR state = 'published'),
+  CHECK (state <> 'published' OR published_at IS NOT NULL)
 );
-CREATE INDEX publish_targets_draft_idx ON publish_targets(draft_id);
 CREATE INDEX publish_targets_state_due_idx ON publish_targets(state, due_at);
 `;
 

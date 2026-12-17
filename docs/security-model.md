@@ -169,9 +169,12 @@ already published posts are untouched.
 Implemented in #20 as the CLI-only `igplan stop-all` command (no HTTP route and
 no browser button): jobs in `approved`/`scheduled`/`publishing`/
 `status_unknown` become terminal `stopped` with their leases cleared in one
-transaction, then every image session in that process is stopped (ids dropped,
-reconnect aborted, listener/child killed). Stopped jobs cannot be resumed or
-reconciled. The CLI only changes the database; it has no live sessions, so it
+transaction, and publish targets are parked beside them – unsent ones become
+`cancelled`, a target that was publishing becomes `needs_reconcile` (unknown
+external outcome) and is never touched again by stop-all. Every image session
+in that process is stopped first (ids dropped, reconnect aborted,
+listener/child killed), so an error while parking rows can never leave routes
+open. Stopped jobs cannot be resumed or reconciled. The CLI only changes the database; it has no live sessions, so it
 cannot close a running server's routes. Approvals and published rows remain as
 records.
 

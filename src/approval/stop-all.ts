@@ -1,13 +1,16 @@
 /**
  * Bounded emergency stop and the private operator overview.
  *
- * Stop-all parks every unsent job (clearing its lease) and closes this
- * process's image sessions. It never touches originals, draft content,
- * approvals or already published posts. Because a stopped job is not a
- * resumable state, no runner can pick it up again.
+ * Stop-all parks every unsent job and target (clearing their leases) and
+ * closes this process's image sessions. It never touches originals, draft
+ * content, approvals or already published posts. Because a stopped unit is
+ * not a resumable state, no runner can pick it up again.
  */
 
-import type { Repository } from "../store/repository.ts";
+import {
+  PUBLISH_TARGET_STOPPABLE_STATES,
+  type Repository,
+} from "../store/repository.ts";
 import {
   activeImageSessionCount, listActiveImageSessions, stopAllImageSessions,
   type ActiveImageSession,
@@ -20,19 +23,26 @@ const STOPPABLE_JOB_STATES = ["approved", "scheduled", "publishing", "status_unk
 const OPEN_JOB_STATES = [...STOPPABLE_JOB_STATES, "manual_finish"];
 /** Terminal/unresolved states that require a human decision (never auto-resumed). */
 const ATTENTION_JOB_STATES = ["missed", "status_unknown"];
+/** Target counterparts: an uncertain outcome or a missed run needs a human. */
+const ATTENTION_TARGET_STATES: readonly string[] = ["missed", "needs_reconcile"];
 
 export interface StopAllResult {
   jobsStopped: number;
+  targetsStopped: number;
   sessionsStopped: number;
 }
 
 export async function stopAll(repo: Repository): Promise<StopAllResult> {
+  // Close this process's listeners first: an error while parking rows must
+  // never leave image tunnels open after an emergency stop.
+  const { stopped: sessionsStopped } = await stopAllImageSessions();
   const jobs = repo.listJobs().filter((job) => STOPPABLE_JOB_STATES.includes(job.state));
   for (const job of jobs) repo.stopJob(job.id);
-  // Sessions are process-local: the CLI only stops jobs in the database; a
-  // running server also closes its own listeners here.
-  const { stopped: sessionsStopped } = await stopAllImageSessions();
-  return { jobsStopped: jobs.length, sessionsStopped };
+  const targets = repo
+    .listPublishTargets()
+    .filter((target) => (PUBLISH_TARGET_STOPPABLE_STATES as readonly string[]).includes(target.state));
+  for (const target of targets) repo.stopPublishTarget(target.id);
+  return { jobsStopped: jobs.length, targetsStopped: targets.length, sessionsStopped };
 }
 
 export interface OperatorOverview {
@@ -44,6 +54,15 @@ export interface OperatorOverview {
   /** Missed/unknown jobs: reason and last update, no approval/capability ids. */
   attention: {
     id: string; draftId: string; state: string; scheduledUtc: string | null;
+    error: string | null; updatedAt: string;
+  }[];
+  /** Open delivery targets (everything stop-all would lock). */
+  targets: {
+    id: string; draftId: string; platform: string; state: string; dueAt: string | null;
+  }[];
+  /** Uncertain targets awaiting a human reconcile, like attention jobs. */
+  targetAttention: {
+    id: string; draftId: string; platform: string; state: string;
     error: string | null; updatedAt: string;
   }[];
   lastArchiveSync: {
@@ -80,10 +99,32 @@ export function operatorOverview(repo: Repository): OperatorOverview {
       error: job.error,
       updatedAt: job.updatedAt,
     }));
+  const allTargets = repo.listPublishTargets();
+  const targets = allTargets
+    .filter((target) => (PUBLISH_TARGET_STOPPABLE_STATES as readonly string[]).includes(target.state))
+    .map((target) => ({
+      id: target.id,
+      draftId: target.draftId,
+      platform: target.platform,
+      state: target.state,
+      dueAt: target.dueAt,
+    }));
+  const targetAttention = allTargets
+    .filter((target) => ATTENTION_TARGET_STATES.includes(target.state))
+    .map((target) => ({
+      id: target.id,
+      draftId: target.draftId,
+      platform: target.platform,
+      state: target.state,
+      error: target.lastError,
+      updatedAt: target.updatedAt,
+    }));
   return {
     accounts: repo.listAccounts(),
     approvals: repo.listActiveApprovals(),
     jobs,
+    targets,
+    targetAttention,
     attention,
     lastArchiveSync: sync === null ? null : {
       lastSuccessAt: text(sync["last_success_at"]),

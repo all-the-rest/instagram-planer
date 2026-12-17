@@ -69,9 +69,13 @@ launchctl bootout gui/$UID/com.all-the-rest.instagram-planer.scheduler
 ```
 
 `stop-all` parks all unsent jobs as terminal `stopped` and clears leases;
-bootout removes the trigger. Order matters: stop the jobs first, then unload,
-so no interval that fires in between can pick them up. Both commands are
-local-only and never touch originals, approvals or already published posts.
+delivery targets are parked too: unsent ones become `cancelled`, and a target
+that was already publishing becomes `needs_reconcile` (its external outcome is
+unknown and must be checked by a human). `needs_reconcile` targets are never
+touched again by stop-all. bootout removes the trigger. Order matters: stop
+the work first, then unload, so no interval that fires in between can pick it
+up. Both commands are local-only and never touch originals, approvals or
+already published posts.
 
 ## Logs and status
 

@@ -1,6 +1,6 @@
 # Architecture and delivery plan
 
-**Status:** Plan — planning only; no implementation yet.
+**Status:** In Arbeit — the local app is implemented and released; open are real-Meta verification and the remaining design decisions.
 
 This document is the shared map for the work packages tracked as GitHub Issues.
 It records the architecture, data flow, invariants and planned stages; the
@@ -37,7 +37,7 @@ archive, or a custom Instagram login for third-party clients.
 | Component | Responsibility | Trust zone |
 | --- | --- | --- |
 | Core library | Data types, validation, revision/conflict rules, policy evaluation, state machines. | Shared code |
-| SQLite store | Drafts, assets metadata, people, feedback, archive links, publish jobs, provenance; migrations, backup/restore/delete. | Private host data; agent never gets a DB copy |
+| SQLite store | Drafts, assets metadata, people, feedback, archive links, publish jobs and targets, provenance; migrations, backup/restore/delete. | Private host data; agent never gets a DB copy |
 | Eligibility plugin | Evaluates filename/metadata/profile rules and returns red / yellow / green / unknown with reason and version. Personal filter mounts/checkers live outside the core. | Trusted host layer |
 | Content-source adapter | Reads completed articles/galleries/descriptions read-only; reports publication evidence, slugs, aliases. | Private importer; returns sanitized fields + opaque IDs only |
 | Asset ingest | Neutral IDs, content hashes, provenance, sanitized derivatives, private original-name view, revalidation. | Private host layer |
@@ -178,6 +178,10 @@ SQLite entities:
   and position / collaborator); max 3 collaborators for supported formats.
 - **Feedback:** comment ID, target, optional image ID/position, text, author,
   timestamp, source revision, reply, edit/status, idempotency key.
+- **Publish target:** one delivery destination of an approved draft (platform,
+  external target ID, account, optional caption override, approved revision,
+  per-target state, Graph container/post IDs, lease); the delivery ledger
+  beside the execution record.
 - **Publish job:** stable job ID, approved revision + media hashes, account,
   schedule (local + UTC), state, persisted steps, container/media IDs, warnings,
   result permalink, error/uncertainty reasons, approval record reference.
@@ -370,7 +374,7 @@ public entry point for this callback.
   credential, so no dangerous action is reachable from the browser or an agent
   token. This is a host-file boundary, **not** the pending macOS user-presence
   proof; see docs/security-model.md for the explicit limitation.
-- The central **stop publishing** action locks all not-yet-sent jobs and closes
+- The central **stop publishing** action locks all not-yet-sent jobs and targets and closes
   only this tool's image routes; it never deletes originals, album content or
   already published posts.
 - Secrets never appear in frontend, process arguments, chat, logs or Git.

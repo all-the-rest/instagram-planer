@@ -12,6 +12,10 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { canonicalPayload, type ApprovalPayload } from "../src/approval/approve.ts";
 import { isValidImageId } from "../src/transport/image-server.ts";
 import { isValidRouteName, newRouteName, OAUTH_ROUTE } from "../src/transport/tunnel.ts";
+import { openDatabase } from "../src/store/db.ts";
+import {
+  PUBLISH_TARGET_TERMINAL_STATES, Repository,
+} from "../src/store/repository.ts";
 
 const ADVERSARIAL_ALPHABET = "0123456789abcdefABCDEF/.\u0000-_: mjpg";
 
@@ -53,6 +57,7 @@ propTest("isValidRouteName accepts only the fixed OAuth label or one igp- DNS la
 
 propTest("a freshly generated route name is always valid and never the OAuth label", () => {
   return property(gen.int({ min: 0, max: 1_000 }), () => {
+    assert.equal(isValidRouteName(OAUTH_ROUTE), true, "the fixed OAuth route must stay accepted");
     const name = newRouteName();
     assert.equal(isValidRouteName(name), true, `generated route name rejected: ${name}`);
     assert.notEqual(name, OAUTH_ROUTE);
@@ -125,6 +130,18 @@ propTest("canonicalPayload binds every approval field and is deterministic", () 
     const canonical = JSON.stringify(canonicalPayload(input));
     assert.equal(JSON.stringify(canonicalPayload(structuredClone(input))), canonical, "canonical bytes must be deterministic");
 
+    // The legacy shape is the modern one minus exactly the rights acknowledgement.
+    const modern = canonicalPayload(input) as ApprovalPayload;
+    const legacyExpected: Record<string, unknown> = { ...modern };
+    delete legacyExpected["rightsAcknowledged"];
+    const legacy = canonicalPayload(input, { includeRightsAck: false });
+    assert.deepEqual(legacy, legacyExpected);
+    // Already-signed legacy approvals depend on this exact historical order.
+    assert.deepEqual(Object.keys(legacy), [
+      "v", "draftId", "revision", "accountId", "mediaHashes", "caption", "altTexts", "people",
+      "format", "scheduleLocal", "scheduleUtc", "policyState", "yellow", "manualFinish", "createdAt",
+    ]);
+
     const seen = new Map<string, string>();
     for (const [field, mutate] of FIELD_MUTATORS) {
       const bytes = JSON.stringify(canonicalPayload(mutate(structuredClone(input))));
@@ -132,6 +149,65 @@ propTest("canonicalPayload binds every approval field and is deterministic", () 
       const collision = seen.get(bytes);
       assert.equal(collision, undefined, `fields ${collision} and ${field} collide in the canonical payload`);
       seen.set(bytes, field);
+    }
+  });
+});
+
+// --- Publish-target lifecycle -------------------------------------------------
+
+const TARGET_ACTIONS = [
+  "acquire-a", "acquire-b", "renew-a", "release-a", "stop", "approve", "publish", "reconcile",
+] as const;
+
+propTest("target lifecycle keeps its safety invariants under arbitrary action sequences", () => {
+  return property(gen.array(gen.constantFrom(...TARGET_ACTIONS), { maxLength: 15 }), (actions) => {
+    const db = openDatabase(":memory:");
+    try {
+      const repo = new Repository(db);
+      const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });
+      repo.db.prepare("UPDATE drafts SET approved_revision = 1 WHERE id = ?").run(draft.id);
+      const target = repo.createPublishTarget({
+        draftId: draft.id, platform: "instagram", accountId: "acc", targetExternalId: "ig-1",
+        approvedRevision: 1, state: "approved",
+      });
+      let terminal: string | null = null;
+      for (const action of actions) {
+        if (terminal !== null) {
+          assert.equal(repo.getPublishTarget(target.id).state, terminal, "a terminal target must never change");
+        }
+        const before = repo.getPublishTarget(target.id);
+        try {
+          switch (action) {
+            case "acquire-a": repo.acquirePublishTargetLease(target.id, "worker-a", 60_000); break;
+            case "acquire-b": repo.acquirePublishTargetLease(target.id, "worker-b", 60_000); break;
+            case "renew-a": repo.renewPublishTargetLease(target.id, "worker-a", 60_000); break;
+            case "release-a": repo.releasePublishTargetLease(target.id, "worker-a"); break;
+            case "stop": repo.stopPublishTarget(target.id); break;
+            case "approve": repo.setPublishTargetState(target.id, "approved"); break;
+            case "publish":
+              repo.setPublishTargetState(target.id, "published", { publishedAt: "2026-01-01T00:00:00.000Z" });
+              break;
+            case "reconcile": repo.setPublishTargetState(target.id, "needs_reconcile"); break;
+          }
+        } catch {
+          // Rejected transitions are part of the state machine.
+        }
+        const after = repo.getPublishTarget(target.id);
+        assert.equal(after.needsReconcile, after.state === "needs_reconcile", "the mirror must equal the state");
+        assert.equal(after.publishedAt !== null && after.state !== "published", false, "marker only on published");
+        if (after.leaseOwner !== null) assert.ok(["worker-a", "worker-b"].includes(after.leaseOwner), "one lease owner");
+        if (action === "stop" && before.state === "needs_reconcile") {
+          assert.equal(after.state, "needs_reconcile", "stop must never hide a possible post behind a terminal cancel");
+        }
+        if (after.state === "published") {
+          assert.equal(repo.acquirePublishTargetLease(target.id, "worker-a", 60_000), false, "published is never leasable");
+        }
+        if (terminal === null && (PUBLISH_TARGET_TERMINAL_STATES as readonly string[]).includes(after.state)) {
+          terminal = after.state;
+        }
+      }
+    } finally {
+      db.close();
     }
   });
 });

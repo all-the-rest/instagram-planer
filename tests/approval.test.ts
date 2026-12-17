@@ -536,6 +536,27 @@ test("stop-all parks unsent jobs, closes sessions and leaves published work inta
     f.repo.updateJob(published.jobId, { state: "published", mediaId: "media_1" });
     f.repo.updateJob(failed.jobId, { state: "failed", error: "old" });
 
+    const openTarget = f.repo.createPublishTarget({
+      draftId: f.draftId, platform: "instagram", accountId: "acc", targetExternalId: "ig-1",
+      approvedRevision: 1, state: "approved",
+    });
+    f.repo.acquirePublishTargetLease(openTarget.id, "runner", 60_000);
+    const failedTarget = f.repo.createPublishTarget({
+      draftId: f.draftId, platform: "instagram", accountId: "acc", targetExternalId: "ig-2",
+      approvedRevision: 1,
+    });
+    f.repo.setPublishTargetState(failedTarget.id, "failed");
+    const uncertainTarget = f.repo.createPublishTarget({
+      draftId: f.draftId, platform: "instagram", accountId: "acc", targetExternalId: "ig-3",
+      approvedRevision: 1, state: "approved",
+    });
+    f.repo.setPublishTargetState(uncertainTarget.id, "needs_reconcile");
+    const publishedTarget = f.repo.createPublishTarget({
+      draftId: f.draftId, platform: "facebook_page", accountId: "acc", targetExternalId: "page-1",
+      approvedRevision: 1, state: "approved",
+    });
+    f.repo.setPublishTargetState(publishedTarget.id, "published", { publishedAt: "2026-12-17T00:00:00.000Z" });
+
     session = await startImageJobSession({
       images: [Buffer.from("fixture-image")],
       provider: new SimulatedTunnelProvider(),
@@ -546,7 +567,7 @@ test("stop-all parks unsent jobs, closes sessions and leaves published work inta
     const imageUrl = session.publicUrls[0] as string;
 
     const result = await stopAll(f.repo);
-    assert.deepEqual(result, { jobsStopped: 3, sessionsStopped: 1 });
+    assert.deepEqual(result, { jobsStopped: 3, targetsStopped: 1, sessionsStopped: 1 });
     assert.equal(f.repo.getJob(approved.jobId).state, "stopped");
     assert.equal(f.repo.getJob(scheduled.jobId).state, "stopped");
     assert.equal(f.repo.getJob(publishing.jobId).state, "stopped");
@@ -554,6 +575,12 @@ test("stop-all parks unsent jobs, closes sessions and leaves published work inta
     assert.equal(f.repo.getJob(publishing.jobId).leaseUntil, null);
     assert.equal(f.repo.getJob(published.jobId).state, "published");
     assert.equal(f.repo.getJob(failed.jobId).state, "failed");
+    assert.equal(f.repo.getPublishTarget(openTarget.id).state, "cancelled");
+    assert.equal(f.repo.getPublishTarget(openTarget.id).leaseOwner, null);
+    // A failed target stays parked for a human retry decision, like a failed job.
+    assert.equal(f.repo.getPublishTarget(failedTarget.id).state, "failed");
+    assert.equal(f.repo.getPublishTarget(uncertainTarget.id).state, "needs_reconcile");
+    assert.equal(f.repo.getPublishTarget(publishedTarget.id).state, "published");
     assert.equal(activeImageSessionCount(), 0);
     await assert.rejects(() => fetch(imageUrl, { redirect: "error" }));
     const assetCountAfter = f.repo.db.prepare("SELECT COUNT(*) AS c FROM assets").get();
@@ -630,6 +657,35 @@ test("operator overview exposes route names but no opaque image ids, URLs or tok
     assert.equal(serialised.includes("PRIVATE KEY"), false);
   } finally {
     if (session !== undefined) await session.stop();
+    f.close();
+  }
+});
+
+test("operator overview shows open and uncertain targets", () => {
+  const f = fixture();
+  try {
+    const base = {
+      draftId: f.draftId, platform: "instagram" as const, accountId: "acc", approvedRevision: 1,
+    };
+    const open = f.repo.createPublishTarget({ ...base, targetExternalId: "ig-1", state: "approved" });
+    const uncertain = f.repo.createPublishTarget({ ...base, targetExternalId: "ig-2", state: "approved" });
+    f.repo.setPublishTargetState(uncertain.id, "needs_reconcile", { lastError: "outcome unknown" });
+    const stopped = f.repo.createPublishTarget({ ...base, targetExternalId: "ig-3", state: "approved" });
+    f.repo.stopPublishTarget(stopped.id);
+    const missed = f.repo.createPublishTarget({ ...base, targetExternalId: "ig-4", state: "approved" });
+    f.repo.setPublishTargetState(missed.id, "missed");
+
+    const overview = operatorOverview(f.repo);
+    // An uncertain target is already locked, so it is not in the stoppable list.
+    assert.deepEqual(overview.targets.map((target) => target.id), [open.id]);
+    const entry = overview.targetAttention.find((target) => target.id === uncertain.id);
+    assert.ok(entry !== undefined);
+    assert.equal(entry.state, "needs_reconcile");
+    assert.equal(entry.error, "outcome unknown");
+    assert.equal(overview.targets.some((target) => target.id === stopped.id), false);
+    assert.equal(overview.targetAttention.some((target) => target.id === stopped.id), false);
+    assert.equal(overview.targetAttention.some((target) => target.id === missed.id), true);
+  } finally {
     f.close();
   }
 });

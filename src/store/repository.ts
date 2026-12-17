@@ -1,6 +1,7 @@
 import { newId, newPrefixedId } from "../core/ids.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import type { ExternalProcessing, RightsStatus, RightsView } from "../policy/rights.ts";
+import { PUBLISH_TARGET_PLATFORMS, PUBLISH_TARGET_STATES } from "./schema.ts";
 import type { Database } from "./db.ts";
 
 /**
@@ -154,15 +155,29 @@ export interface PublishJob {
   updatedAt: string;
 }
 
-/** Per-target states; the schema column is TEXT with a matching CHECK. */
-export const PUBLISH_TARGET_STATES = [
-  "planned", "approved", "publishing", "published", "failed",
-  "needs_reconcile", "missed", "cancelled",
-] as const;
+/** Per-target states and platforms live in schema.ts (the CHECK is built from them). */
+export { PUBLISH_TARGET_PLATFORMS, PUBLISH_TARGET_STATES };
 export type PublishTargetState = (typeof PUBLISH_TARGET_STATES)[number];
-
-export const PUBLISH_TARGET_PLATFORMS = ["instagram", "facebook_page"] as const;
 export type PublishTargetPlatform = (typeof PUBLISH_TARGET_PLATFORMS)[number];
+
+/** Terminal target states: a later transition may only re-set the same state. */
+export const PUBLISH_TARGET_TERMINAL_STATES = [
+  "published", "cancelled", "missed",
+] as const satisfies readonly PublishTargetState[];
+/** States a publishing process may lease, renew or resume (failed = explicit retry). */
+export const PUBLISH_TARGET_RESUMABLE_STATES = [
+  "approved", "publishing", "failed",
+] as const satisfies readonly PublishTargetState[];
+/**
+ * States stop-all locks. Explicit, never derived: `needs_reconcile` must stay
+ * reconcilable and `failed` is left for a human retry decision, exactly like
+ * failed jobs. The partition test asserts this exact set.
+ */
+export const PUBLISH_TARGET_STOPPABLE_STATES = [
+  "planned", "approved", "publishing",
+] as const satisfies readonly PublishTargetState[];
+const RESUMABLE_TARGET_STATE_SQL = PUBLISH_TARGET_RESUMABLE_STATES.map((state) => `'${state}'`).join(",");
+const TERMINAL_TARGET_STATE_SQL = PUBLISH_TARGET_TERMINAL_STATES.map((state) => `'${state}'`).join(",");
 
 /** One delivery destination of an approved draft (host-only data). */
 export interface PublishTarget {
@@ -410,16 +425,24 @@ function commentFrom(row: Row): Comment {
 }
 
 function publishTargetFrom(row: Row): PublishTarget {
+  const platform = str(row, "platform");
+  const state = str(row, "state");
+  if (!(PUBLISH_TARGET_PLATFORMS as readonly string[]).includes(platform)) {
+    throw new AppError(ERROR_CODES.internal, `unknown persisted publish target platform: ${platform}`);
+  }
+  if (!(PUBLISH_TARGET_STATES as readonly string[]).includes(state)) {
+    throw new AppError(ERROR_CODES.internal, `unknown persisted publish target state: ${state}`);
+  }
   return {
     id: str(row, "id"),
     draftId: str(row, "draft_id"),
     approvalId: optStr(row, "approval_id"),
-    platform: str(row, "platform") as PublishTargetPlatform,
+    platform: platform as PublishTargetPlatform,
     accountId: str(row, "account_id"),
     targetExternalId: str(row, "target_external_id"),
     captionOverride: optStr(row, "caption_override"),
     approvedRevision: num(row, "approved_revision"),
-    state: str(row, "state") as PublishTargetState,
+    state: state as PublishTargetState,
     dueAt: optStr(row, "due_at"),
     mediaHashesJson: str(row, "media_hashes_json"),
     containerId: optStr(row, "container_id"),
@@ -1925,32 +1948,76 @@ export class Repository {
     if (!PUBLISH_TARGET_STATES.includes(state)) {
       throw new AppError(ERROR_CODES.validation, `unknown publish target state: ${String(state)}`);
     }
+    if (state !== "planned" && state !== "approved") {
+      throw new AppError(
+        ERROR_CODES.validation,
+        `publish targets start planned or approved; ${state} is reached through setPublishTargetState`,
+      );
+    }
     if (input.accountId.trim() === "" || input.targetExternalId.trim() === "") {
       throw new AppError(ERROR_CODES.validation, "accountId and targetExternalId are required");
     }
+    // due_at is compared as text, so only canonical UTC ISO instants order correctly.
+    if (input.dueAt !== undefined && input.dueAt !== null && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(input.dueAt)) {
+      throw new AppError(ERROR_CODES.validation, `dueAt must be a canonical UTC ISO instant: ${input.dueAt}`);
+    }
+    if (input.approvalId !== undefined && input.approvalId !== null) {
+      const approval = this.db
+        .prepare("SELECT draft_id, revision, account_id, media_hashes_json FROM approvals WHERE id = ?")
+        .get(input.approvalId) as Row | undefined;
+      if (!approval) {
+        throw new AppError(ERROR_CODES.notFound, `approval not found: ${input.approvalId}`);
+      }
+      if (str(approval, "draft_id") !== input.draftId || num(approval, "revision") !== input.approvedRevision) {
+        throw new AppError(
+          ERROR_CODES.validation,
+          `approval ${input.approvalId} does not belong to draft ${input.draftId} revision ${input.approvedRevision}`,
+        );
+      }
+      const approvalAccount = optStr(approval, "account_id");
+      if (approvalAccount !== null && approvalAccount !== input.accountId) {
+        throw new AppError(ERROR_CODES.validation, `approval ${input.approvalId} was signed for another account`);
+      }
+      const approvalHashes = JSON.parse(str(approval, "media_hashes_json")) as unknown;
+      if (JSON.stringify(approvalHashes) !== JSON.stringify(input.mediaHashes ?? [])) {
+        throw new AppError(ERROR_CODES.validation, `approval ${input.approvalId} covers different media`);
+      }
+    }
     const id = input.id ?? newPrefixedId("ptg");
     const timestamp = now();
-    this.db
-      .prepare(
-        `INSERT INTO publish_targets (id, draft_id, approval_id, platform, account_id, target_external_id,
-           caption_override, approved_revision, state, due_at, media_hashes_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        input.draftId,
-        input.approvalId ?? null,
-        input.platform,
-        input.accountId,
-        input.targetExternalId,
-        input.captionOverride ?? null,
-        input.approvedRevision,
-        state,
-        input.dueAt ?? null,
-        JSON.stringify(input.mediaHashes ?? []),
-        timestamp,
-        timestamp,
-      );
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO publish_targets (id, draft_id, approval_id, platform, account_id, target_external_id,
+             caption_override, approved_revision, state, needs_reconcile, due_at, media_hashes_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.draftId,
+          input.approvalId ?? null,
+          input.platform,
+          input.accountId,
+          input.targetExternalId,
+          input.captionOverride ?? null,
+          input.approvedRevision,
+          state,
+          0, // only planned/approved are creatable, so the mirror is always 0 here
+          input.dueAt ?? null,
+          JSON.stringify(input.mediaHashes ?? []),
+          timestamp,
+          timestamp,
+        );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("UNIQUE")) {
+        throw new AppError(ERROR_CODES.conflict, `publish target already exists for this destination and revision`);
+      }
+      if (message.includes("FOREIGN KEY")) {
+        throw new AppError(ERROR_CODES.validation, `publish target references an unknown draft or approval`);
+      }
+      throw error;
+    }
     return this.getPublishTarget(id);
   }
 
@@ -1986,7 +2053,9 @@ export class Repository {
       values.push(filter.state);
     }
     const rows = this.db
-      .prepare(`SELECT * FROM publish_targets ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at ASC`)
+      .prepare(
+        `SELECT * FROM publish_targets ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at ASC, rowid ASC`,
+      )
       .all(...values) as Row[];
     return rows.map(publishTargetFrom);
   }
@@ -1994,6 +2063,8 @@ export class Repository {
   /**
    * Transition a target and persist any publish artefacts in one statement.
    * Only the fields named in `patch` change; `state` is always written.
+   * Leases are never written here: they go through the CAS lease methods.
+   * `needs_reconcile` is derived from the state, never set independently.
    */
   setPublishTargetState(
     id: string,
@@ -2005,24 +2076,49 @@ export class Repository {
       publishedAt?: string | null;
       lastError?: string | null;
       needsReconcile?: boolean;
-      leaseOwner?: string | null;
-      leaseUntil?: string | null;
       attempts?: number;
     } = {},
   ): PublishTarget {
     if (!PUBLISH_TARGET_STATES.includes(state)) {
       throw new AppError(ERROR_CODES.validation, `unknown publish target state: ${String(state)}`);
     }
+    if (patch.needsReconcile !== undefined && patch.needsReconcile !== (state === "needs_reconcile")) {
+      throw new AppError(
+        ERROR_CODES.validation,
+        "needsReconcile is derived: it must equal (state === 'needs_reconcile')",
+      );
+    }
+    if (patch.publishedAt !== undefined && patch.publishedAt !== null && state !== "published") {
+      throw new AppError(ERROR_CODES.validation, "publishedAt is only valid in the published state");
+    }
     return this.transaction(() => {
-      const columnFor: Record<keyof typeof patch, string> = {
+      const current = this.getPublishTarget(id);
+      if (
+        (PUBLISH_TARGET_TERMINAL_STATES as readonly string[]).includes(current.state) &&
+        state !== current.state
+      ) {
+        throw new AppError(
+          ERROR_CODES.validation,
+          `publish target ${id} is terminal in state ${current.state}; refusing transition to ${state}`,
+        );
+      }
+      // An uncertain outcome is only resolved by a human: retry or confirm.
+      if (current.state === "needs_reconcile" && !["needs_reconcile", "approved", "published"].includes(state)) {
+        throw new AppError(
+          ERROR_CODES.validation,
+          `publish target ${id} is needs_reconcile; resolve it to approved (retry) or published (confirmed)`,
+        );
+      }
+      // A published row always carries its publication time.
+      if (state === "published" && patch.publishedAt === undefined && current.publishedAt === null) {
+        throw new AppError(ERROR_CODES.validation, "the published state requires publishedAt");
+      }
+      const columnFor: Partial<Record<keyof typeof patch, string>> = {
         containerId: "container_id",
         postId: "post_id",
         permalink: "permalink",
         publishedAt: "published_at",
         lastError: "last_error",
-        needsReconcile: "needs_reconcile",
-        leaseOwner: "lease_owner",
-        leaseUntil: "lease_until",
         attempts: "attempts",
       };
       const columns = ["state = ?"];
@@ -2031,7 +2127,13 @@ export class Repository {
         if (!(key in patch)) continue;
         const raw = patch[key as keyof typeof patch];
         columns.push(`${column} = ?`);
-        values.push(key === "needsReconcile" ? (raw === true ? 1 : 0) : ((raw ?? null) as string | number | null));
+        values.push((raw ?? null) as string | number | null);
+      }
+      columns.push("needs_reconcile = ?");
+      values.push(state === "needs_reconcile" ? 1 : 0);
+      // A lease only means something in a resumable state; never strand one.
+      if (!(PUBLISH_TARGET_RESUMABLE_STATES as readonly string[]).includes(state)) {
+        columns.push("lease_owner = NULL", "lease_until = NULL");
       }
       columns.push("updated_at = ?");
       values.push(now(), id);
@@ -2043,10 +2145,92 @@ export class Repository {
     });
   }
 
-  /** Approved targets whose due time has passed, soonest first. */
+  /**
+   * Claim a target for publishing: CAS on a resumable state and on an absent,
+   * expired or own lease. Two workers can never both acquire one target.
+   */
+  acquirePublishTargetLease(id: string, owner: string, leaseMs: number): boolean {
+    const timestamp = new Date();
+    const until = new Date(timestamp.getTime() + leaseMs).toISOString();
+    const result = this.db
+      .prepare(
+        `UPDATE publish_targets SET lease_owner = ?, lease_until = ?, updated_at = ?
+         WHERE id = ? AND state IN (${RESUMABLE_TARGET_STATE_SQL}) AND published_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM drafts d
+             WHERE d.id = publish_targets.draft_id AND d.approved_revision = publish_targets.approved_revision
+           )
+           AND (lease_until IS NULL OR lease_until < ? OR lease_owner = ?)`,
+      )
+      .run(owner, until, timestamp.toISOString(), id, timestamp.toISOString(), owner);
+    return Number(result.changes) === 1;
+  }
+
+  /**
+   * Extend the lease only while this owner still holds it, the target is
+   * unpublished and the draft's approved revision has not moved on.
+   */
+  renewPublishTargetLease(id: string, owner: string, leaseMs: number): boolean {
+    const until = new Date(Date.now() + leaseMs).toISOString();
+    const result = this.db
+      .prepare(
+        `UPDATE publish_targets SET lease_until = ?
+         WHERE id = ? AND lease_owner = ? AND state IN (${RESUMABLE_TARGET_STATE_SQL}) AND published_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM drafts d
+             WHERE d.id = publish_targets.draft_id AND d.approved_revision = publish_targets.approved_revision
+           )`,
+      )
+      .run(until, id, owner);
+    return Number(result.changes) === 1;
+  }
+
+  /** Release a lease this owner holds (no-op when it already expired or moved). */
+  releasePublishTargetLease(id: string, owner: string): boolean {
+    const result = this.db
+      .prepare("UPDATE publish_targets SET lease_owner = NULL, lease_until = NULL WHERE id = ? AND lease_owner = ?")
+      .run(id, owner);
+    return Number(result.changes) === 1;
+  }
+
+  /**
+   * Emergency stop for one target, clearing its lease. A target that was
+   * already publishing has an unknown external outcome: it becomes
+   * `needs_reconcile` (never a silent cancel that hides a possible post).
+   * Everything else unsent is cancelled. Terminal targets are untouched.
+   */
+  stopPublishTarget(id: string): PublishTarget {
+    return this.transaction(() => {
+      const target = this.getPublishTarget(id);
+      if (!(PUBLISH_TARGET_STOPPABLE_STATES as readonly PublishTargetState[]).includes(target.state)) return target;
+      const inFlight = target.state === "publishing";
+      const nextState = inFlight ? "needs_reconcile" : "cancelled";
+      const result = this.db
+        .prepare(
+          `UPDATE publish_targets SET state = ?, needs_reconcile = ?,
+             last_error = CASE WHEN ? THEN 'stopped while publishing: outcome must be reconciled' ELSE last_error END,
+             lease_owner = NULL, lease_until = NULL, updated_at = ?
+           WHERE id = ? AND state NOT IN (${TERMINAL_TARGET_STATE_SQL})`,
+        )
+        .run(nextState, inFlight ? 1 : 0, inFlight ? 1 : 0, now(), id);
+      if (Number(result.changes) === 1) this.addEvent(target.draftId, "target.stopped", { targetId: id, state: nextState }, null);
+      return this.getPublishTarget(id);
+    });
+  }
+
+  /**
+   * Approved targets whose due time has passed, soonest first. A NULL due time
+   * means "due immediately", matching the job semantics (`scheduled_utc`).
+   */
   listDuePublishTargets(nowUtc: string): PublishTarget[] {
     const rows = this.db
-      .prepare("SELECT id FROM publish_targets WHERE state = 'approved' AND due_at <= ? ORDER BY due_at ASC")
+      .prepare(
+        `SELECT t.id FROM publish_targets t JOIN drafts d ON d.id = t.draft_id
+         WHERE t.state = 'approved' AND t.published_at IS NULL
+           AND (t.due_at IS NULL OR t.due_at <= ?)
+           AND t.approved_revision = d.approved_revision
+         ORDER BY t.due_at ASC, t.rowid ASC`,
+      )
       .all(nowUtc) as Row[];
     return rows.map((row) => this.getPublishTarget(str(row, "id")));
   }
