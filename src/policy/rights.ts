@@ -54,8 +54,11 @@ const unique = (values: string[]): string[] => [...new Set(values)];
  * It suppresses `rights_unknown` only: a recorded denial, restriction, embargo
  * or missing use/external flag still blocks both approval and publishing.
  */
+export const UNKNOWN_RIGHTS_CODE = "rights_unknown";
+
 export function acknowledgedBlockers(acknowledged: boolean, blockers: RightsBlocker[]): RightsBlocker[] {
-  return acknowledged ? blockers.filter((blocker) => blocker.code !== "rights_unknown") : blockers;
+  // This is the ONLY code an acknowledgement may suppress.
+  return acknowledged ? blockers.filter((blocker) => blocker.code !== UNKNOWN_RIGHTS_CODE) : blockers;
 }
 
 /**
@@ -74,13 +77,23 @@ export function evaluateRights(input: EvaluateRightsInput): RightsEvaluation {
   for (const asset of input.assets) {
     // Asset-level decisions take precedence over the series/article fallback.
     const decision = asset.decision ?? input.articleDecision ?? null;
-    if (decision === null || decision.rights === "unknown") {
+    if (decision === null) {
       blockers.push({
-        code: "rights_unknown",
+        code: UNKNOWN_RIGHTS_CODE,
         assetId: asset.assetId,
         message: "usage rights not recorded (hold locally)",
       });
-      continue;
+      continue; // no recorded flags to check without a decision
+    }
+    if (decision.rights === "unknown") {
+      blockers.push({
+        code: UNKNOWN_RIGHTS_CODE,
+        assetId: asset.assetId,
+        message: "usage rights not recorded (hold locally)",
+      });
+      // Deliberately NO `continue`: explicit false/unknown use flags must still
+      // be evaluated. Otherwise an acknowledgement could suppress the only
+      // blocker and turn a denied instagram/AI flag into a permission.
     }
 
     const accreditation = decision.accreditation?.trim() ?? "";

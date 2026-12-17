@@ -44,6 +44,11 @@ function assertAction(action: string): ConsentAction {
 
 const keyOf = (action: ConsentAction): string => `consent.${action}`;
 
+/** Non-interactive check for a stored grant (used by API routes and CLIs). */
+export function hasConsent(repo: Repository, action: string): boolean {
+  return repo.getSetting<boolean>(keyOf(assertAction(action)), false) === true;
+}
+
 /** Require a stored grant, `--yes`, or an interactive yes; otherwise throw. */
 export async function requireConsent(
   repo: Repository,
@@ -52,7 +57,7 @@ export async function requireConsent(
 ): Promise<void> {
   const checked = assertAction(action);
   const key = keyOf(checked);
-  if (repo.getSetting<boolean>(key, false) === true) return;
+  if (hasConsent(repo, checked)) return;
   if (options.confirmed === true) {
     repo.setSetting(key, true);
     return;

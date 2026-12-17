@@ -8,6 +8,7 @@ import type { AppConfig } from "../core/config.ts";
 import { localToUtc } from "../core/time.ts";
 import type { Repository } from "../store/repository.ts";
 import { acceptSuggestion } from "../editor/workspace.ts";
+import { hasConsent } from "../policy/consent.ts";
 import { containsHandle } from "../policy/gate.ts";
 import { computeCoverage, type CoverageDefinition } from "../archive/coverage.ts";
 import { generateIdeas, ideaArticlesFromArchive, loadIdeaDecisions } from "../archive/ideas.ts";
@@ -696,6 +697,12 @@ const routes: Route[] = [
     pattern: /^\/api\/v1\/archive\/sync$/,
     agent: ["archive:sync"],
     handler: async ({ req, res, api }) => {
+      // A sync is the first external transfer of private archive data. Check
+      // consent BEFORE any graph use; an agent cannot grant it by itself.
+      if (!hasConsent(api.repo, "first_external_transfer")) {
+        throw new AppError(ERROR_CODES.policy,
+          "operator consent required for first_external_transfer (igplan consent grant first_external_transfer)");
+      }
       if (!api.graph || !api.igUserId) {
         throw new AppError(ERROR_CODES.unavailable, "no Meta Graph credentials configured for this account (issue #9)");
       }

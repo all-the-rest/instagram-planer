@@ -11,7 +11,7 @@ import { startAppServer } from "./app/server.ts";
 import type { AgentToken } from "./app/routes.ts";
 import { HttpGraphClient } from "./archive/meta-graph.ts";
 import { openDatabase } from "./store/db.ts";
-import { Repository } from "./store/repository.ts";
+import { Repository, type RightsScopeKind } from "./store/repository.ts";
 import { ReferenceProtectPlugin } from "./policy/reference-plugin.ts";
 import { grantConsent, listConsent, requireConsent, revokeConsent } from "./policy/consent.ts";
 import {
@@ -54,6 +54,14 @@ Commands
                                   cleared externally (unknown rights only)
   approval-preview --draft <id>  Private host terminal: original names beside the
                                   planned public version (never on the HTTP API)
+  rights list [--asset <id>|--article <id>]
+                                  Show rights decisions (all scopes if omitted)
+  rights set --asset|--article <id> --rights <state> [--instagram] [--ai]
+              [--external <state>] [--accreditation <text>] [--embargo-until <iso>]
+              [--note <text>]       Human-confirmed rights decision (host only)
+  rights import --file <json>     Import decisions as proposals (never effective)
+  rights confirm <id>             Human confirms a proposed decision
+  rights reject <id>              Human rejects a proposed decision
   consent list                   Show the six consent actions and their state
   consent grant <action>         Persist operator consent (host CLI only)
   consent revoke <action>        Remove a stored consent (host CLI only)
@@ -552,6 +560,97 @@ async function main(argv: string[]): Promise<number> {
         db.close();
       }
     }
+    case "rights": {
+      const sub = args.positionals[0] ?? "list";
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
+      const db = openDatabase(config.databasePath);
+      try {
+        const repo = new Repository(db);
+        const asset = stringFlag(args, "asset");
+        const article = stringFlag(args, "article");
+        if (sub === "set" && (asset === undefined) === (article === undefined)) {
+          throw new AppError(ERROR_CODES.usage, "exactly one of --asset <id> or --article <id> is required");
+        }
+        const scopeKind: RightsScopeKind = asset !== undefined ? "asset" : "article";
+        const scopeId = asset ?? article ?? "";
+        const rightsStates = ["unknown", "cleared", "restricted", "denied"];
+        const externalStates = ["unknown", "allowed", "denied"];
+
+        if (sub === "list") {
+          if (asset !== undefined && article !== undefined) {
+            throw new AppError(ERROR_CODES.usage, "--asset and --article are mutually exclusive");
+          }
+          const rows = asset !== undefined || article !== undefined
+            ? repo.listRightsDecisions({ scopeKind, scopeId })
+            : repo.listAllRightsDecisions();
+          process.stdout.write(`${JSON.stringify({ decisions: rows })}\n`);
+        } else if (sub === "set") {
+          const rights = stringFlag(args, "rights");
+          if (rights === undefined || !rightsStates.includes(rights)) {
+            throw new AppError(ERROR_CODES.usage, `--rights must be one of ${rightsStates.join(", ")}`);
+          }
+          const external = stringFlag(args, "external") ?? "unknown";
+          if (!externalStates.includes(external)) {
+            throw new AppError(ERROR_CODES.usage, `--external must be one of ${externalStates.join(", ")}`);
+          }
+          const decision = repo.addRightsDecision({
+            scopeKind,
+            scopeId,
+            source: "human",
+            status: "confirmed",
+            rights: rights as "unknown" | "cleared" | "restricted" | "denied",
+            externalProcessing: external as "unknown" | "allowed" | "denied",
+            instagramAllowed: args.flags.get("instagram") === true,
+            aiAllowed: args.flags.get("ai") === true,
+            accreditation: stringFlag(args, "accreditation") ?? null,
+            embargoUntil: stringFlag(args, "embargo-until") ?? null,
+            note: stringFlag(args, "note") ?? null,
+            decidedBy: "cli",
+          });
+          process.stdout.write(`${JSON.stringify(decision)}\n`);
+        } else if (sub === "import") {
+          const file = stringFlag(args, "file");
+          if (file === undefined) throw new AppError(ERROR_CODES.usage, "rights import requires --file <json>");
+          const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+          if (!Array.isArray(parsed)) throw new AppError(ERROR_CODES.validation, "rights import file must be a JSON array");
+          const rows = parsed as Record<string, unknown>[];
+          const ids = repo.transaction(() => rows.map((row) => {
+            const rowScope = row["scopeKind"];
+            if (rowScope !== "asset" && rowScope !== "article") {
+              throw new AppError(ERROR_CODES.validation, "each imported decision needs scopeKind asset|article");
+            }
+            return repo.addRightsDecision({
+              scopeKind: rowScope,
+              scopeId: String(row["scopeId"] ?? ""),
+              source: "import",
+              rights: rightsStates.includes(String(row["rights"]))
+                ? row["rights"] as "unknown" | "cleared" | "restricted" | "denied"
+                : "unknown",
+              accreditation: typeof row["accreditation"] === "string" ? row["accreditation"] : null,
+              embargoUntil: typeof row["embargoUntil"] === "string" ? row["embargoUntil"] : null,
+              externalProcessing: externalStates.includes(String(row["externalProcessing"]))
+                ? row["externalProcessing"] as "unknown" | "allowed" | "denied"
+                : "unknown",
+              instagramAllowed: row["instagramAllowed"] === true,
+              aiAllowed: row["aiAllowed"] === true,
+              note: typeof row["note"] === "string" ? row["note"] : null,
+            }).id;
+          }));
+          process.stdout.write(`${JSON.stringify({ imported: ids.length, ids })}\n`);
+        } else if (sub === "confirm" || sub === "reject") {
+          const id = args.positionals[1];
+          if (id === undefined) throw new AppError(ERROR_CODES.usage, `rights ${sub} requires a decision id`);
+          const decision = repo.decideRightsProposal(id, sub === "confirm" ? "confirmed" : "rejected", "cli");
+          process.stdout.write(`${JSON.stringify(decision)}\n`);
+        } else {
+          throw new AppError(ERROR_CODES.usage, "rights requires list, set, import, confirm or reject");
+        }
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
     case "consent": {
       const sub = args.positionals[0] ?? "list";
       const dataDir = stringFlag(args, "data-dir");
@@ -614,23 +713,25 @@ async function main(argv: string[]): Promise<number> {
       // reports warnings, but skips due jobs.
       const igUserId = process.env["IGPLAN_IG_USER_ID"];
       const metaToken = process.env["IGPLAN_META_ACCESS_TOKEN"];
-      const graph = igUserId && metaToken
-        ? new HttpGraphClient("https://graph.facebook.com/v21.0", metaToken)
-        : undefined;
+      const hasCredentials = igUserId !== undefined && metaToken !== undefined;
       const db = openDatabase(config.databasePath);
       try {
         const repo = new Repository(db);
-        // Opening a tunnel is a consequential change. It only happens with Meta
-        // credentials present, so consent is required at this CLI boundary only
-        // (the scheduler library itself stays non-interactive). `serve` never
-        // starts a tunnel. Only the first grant is needed; it is sticky.
-        if (graph !== undefined && igUserId !== undefined) {
-          await requireConsent(repo, "start_tunnel", {
+        // Tunnel + first external transfer are consequential. Gate before
+        // constructing any graph client: only the scheduler library stays
+        // non-interactive, this CLI boundary requires both grants (sticky).
+        if (hasCredentials && igUserId !== undefined && metaToken !== undefined) {
+          const consentOptions = {
             confirmed: args.flags.get("yes") === true,
             interactive: process.stdin.isTTY === true,
             ask: askInteractive,
-          });
+          };
+          await requireConsent(repo, "start_tunnel", consentOptions);
+          await requireConsent(repo, "first_external_transfer", consentOptions);
         }
+        const graph = hasCredentials && metaToken !== undefined
+          ? new HttpGraphClient("https://graph.facebook.com/v21.0", metaToken)
+          : undefined;
         const result = await runDueJobs({
           repo,
           config,

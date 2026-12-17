@@ -62,10 +62,25 @@ export interface ApprovalPayload {
   createdAt: string;
 }
 
-/** Insertion order is the canonical order; JSON.stringify preserves it. */
-export function buildPayload(input: Omit<ApprovalPayload, "v">): ApprovalPayload {
-  return {
-    v: 1,
+/** Payloads signed before the rights acknowledgement existed. */
+export type LegacyApprovalPayload = Omit<ApprovalPayload, "rightsAcknowledged">;
+export type CanonicalApprovalPayload = ApprovalPayload | LegacyApprovalPayload;
+
+export interface CanonicalPayloadOptions {
+  /** Legacy records omit the acknowledgement key entirely; default includes it. */
+  includeRightsAck?: boolean;
+}
+
+/**
+ * Insertion order is the canonical order; JSON.stringify preserves it. The
+ * legacy shape differs by one omitted key, never by reordering the others.
+ */
+export function canonicalPayload(
+  input: Omit<ApprovalPayload, "v">,
+  options: CanonicalPayloadOptions = {},
+): CanonicalApprovalPayload {
+  const head = {
+    v: 1 as const,
     draftId: input.draftId,
     revision: input.revision,
     accountId: input.accountId,
@@ -79,9 +94,14 @@ export function buildPayload(input: Omit<ApprovalPayload, "v">): ApprovalPayload
     policyState: input.policyState,
     yellow: input.yellow,
     manualFinish: input.manualFinish,
-    rightsAcknowledged: input.rightsAcknowledged,
-    createdAt: input.createdAt,
   };
+  if (options.includeRightsAck === false) return { ...head, createdAt: input.createdAt };
+  return { ...head, rightsAcknowledged: input.rightsAcknowledged, createdAt: input.createdAt };
+}
+
+/** Modern builder used by `createApproval`; kept as the stable public name. */
+export function buildPayload(input: Omit<ApprovalPayload, "v">): ApprovalPayload {
+  return canonicalPayload(input) as ApprovalPayload;
 }
 
 export interface CreateApprovalOptions {
@@ -446,14 +466,20 @@ export function approvalPreview(repo: Repository, config: AppConfig, draftId: st
   };
 }
 
+interface ParsedPayload {
+  payload: ApprovalPayload;
+  /** True when the signed bytes predate `rightsAcknowledged`. */
+  legacy: boolean;
+}
+
 /** Parse a signed payload; callers must verify the signature first. */
 export function approvalPayload(approval: Approval): ApprovalPayload {
   const parsed = parsePayload(approval.payloadJson);
   if (parsed === null) throw new AppError(ERROR_CODES.internal, "approval payload is invalid");
-  return parsed;
+  return parsed.payload;
 }
 
-function parsePayload(payloadJson: string | null): ApprovalPayload | null {
+function parsePayload(payloadJson: string | null): ParsedPayload | null {
   if (payloadJson === null || payloadJson === "") return null;
   try {
     const value: unknown = JSON.parse(payloadJson);
@@ -463,13 +489,16 @@ function parsePayload(payloadJson: string | null): ApprovalPayload | null {
       Array.isArray(entry) && entry.every((item) => typeof item === "string");
     const nullableString = (entry: unknown): boolean => entry === null || typeof entry === "string";
     const nullableNumber = (entry: unknown): boolean => entry === null || typeof entry === "number";
+    // Legacy approvals predate the acknowledgement: absence is valid and
+    // means "not acknowledged", never "invalid payload".
+    const hasAck = Object.hasOwn(record, "rightsAcknowledged");
     if (record["v"] !== 1 || typeof record["draftId"] !== "string" ||
         typeof record["revision"] !== "number" || typeof record["accountId"] !== "string" ||
         !strings(record["mediaHashes"]) || !strings(record["altTexts"]) ||
         !nullableString(record["scheduleLocal"]) || !nullableString(record["scheduleUtc"]) ||
         !Array.isArray(record["people"]) || typeof record["caption"] !== "string" ||
         typeof record["format"] !== "string" || typeof record["policyState"] !== "string" ||
-        typeof record["manualFinish"] !== "boolean" || typeof record["rightsAcknowledged"] !== "boolean" ||
+        typeof record["manualFinish"] !== "boolean" || (hasAck && typeof record["rightsAcknowledged"] !== "boolean") ||
         typeof record["createdAt"] !== "string") {
       return null;
     }
@@ -492,7 +521,25 @@ function parsePayload(payloadJson: string | null): ApprovalPayload | null {
         return null;
       }
     }
-    return value as ApprovalPayload;
+    const payload: ApprovalPayload = {
+      v: 1,
+      draftId: record["draftId"] as string,
+      revision: record["revision"] as number,
+      accountId: record["accountId"] as string,
+      mediaHashes: record["mediaHashes"] as string[],
+      caption: record["caption"] as string,
+      altTexts: record["altTexts"] as string[],
+      people: record["people"] as ApprovalPerson[],
+      format: record["format"] as string,
+      scheduleLocal: record["scheduleLocal"] as string | null,
+      scheduleUtc: record["scheduleUtc"] as string | null,
+      policyState: record["policyState"] as string,
+      yellow: record["yellow"] as ApprovalYellow | null,
+      manualFinish: record["manualFinish"] as boolean,
+      rightsAcknowledged: hasAck ? record["rightsAcknowledged"] as boolean : false,
+      createdAt: record["createdAt"] as string,
+    };
+    return { payload, legacy: !hasAck };
   } catch {
     return null;
   }
@@ -546,10 +593,20 @@ export function verifyApproval(
     return { ok: false, reasons: ["approval signer does not match the signing key"] };
   }
 
-  const payload = parsePayload(approval.payloadJson);
-  if (payload === null) return { ok: false, reasons: ["approval payload is invalid"] };
+  const parsed = parsePayload(approval.payloadJson);
+  if (parsed === null) return { ok: false, reasons: ["approval payload is invalid"] };
+  const { payload, legacy } = parsed;
 
   const reasons: string[] = [];
+  if (legacy) {
+    // The signature already proves these exact bytes were signed. Rebuild the
+    // pre-acknowledgement canonical shape from the parsed fields and require an
+    // exact byte match: a re-signed field/key-order tamper is still rejected.
+    const expectedLegacy = canonicalPayload(payload, { includeRightsAck: false });
+    if (JSON.stringify(expectedLegacy) !== approval.payloadJson) {
+      reasons.push("legacy approval payload is not canonical");
+    }
+  }
   if (payload.draftId !== approval.draftId || payload.revision !== approval.revision ||
       payload.accountId !== (approval.accountId ?? "")) {
     reasons.push("approval fields do not match the signed record");

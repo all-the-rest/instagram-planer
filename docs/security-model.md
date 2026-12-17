@@ -201,10 +201,15 @@ operator guide (#23): `link_meta_account`, `start_tunnel`,
 settings store only after a stored grant, `--yes`, or an interactive `y` answer;
 otherwise it throws `AppError(policy)` in a non-interactive context. The CLI
 `igplan consent list|grant <action>|revoke <action>` manages these grants.
-`igplan run-due` requires `start_tunnel` consent when Meta credentials are
-present; the first external transfer is covered by that same grant and is not
-prompted separately. `igplan serve` never starts a tunnel. An agent or imported
-script cannot grant consent by itself.
+`igplan run-due` requires both `start_tunnel` and `first_external_transfer`
+consent when Meta credentials are present (checked before any Graph client is
+created). The agent-accessible `POST /api/v1/archive/sync` route checks
+`first_external_transfer` before touching the Graph client and returns 403 until
+the operator grants it. `igplan serve` never starts a tunnel or transfers
+archive data. An agent or imported script cannot grant consent by itself.
+`mount_source`, `change_os_permissions` and `create_recurring_cost` have no call
+sites yet; they will be enforced at the respective CLI/UI boundaries when those
+features exist (operator guide, #23).
 
 ## Non-goals / irreducible limits
 

@@ -798,6 +798,14 @@ export class Repository {
     return rows.map(rightsDecisionFrom);
   }
 
+  /** All rights decisions for the operator CLI (host-only). */
+  listAllRightsDecisions(): RightsDecision[] {
+    const rows = this.db
+      .prepare("SELECT * FROM rights_decisions ORDER BY scope_kind ASC, scope_id ASC, created_at DESC, rowid DESC")
+      .all() as Row[];
+    return rows.map(rightsDecisionFrom);
+  }
+
   /**
    * Effective rights per asset: the latest CONFIRMED asset decision, falling
    * back to the latest CONFIRMED article decision for the series. Proposals and

@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { resolveConfig } from "../src/core/config.ts";
 import { startAppServer } from "../src/app/server.ts";
 import type { AgentToken } from "../src/app/routes.ts";
+import type { GraphClient } from "../src/archive/meta-graph.ts";
+import { createMetaGraphMock } from "./harness/meta-graph-mock.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
 
@@ -17,7 +19,12 @@ async function withServer(
     repo: Repository;
     config: ReturnType<typeof resolveConfig>;
   }) => Promise<void>,
-  options: { agentTokens?: Map<string, AgentToken> } = {},
+  options: {
+    agentTokens?: Map<string, AgentToken>;
+    graph?: GraphClient;
+    igUserId?: string;
+    accountId?: string;
+  } = {},
 ): Promise<void> {
   const dataDir = join(tmpdir(), `igplan-api-${process.pid}-${Math.random().toString(16).slice(2)}`);
   const config = resolveConfig({ dataDir, create: true });
@@ -28,6 +35,9 @@ async function withServer(
     repo,
     sessionToken: TOKEN,
     ...(options.agentTokens === undefined ? {} : { agentTokens: options.agentTokens }),
+    ...(options.graph === undefined ? {} : { graph: options.graph }),
+    ...(options.igUserId === undefined ? {} : { igUserId: options.igUserId }),
+    ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
   });
   try {
     await run({ url: running.url, repo, config });
@@ -557,6 +567,25 @@ test("yellow alt text PATCH blocks handles and allows neutral text", async () =>
     const goodCrop = await call(path, { method: "PATCH", body: JSON.stringify({ cropJson: '{"x":0}' }) });
     assert.equal(goodCrop.status, 200);
   });
+});
+
+test("agent archive sync requires first_external_transfer consent before any graph call", async () => {
+  const agentTokens = new Map([["sync-agent", { capabilities: ["archive:sync"] }]]);
+  const graph = createMetaGraphMock();
+  await withServer(async ({ url, repo }) => {
+    const agent = agentClient(url, "sync-agent");
+    const body = JSON.stringify({ mode: "full" });
+    const refused = await agent("/api/v1/archive/sync", { method: "POST", body });
+    assert.equal(refused.status, 403);
+    const error = (await refused.json()) as { error: { message: string } };
+    assert.match(error.error.message, /first_external_transfer/u);
+    assert.equal(graph.calls.length, 0);
+
+    repo.setSetting("consent.first_external_transfer", true);
+    const allowed = await agent("/api/v1/archive/sync", { method: "POST", body });
+    assert.equal(allowed.status, 200);
+    assert.ok(graph.calls.length > 0);
+  }, { agentTokens, graph, igUserId: "ig-1", accountId: "acc" });
 });
 
 test("ambiguous local schedule time is rejected instead of picking a candidate", async () => {

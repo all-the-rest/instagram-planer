@@ -2,21 +2,26 @@
 
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { approvalPayload, createApproval, verifyApproval } from "../src/approval/approve.ts";
+import { approvalPayload, canonicalPayload, createApproval, verifyApproval } from "../src/approval/approve.ts";
+import { FileKeyStore } from "../src/approval/keystore.ts";
+import { resolveConfig } from "../src/core/config.ts";
 import { AppError, ERROR_CODES } from "../src/core/errors.ts";
 import { checkDraftOffline, exportDraft } from "../src/export/offline.ts";
+import { openDatabase } from "../src/store/db.ts";
 import {
   CONSENT_ACTIONS, grantConsent, listConsent, requireConsent, revokeConsent,
 } from "../src/policy/consent.ts";
-import { evaluateRights, type RightsView, type UseCase } from "../src/policy/rights.ts";
+import { acknowledgedBlockers, evaluateRights, type RightsView, type UseCase } from "../src/policy/rights.ts";
 import { runPublishJob } from "../src/publish/pipeline.ts";
+import { Repository } from "../src/store/repository.ts";
 import { freshRepo, grantRights, publishDeps, repoFixture } from "./harness/fixtures.ts";
 import { createMetaGraphMock } from "./harness/meta-graph-mock.ts";
+import { jpegFixture } from "./helpers/jpeg.ts";
 
 const run = promisify(execFile);
 const NOW = new Date("2026-06-01T12:00:00Z");
@@ -56,6 +61,25 @@ test("unknown rights hold every use case locally", () => {
     assets: [{ assetId: "as_1", decision: view({ rights: "unknown" }) }], now: NOW, use: "export",
   });
   assert.deepEqual(codes(result.blockers), ["rights_unknown"]);
+});
+
+test("acknowledgement cannot turn explicit false/unknown flags into permission", () => {
+  const flagged = view({
+    rights: "unknown", instagramAllowed: false, aiAllowed: false, externalProcessing: "unknown",
+  });
+  for (const use of ["instagram", "ai"] as const) {
+    const raw = evaluateRights({ assets: [{ assetId: "as_1", decision: flagged }], now: NOW, use });
+    const afterAck = acknowledgedBlockers(true, raw.blockers);
+    assert.ok(codes(afterAck).includes(use === "instagram" ? "rights_instagram_not_allowed" : "rights_ai_not_allowed"), use);
+    assert.ok(codes(afterAck).includes("rights_external_processing_unknown"), use);
+    assert.equal(afterAck.some((blocker) => blocker.code === "rights_unknown"), false, use);
+  }
+  for (const use of ["instagram", "ai"] as const) {
+    const allAllowed = evaluateRights({
+      assets: [{ assetId: "as_1", decision: view({ rights: "unknown" }) }], now: NOW, use,
+    });
+    assert.equal(acknowledgedBlockers(true, allAllowed.blockers).length, 0, use);
+  }
 });
 
 test("denied and restricted rights block every use case", () => {
@@ -314,6 +338,33 @@ test("acknowledgement never overrides a recorded denial, embargo or external blo
   }
 });
 
+test("legacy approvals without rightsAcknowledged verify; tampering still fails", () => {
+  const f = repoFixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const modern = f.repo.getApproval(created.approvalId);
+    const legacyJson = JSON.stringify(canonicalPayload(approvalPayload(modern), { includeRightsAck: false }));
+    assert.equal(legacyJson.includes("rightsAcknowledged"), false);
+    const key = FileKeyStore.loadOrCreate(f.config);
+    const patch = (json: string): void => {
+      f.repo.db.prepare("UPDATE approvals SET payload_json = ?, signature = ? WHERE id = ?")
+        .run(json, key.sign(json), created.approvalId);
+    };
+    patch(legacyJson);
+    assert.equal(approvalPayload(f.repo.getApproval(created.approvalId)).rightsAcknowledged, false);
+    assert.deepEqual(verifyApproval(f.repo, f.config, created.approvalId), { ok: true, reasons: [] });
+
+    const tampered = JSON.parse(legacyJson) as Record<string, unknown>;
+    tampered["caption"] = "geändert";
+    patch(JSON.stringify(tampered));
+    const verification = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(verification.ok, false);
+    assert.ok(verification.reasons.some((reason) => /caption|canonical/u.test(reason)));
+  } finally {
+    f.close();
+  }
+});
+
 test("checkDraftOffline reports rights blockers and export refuses them", () => {
   const f = repoFixture({ rights: "none" });
   try {
@@ -406,5 +457,65 @@ test("CLI consent list/grant/revoke persist in the private settings", async () =
     assert.deepEqual(JSON.parse(revoked.stdout), states);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function seededCliData(): { dir: string; dataDir: string; draftId: string; assetId: string; config: ReturnType<typeof resolveConfig> } {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-rights-cli-"));
+  const dataDir = join(dir, "data");
+  const config = resolveConfig({ dataDir, create: true });
+  mkdirSync(config.mediaDir, { recursive: true });
+  const db = openDatabase(config.databasePath);
+  try {
+    const repo = new Repository(db);
+    const draft = repo.createDraft({ format: "feed", sourceKind: "folder", caption: "Ein schöner Abend." });
+    const assetId = repo.registerAsset({ classification: "green", contentHash: "h" });
+    repo.addDraftImage(draft.id, assetId, { altText: "Alt" });
+    mkdirSync(join(config.mediaDir, assetId), { recursive: true });
+    writeFileSync(join(config.mediaDir, assetId, "derivative.jpg"), jpegFixture());
+    return { dir, dataDir, draftId: draft.id, assetId, config };
+  } finally {
+    db.close();
+  }
+}
+
+function cliCheck(data: ReturnType<typeof seededCliData>): boolean {
+  const db = openDatabase(data.config.databasePath);
+  try {
+    return checkDraftOffline(new Repository(db), data.config, data.draftId).ok;
+  } finally {
+    db.close();
+  }
+}
+
+test("CLI rights import -> proposed stays ineffective; confirm makes it effective", async () => {
+  const data = seededCliData();
+  try {
+    const importFile = join(data.dir, "rights.json");
+    writeFileSync(importFile, JSON.stringify([{
+      scopeKind: "asset", scopeId: data.assetId, rights: "cleared",
+      externalProcessing: "allowed", instagramAllowed: true, aiAllowed: true,
+    }]));
+    const imported = await run(process.execPath, [
+      "src/cli.ts", "rights", "import", "--file", importFile, "--data-dir", data.dataDir, "--json",
+    ]);
+    const created = JSON.parse(imported.stdout) as { imported: number; ids: string[] };
+    assert.equal(created.imported, 1);
+
+    const listed = await run(process.execPath, [
+      "src/cli.ts", "rights", "list", "--asset", data.assetId, "--data-dir", data.dataDir, "--json",
+    ]);
+    const rows = (JSON.parse(listed.stdout) as { decisions: { id: string; status: string }[] }).decisions;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.status, "proposed");
+    assert.equal(cliCheck(data), false);
+
+    const confirmed = await run(process.execPath, [
+      "src/cli.ts", "rights", "confirm", created.ids[0] as string, "--data-dir", data.dataDir, "--json",
+    ]);
+    assert.equal((JSON.parse(confirmed.stdout) as { status: string }).status, "confirmed");
+    assert.equal(cliCheck(data), true);
+  } finally {
+    rmSync(data.dir, { recursive: true, force: true });
   }
 });
