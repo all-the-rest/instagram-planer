@@ -2,10 +2,9 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /**
- * Best-effort OS wrapping for the image child. The profile below is plausibly
- * sufficient for Node's module loads, dyld cache and device reads, but it is
- * NOT a proven sandbox: the runtime canary-file proof on a real Mac is tracked
- * in issue #3 and is explicitly still pending. Linux stays unwrapped.
+ * Best-effort OS wrapping for the image child. The profile below is verified
+ * by the runtime canary and the transport tests on macOS 27 (issue #3), but it
+ * remains best-effort, not a proven sandbox. Linux stays unwrapped.
  */
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -25,7 +24,8 @@ export interface WrappedCommand {
  * ../core/errors.ts), the dyld cache and standard device nodes. Loopback
  * networking (bind + inbound only: the child serves, it never dials out) and
  * the minimal process/IPC calls are kept. No home, Documents, Keychain or
- * other project directories are granted.
+ * other project directories are granted read access; ancestor directories are
+ * granted metadata only, because Node's module loader lstat()s them.
  *
  * Operation names and address forms follow what macOS actually accepts
  * (see issue #3: `network-in`/`network-out`/`process-exit` are unknown there,
@@ -37,7 +37,20 @@ export interface WrappedCommand {
 export function childSandboxProfile(nodePath: string, entryPath: string): string {
   const transportDir = dirname(entryPath);
   const coreDir = join(dirname(transportDir), "core");
+  const projectDir = dirname(dirname(transportDir));
+  // Node's loader resolves the entry by walking up to the filesystem root
+  // (lstat every ancestor, then the nearest package.json). A sandbox denial
+  // there is fatal (EPERM), so ancestors get metadata-only grants - never a
+  // subpath that would expose home contents - and the project's package.json
+  // is the one file read outside the source directories.
+  const ancestorMeta: string[] = [];
+  for (let dir = dirname(transportDir); dir !== "/"; dir = dirname(dir)) {
+    ancestorMeta.push(`(allow file-read-metadata (literal ${JSON.stringify(dir)}))`);
+  }
   const reads = [
+    // dyld resolves the shared-cache path relative to the root directory, so
+    // opening "/" itself must be granted; this exposes no file below it.
+    '(literal "/")',
     `(literal ${JSON.stringify(nodePath)})`,
     '(subpath "/usr/lib")',
     '(subpath "/System/Library")',
@@ -50,6 +63,10 @@ export function childSandboxProfile(nodePath: string, entryPath: string): string
     "(deny default)",
     `(allow process-exec (literal ${JSON.stringify(nodePath)}))`,
     ...reads.map((grant) => `(allow file-read-data ${grant})`),
+    `(allow file-read-metadata (subpath ${JSON.stringify(transportDir)}))`,
+    `(allow file-read-metadata (subpath ${JSON.stringify(coreDir)}))`,
+    ...ancestorMeta,
+    `(allow file-read-data (literal ${JSON.stringify(join(projectDir, "package.json"))}))`,
     "(allow mach-lookup)",
     '(allow network-bind (local ip "localhost:*"))',
     '(allow network-inbound (local ip "localhost:*"))',
