@@ -632,6 +632,29 @@ test("operator overview exposes route names but no opaque image ids, URLs or tok
   }
 });
 
+test("operator overview shows a missed job with reason and timestamp", () => {
+  const f = fixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const message = "missed run: scheduled 2026-01-10T11:00:00.000Z, late by 125 min; needs fresh human decision";
+    const missed = f.repo.markJobMissed(created.jobId, message);
+    const overview = operatorOverview(f.repo);
+    const entry = overview.attention.find((item) => item.id === created.jobId);
+    assert.ok(entry !== undefined);
+    assert.equal(entry.state, "missed");
+    assert.equal(entry.draftId, f.draftId);
+    assert.match(entry.error ?? "", /2026-01-10T11:00:00\.000Z/u);
+    assert.match(entry.updatedAt, /^\d{4}-\d{2}-\d{2}T/u);
+    assert.equal(entry.error, missed.error);
+    const json = JSON.stringify(overview);
+    assert.equal(json.includes(message), true);
+    assert.equal(json.includes(entry.updatedAt), true);
+    assert.equal(overview.jobs.some((job) => job.id === created.jobId), false);
+  } finally {
+    f.close();
+  }
+});
+
 // ------------------------------------------------------------------------- CLI
 
 test("CLI approve signs on a seeded DB and status/stop-all read the overview", async () => {
@@ -689,7 +712,12 @@ test("CLI approve signs on a seeded DB and status/stop-all read the overview", a
     assert.match(previewHuman.stdout, /privat-cli\.jpg/);
 
     const beforeExportOnly = await cli(["status", "--data-dir", config.dataDir]);
-    const approvalsBefore = (JSON.parse(beforeExportOnly.stdout) as { approvals: unknown[] }).approvals.length;
+    const statusBody = JSON.parse(beforeExportOnly.stdout) as {
+      approvals: unknown[]; attention: unknown[]; nextDue: unknown; scheduleWarnings: unknown[];
+    };
+    const approvalsBefore = statusBody.approvals.length;
+    assert.ok(Array.isArray(statusBody.attention)); // CLI status prints the attention list
+    assert.deepEqual(statusBody.scheduleWarnings, []);
     const exportOnly = await cli([
       "approve", "--draft", draftId, "--account", "acc", "--export-only", "--data-dir", config.dataDir,
     ]);

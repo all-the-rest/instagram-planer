@@ -1,0 +1,114 @@
+# Local due-job scheduler (macOS launchd)
+
+**Status:** Done — operator guide for the shipped #21 scheduler (runner,
+lock/lease guards, missed-run handling, DST warnings, CLI, launchd template);
+real Meta proof remains consent-gated.
+
+The single reliable trigger is a macOS `launchd` LaunchAgent that calls
+`igplan run-due --once` every 60 seconds. There is **no hidden second
+scheduler**: do not also run `igplan run-due` in a loop, from a terminal, or
+from another automation. The preview server and browser may be closed; the
+runner uses the private database directly. If the Mac is off or asleep the job
+simply is not triggered during that time.
+
+## What one pass does
+
+1. Acquires the atomic lock directory `<dataDir>/scheduler.lock`, containing
+   `owner.json` with pid, a random token and the start timestamp.
+2. Reports DST warnings for all approved/scheduled jobs (`Europe/Vienna`).
+3. For each due job (`scheduled_utc` is null or in the past), re-reads the
+   clock and the job, verifies the signed approval and the approved version
+   **before** acquiring the per-job lease or calling Meta.
+4. Publishes sequentially. A job late by more than the tolerance (default
+   two hours) is **never** published: it becomes terminal `missed` with the
+   scheduled instant and lateness in its error, and needs a fresh human
+   decision. Its old approval is **detached** in the same transaction, so even
+   editing the state back to `approved` cannot publish it: a brand-new approval
+   (and job) is required.
+5. Releases the lock in `finally`. Work that is still `publishing` after a
+   crash is left to #19 reconciliation — the scheduler does not double-run it.
+
+No image session, tunnel or Meta container is created while a job is merely
+waiting; those exist only inside the publish pipeline for a job that is due.
+
+## Install (operator Mac)
+
+1. Copy `ops/launchd/com.all-the-rest.instagram-planer.scheduler.plist` to
+   `~/Library/LaunchAgents/com.all-the-rest.instagram-planer.scheduler.plist`.
+2. Replace every placeholder: absolute path to `node`, absolute path to this
+   checkout and its `src/cli.ts`, the data directory, and the log paths.
+   Set `IGPLAN_ACCOUNT_ID` and `IGPLAN_IG_USER_ID` to the real values.
+3. **Do not put `IGPLAN_META_ACCESS_TOKEN` in the plist.** Supply it from the
+   operator's user session via a Keychain-backed env helper or
+   `launchctl setenv IGPLAN_META_ACCESS_TOKEN …`. A LaunchAgent may start with
+   a locked keychain; handle that failure explicitly instead of silently
+   publishing late. Without `IGPLAN_IG_USER_ID` **and**
+   `IGPLAN_META_ACCESS_TOKEN`, `run-due` still marks missed runs and prints
+   warnings but skips due jobs with `no Meta credentials (issue #9)`.
+4. Validate and load:
+
+   ```sh
+   plutil -lint ~/Library/LaunchAgents/com.all-the-rest.instagram-planer.scheduler.plist
+   launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.all-the-rest.instagram-planer.scheduler.plist
+   launchctl kickstart -k gui/$UID/com.all-the-rest.instagram-planer.scheduler
+   ```
+
+5. Check: `launchctl print gui/$UID/com.all-the-rest.instagram-planer.scheduler`,
+   `igplan next-due`, `igplan status`.
+
+`RunAtLoad` is false: install does not publish anything immediately. A reboot
+or login starts the interval; a missed `StartInterval` while asleep is fired
+**once** on wake — the tolerance decides whether that is a publish or a
+`missed` mark.
+
+## Unload / stop publishing
+
+```sh
+igplan stop-all
+launchctl bootout gui/$UID/com.all-the-rest.instagram-planer.scheduler
+```
+
+`stop-all` parks all unsent jobs as terminal `stopped` and clears leases;
+bootout removes the trigger. Order matters: stop the jobs first, then unload,
+so no interval that fires in between can pick them up. Both commands are
+local-only and never touch originals, approvals or already published posts.
+
+## Logs and status
+
+- `scheduler.out.log` / `scheduler.err.log` at the paths from the plist.
+- `igplan run-due --json` prints the full result (`ran`, `missed`, `skipped`,
+  `scheduleWarnings`, `startedAt`); without `--json` it prints compact lines.
+- `igplan status` keeps the operator overview and adds `attention`
+  (missed/unknown jobs with reason and timestamp), `nextDue` and
+  `scheduleWarnings`. `igplan next-due --json` prints the earliest job.
+- Overlapping passes exit with code 5 (`conflict`, "scheduler already
+  running"). A lock older than 2 × lease (default: 10 minutes with the
+  5-minute lease) is renamed aside and replaced once. A legacy lock file from
+  an older version is only replaced once its mtime proves that age.
+
+## Time and DST
+
+Local wall-clock time is stored in `Europe/Vienna` next to an unambiguous UTC
+instant. At a DST fold (e.g. `2026-10-25T02:30`) both UTC candidates exist;
+the earlier one is the default and `scheduleWarnings` lists both. At a DST gap
+(e.g. `2026-03-29T02:30`) the local time does not exist and approval refuses
+it. Warnings appear in `run-due` and `status`; `next-due` only reports the
+earliest job. Conversion metadata never enters public post fields.
+
+## Known limitations
+
+- The lock is an atomic `mkdir` directory with a token-checked owner file, not
+  `flock`. It reliably guards passes on the same local filesystem; it is not
+  safe on network filesystems, and an unreadable/very old lock is renamed aside
+  and recreated. The per-job lease and publish-attempt CAS remain the real
+  double-publish defence.
+- `killSwitch` in the scheduler API is a library/test hook only; it is **not**
+  wired to the CLI. Production stop is `igplan stop-all` followed by
+  `launchctl bootout` (see above).
+- `launchd` triggers once per minute; there is no sub-minute precision and a
+  sleeping/closed Mac can miss the window entirely (tolerance applies).
+- A LaunchAgent may not have an unlocked Keychain; token access failure must
+  surface as a clear reconnect/skip state, never as a success claim.
+- OpenCode automation is **not** configured by default. It may be used as the
+  trigger only where `launchd` is unavailable; if two triggers ever coexist,
+  disable one — a second scheduler is explicitly out of scope.

@@ -5,6 +5,7 @@ import { approvalPreview, createApproval } from "./approval/approve.ts";
 import { operatorOverview, stopAll } from "./approval/stop-all.ts";
 import { AppError, EXIT_CODES, ERROR_CODES } from "./core/errors.ts";
 import { resolveConfig } from "./core/config.ts";
+import { DEFAULT_TIMEZONE, scheduleWarnings } from "./core/time.ts";
 import { startAppServer } from "./app/server.ts";
 import type { AgentToken } from "./app/routes.ts";
 import { HttpGraphClient } from "./archive/meta-graph.ts";
@@ -16,6 +17,7 @@ import { ingestFile, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
 import { checkDraftOffline, exportDraft, simulateDraft } from "./export/offline.ts";
 import { OpenTunnelProvider } from "./transport/tunnel.ts";
+import { nextDue, runDueJobs } from "./scheduler/run-due.ts";
 
 const USAGE = `Usage: igplan <command> [options]
 
@@ -39,7 +41,13 @@ Commands
   stop-all                       Park unsent jobs in the DB; closes image routes
                                   only when run in the same process as the server
                                   (a CLI invocation has no live routes)
+  run-due [--json] [--tolerance-minutes <n>] [--once]
+                                   Publish due approved jobs, mark late runs as
+                                   missed (one pass; --once is the default —
+                                   continuous triggering is launchd's job)
+  next-due [--json]              Show the earliest approved/scheduled job
   status                         Print the operator overview as JSON
+                                   (includes attention, nextDue, scheduleWarnings)
   archive link-manual --article <id> --media <id>
                                  Link a manual post in the archive (never verified published)
   tunnel remove-profile           Remove this tool's dedicated OpenTunnel profile (never foreign)
@@ -377,13 +385,89 @@ async function main(argv: string[]): Promise<number> {
       }
       return 0;
     }
+    case "run-due": {
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
+      const toleranceRaw = stringFlag(args, "tolerance-minutes");
+      const toleranceMs = ((): number | undefined => {
+        if (!args.flags.has("tolerance-minutes")) return undefined;
+        if (toleranceRaw === undefined) {
+          throw new AppError(ERROR_CODES.usage, "--tolerance-minutes needs a number of minutes");
+        }
+        const value = Number(toleranceRaw);
+        if (!Number.isFinite(value) || value < 0) {
+          throw new AppError(ERROR_CODES.usage, "--tolerance-minutes must be a non-negative number");
+        }
+        return value * 60_000;
+      })();
+      // No Meta token in args or plist: credentials come from the user
+      // session. Without them the scheduler still marks missed runs and
+      // reports warnings, but skips due jobs.
+      const igUserId = process.env["IGPLAN_IG_USER_ID"];
+      const metaToken = process.env["IGPLAN_META_ACCESS_TOKEN"];
+      const graph = igUserId && metaToken
+        ? new HttpGraphClient("https://graph.facebook.com/v21.0", metaToken)
+        : undefined;
+      const db = openDatabase(config.databasePath);
+      try {
+        const result = await runDueJobs({
+          repo: new Repository(db),
+          config,
+          ...(graph === undefined || igUserId === undefined ? {} : { graph, igUserId }),
+          ...(graph === undefined ? {} : { tunnelProvider: new OpenTunnelProvider() }),
+          accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",
+          ...(toleranceMs === undefined ? {} : { toleranceMs }),
+        });
+        if (json) {
+          process.stdout.write(`${JSON.stringify(result)}\n`);
+        } else {
+          process.stdout.write(
+            `run-due ${result.startedAt}: ran ${result.ran.length}, missed ${result.missed.length}, skipped ${result.skipped.length}\n`,
+          );
+          for (const entry of result.ran) process.stdout.write(`ran ${entry.jobId} ${entry.outcome}\n`);
+          for (const entry of result.missed) process.stdout.write(`missed ${entry.jobId} ${entry.action}\n`);
+          for (const entry of result.skipped) process.stdout.write(`skipped ${entry.jobId} ${entry.reason}\n`);
+          for (const entry of result.scheduleWarnings) process.stdout.write(`warning ${entry.jobId} ${entry.warning}\n`);
+        }
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
+    case "next-due": {
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
+      if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
+      const db = openDatabase(config.databasePath);
+      try {
+        const due = nextDue(new Repository(db), new Date());
+        if (json) process.stdout.write(`${JSON.stringify(due)}\n`);
+        else if (due === null) process.stdout.write("no scheduled jobs\n");
+        else process.stdout.write(`${due.jobId} ${due.scheduledUtc ?? "now"} in ${Math.round(due.inMs / 1000)}s\n`);
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
     case "status": {
       const dataDir = stringFlag(args, "data-dir");
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);
       try {
-        process.stdout.write(`${JSON.stringify(operatorOverview(new Repository(db)))}\n`);
+        const repo = new Repository(db);
+        const scheduleWarningsForJobs = repo.listScheduledJobs().flatMap((job) => {
+          const draft = repo.findDraft(job.draftId);
+          const local = draft?.scheduleLocal;
+          if (local === null || local === undefined || local === "") return [];
+          const warning = scheduleWarnings(local, draft?.timezone ?? DEFAULT_TIMEZONE);
+          return warning === null ? [] : [{ jobId: job.id, warning }];
+        });
+        process.stdout.write(`${JSON.stringify({
+          ...operatorOverview(repo),
+          nextDue: nextDue(repo, new Date()),
+          scheduleWarnings: scheduleWarningsForJobs,
+        })}\n`);
       } finally {
         db.close();
       }

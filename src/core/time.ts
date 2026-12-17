@@ -89,3 +89,24 @@ export function formatLocal(instant: Date, timeZone = DEFAULT_TIMEZONE): string 
   const pad = (n: number): string => String(n).padStart(2, "0");
   return `${w.year}-${pad(w.month)}-${pad(w.day)}T${pad(w.hour)}:${pad(w.minute)}`;
 }
+
+/**
+ * Human-readable warning for a stored wall-clock time at a DST boundary.
+ * Ambiguous times list both UTC candidates (the earlier one is the default
+ * used by `localToUtc`); a gap has no instant at all. Invalid/unremarkable
+ * values produce no warning here — validation happens at approval time.
+ */
+export function scheduleWarnings(local: string, timeZone = DEFAULT_TIMEZONE): string | null {
+  let converted: LocalToUtcResult;
+  try {
+    converted = localToUtc(local, timeZone);
+  } catch {
+    return null;
+  }
+  if (converted.issue === "ambiguous") {
+    const [first, second] = converted.candidates.map((candidate) => candidate.toISOString());
+    return `ambiguous local time (DST fold): both ${first ?? "?"}/${second ?? "?"} possible`;
+  }
+  if (converted.issue === "nonexistent") return "local time does not exist (DST gap)";
+  return null;
+}

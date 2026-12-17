@@ -12,16 +12,18 @@ import type { Database } from "./db.ts";
 export const PUBLISH_JOB_STATES = [
   "approved", "scheduled", "publishing", "published",
   "published_with_warnings", "failed", "status_unknown",
-  "manual_finish", "stopped",
+  "manual_finish", "stopped", "missed",
 ] as const;
 export type PublishJobState = (typeof PUBLISH_JOB_STATES)[number];
 
 /** States a publishing process may lease, renew or resume. */
-// `stopped` and `manual_finish` are deliberately excluded: stop-all parks a
-// job permanently and a story awaiting manual stickers is not auto-resumable.
+// `stopped`, `manual_finish` and `missed` are deliberately excluded: stop-all
+// parks a job permanently, a story awaiting manual stickers is not auto-
+// resumable, and a missed run needs a fresh human decision (never a silent
+// late publish).
 export const RESUMABLE_PUBLISH_JOB_STATES = ["approved", "scheduled", "publishing", "failed"] as const;
 /** States that still represent a planned (not yet published) job in coverage. */
-// Excludes `stopped` and `manual_finish` for the same reason.
+// Excludes `stopped`, `manual_finish` and `missed` for the same reasons.
 export const PLANNED_PUBLISH_JOB_STATES = ["approved", "scheduled", "publishing"] as const;
 
 const RESUMABLE_STATE_SQL = RESUMABLE_PUBLISH_JOB_STATES.map((state) => `'${state}'`).join(", ");
@@ -1351,6 +1353,39 @@ export class Repository {
     });
   }
 
+  /**
+   * Terminal state for a scheduled run that was detected too late. Only a
+   * still-due job can become `missed` (anything else is a conflict); the lease
+   * is cleared, the reason is recorded and the old approval is DETACHED in one
+   * transaction. Even if the state is later edited back to `approved`, the
+   * pipeline refuses the job: a fresh human approval/job is required.
+   */
+  markJobMissed(id: string, message: string): PublishJob {
+    return this.transaction(() => {
+      const job = this.getJob(id);
+      if (!["approved", "scheduled"].includes(job.state)) {
+        throw new AppError(ERROR_CODES.conflict, "job is not due; cannot mark missed", {
+          jobId: id,
+          state: job.state,
+        });
+      }
+      const note = `${message}; approval detached; a new human approval is required`;
+      const result = this.db
+        .prepare(
+          `UPDATE publish_jobs SET state = 'missed', error = ?, approval_id = NULL,
+             lease_owner = NULL, lease_until = NULL, updated_at = ?
+           WHERE id = ? AND state IN ('approved', 'scheduled')`,
+        )
+        .run(note, now(), id);
+      if (Number(result.changes) === 1) {
+        this.addEvent(job.draftId, "job.missed", {
+          jobId: id, message: note, approvalDetached: true,
+        }, null);
+      }
+      return this.getJob(id);
+    });
+  }
+
   updateJob(
     id: string,
     patch: Partial<{
@@ -1426,6 +1461,14 @@ export class Repository {
         "SELECT id FROM publish_jobs WHERE state IN ('approved','scheduled') AND (scheduled_utc IS NULL OR scheduled_utc <= ?) ORDER BY scheduled_utc ASC",
       )
       .all(nowUtc) as Row[];
+    return rows.map((row) => this.getJob(str(row, "id")));
+  }
+
+  /** Approved/scheduled jobs in due order, for warnings and the next-due view. */
+  listScheduledJobs(): PublishJob[] {
+    const rows = this.db
+      .prepare("SELECT id FROM publish_jobs WHERE state IN ('approved','scheduled') ORDER BY scheduled_utc ASC")
+      .all() as Row[];
     return rows.map((row) => this.getJob(str(row, "id")));
   }
 

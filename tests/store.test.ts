@@ -4,8 +4,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { operatorOverview } from "../src/approval/stop-all.ts";
+import { AppError } from "../src/core/errors.ts";
 import { backupDatabase, eraseDatabase, migrate, openDatabase } from "../src/store/db.ts";
-import { Repository } from "../src/store/repository.ts";
+import {
+  PLANNED_PUBLISH_JOB_STATES, PUBLISH_JOB_STATES, Repository, RESUMABLE_PUBLISH_JOB_STATES,
+} from "../src/store/repository.ts";
 
 function freshRepo(): { repo: Repository; close: () => void } {
   const db = openDatabase(":memory:");
@@ -176,6 +180,59 @@ test("step flags are claimed once with dotted object and array paths", () => {
     assert.equal(steps.publishAttempts["cont_1"], true);
     assert.equal(steps.containers.pages[0]?.publishAttempted, true);
     assert.throws(() => repo.claimStepFlag(job.id, "__proto__.polluted"), /invalid step flag path/);
+  } finally {
+    close();
+  }
+});
+
+test("markJobMissed only accepts due states and detaches the approval", () => {
+  const { repo, close } = freshRepo();
+  try {
+    const draft = repo.createDraft({ format: "feed", sourceKind: "folder" });
+    repo.db
+      .prepare("INSERT INTO approvals (id, draft_id, revision, media_hashes_json, policy_state, signature, signer, created_at) VALUES ('ap1', ?, 1, '[]', 'green', 'sig', 'human', 'x')")
+      .run(draft.id);
+    const job = repo.createJob({
+      draftId: draft.id, approvalId: "ap1", approvedRevision: 1, mediaHashes: ["h1"],
+    });
+    const scheduled = repo.createJob({
+      draftId: draft.id, approvalId: "ap1", approvedRevision: 1, mediaHashes: ["h1"],
+    });
+    repo.updateJob(scheduled.id, { state: "scheduled" });
+
+    assert.equal(repo.acquireJobLease(job.id, "owner-1", 60_000), true);
+    const message = "missed run: scheduled 2026-01-10T11:00:00.000Z, late by 150 min; needs fresh human decision";
+    const missed = repo.markJobMissed(job.id, message);
+    assert.equal(missed.state, "missed");
+    assert.equal(missed.approvalId, null);
+    assert.equal(missed.leaseOwner, null);
+    assert.equal(missed.leaseUntil, null);
+    assert.match(missed.error ?? "", /missed run: scheduled 2026-01-10T11:00:00\.000Z/u);
+    assert.match(missed.error ?? "", /approval detached; a new human approval is required/u);
+    assert.ok(repo.listChanges(draft.id, 0).events.some((event) => event.kind === "job.missed"));
+    assert.equal(repo.markJobMissed(scheduled.id, message).state, "missed");
+
+    assert.ok(PUBLISH_JOB_STATES.includes("missed"));
+    assert.equal(RESUMABLE_PUBLISH_JOB_STATES.includes("missed" as never), false);
+    assert.equal(PLANNED_PUBLISH_JOB_STATES.includes("missed" as never), false);
+
+    const overview = operatorOverview(repo);
+    const entry = overview.attention.find((item) => item.id === job.id);
+    assert.ok(entry !== undefined);
+    assert.equal(entry.state, "missed");
+    assert.equal(entry.draftId, draft.id);
+    assert.equal(entry.error, missed.error);
+    assert.equal(entry.updatedAt, missed.updatedAt);
+    assert.equal(JSON.stringify(overview).includes(missed.error ?? ""), true);
+    assert.equal(overview.jobs.some((item) => item.id === job.id), false); // jobs semantics unchanged
+
+    // A running job is not "missed": refuse instead of silently rewriting it.
+    repo.updateJob(job.id, { state: "publishing" });
+    assert.throws(
+      () => repo.markJobMissed(job.id, "again"),
+      (error: unknown) => error instanceof AppError && error.code === "conflict",
+    );
+    assert.equal(repo.getJob(job.id).state, "publishing");
   } finally {
     close();
   }

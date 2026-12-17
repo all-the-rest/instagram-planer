@@ -383,7 +383,7 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
   if (job.state === "status_unknown") {
     throw new AppError(ERROR_CODES.conflict, "job outcome is unknown; reconcile before publishing", { jobId });
   }
-  if (job.state === "stopped" || job.state === "manual_finish") {
+  if (job.state === "stopped" || job.state === "manual_finish" || job.state === "missed") {
     throw new AppError(ERROR_CODES.conflict, `job is ${job.state}; it cannot be resumed`, { jobId });
   }
   if (!PUBLISH_JOB_STATES.includes(job.state as PublishJobState)) {
@@ -868,7 +868,7 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
 export async function reconcilePublishJob(jobId: string, deps: PublishDeps): Promise<PublishJob> {
   const repo = deps.repo;
   let job = repo.getJob(jobId);
-  if (job.state === "stopped" || job.state === "manual_finish") {
+  if (job.state === "stopped" || job.state === "manual_finish" || job.state === "missed") {
     throw new AppError(ERROR_CODES.conflict, `job is ${job.state}; it cannot be reconciled`, { jobId });
   }
   if (job.state !== "status_unknown") return job;

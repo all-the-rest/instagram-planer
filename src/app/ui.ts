@@ -506,6 +506,10 @@ export function renderIndex(options: { sessionToken: string }): string {
     const jobs = rows(overview.jobs.map((job) =>
       "<tr><td>" + esc(job.draftId) + "</td><td>" + esc(job.state) + "</td><td>" +
       esc(job.scheduledUtc || "–") + "</td><td>" + esc(job.accountId || "–") + "</td></tr>").join(""), "keine");
+    const attention = rows(overview.attention.map((job) =>
+      "<tr><td>" + esc(job.draftId) + "</td><td>" + esc(job.state) + "</td><td>" +
+      esc(job.scheduledUtc || "–") + "</td><td>" + esc(job.error || "–") +
+      (job.updatedAt ? " · " + esc(job.updatedAt) : "") + "</td></tr>").join(""), "keine");
     const routes = overview.imageSessions.routes.length
       ? overview.imageSessions.routes.map((route) =>
         '<div class="tag">' + esc(route.routeName) + " · " + esc(route.imageCount) +
@@ -519,6 +523,8 @@ export function renderIndex(options: { sessionToken: string }): string {
       approvals + "</tbody></table>" +
       "<h4>Offene Jobs</h4><table><thead><tr><th>Entwurf</th><th>Status</th><th>Termin (UTC)</th><th>Konto</th></tr></thead><tbody>" +
       jobs + "</tbody></table>" +
+      "<h4>Aufmerksamkeit nötig</h4><table><thead><tr><th>Entwurf</th><th>Status</th><th>Termin (UTC)</th><th>Grund · Zeit</th></tr></thead><tbody>" +
+      attention + "</tbody></table>" +
       "<h4>Archiv-Sync</h4><p class=\"muted\">" + esc(sync ? sync.status + " · " + (sync.lastSuccessAt || "nie") : "keine Aufzeichnung") + "</p>" +
       "<h4>Bildrouten</h4><p>" + routes + "</p>";
   }

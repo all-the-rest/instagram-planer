@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template — replace every REPLACE_* placeholder before installing.
+  The Meta access token must NEVER be stored here. It comes from the
+  operator's user session (Keychain-backed env helper / launchctl setenv);
+  see docs/scheduler.md. This is the ONLY recurring scheduler trigger.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.all-the-rest.instagram-planer.scheduler</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/ABS/PATH/TO/node</string>
+    <string>/ABS/PATH/TO/instagram-planer/src/cli.ts</string>
+    <string>run-due</string>
+    <string>--once</string>
+    <string>--data-dir</string>
+    <string>/ABS/PATH/TO/instagram-planer-data</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/ABS/PATH/TO/instagram-planer</string>
+
+  <key>StartInterval</key>
+  <integer>60</integer>
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>StandardOutPath</key>
+  <string>/ABS/PATH/TO/instagram-planer-data/scheduler.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/ABS/PATH/TO/instagram-planer-data/scheduler.err.log</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>IGPLAN_ACCOUNT_ID</key>
+    <string>REPLACE_WITH_ACCOUNT_ID</string>
+    <key>IGPLAN_IG_USER_ID</key>
+    <string>REPLACE_WITH_IG_USER_ID</string>
+    <!-- Deliberately no IGPLAN_META_ACCESS_TOKEN: see docs/scheduler.md. -->
+  </dict>
+</dict>
+</plist>
