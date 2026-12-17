@@ -35,6 +35,33 @@ export interface RepoFixtureOptions {
   tags?: readonly SeedTag[];
   scheduleLocal?: string | null;
   now?: Date;
+  /** `none` leaves rights unknown for negative tests; default grants cleared. */
+  rights?: "cleared" | "none";
+}
+
+export interface GrantRightsOptions {
+  instagram?: boolean;
+  ai?: boolean;
+  external?: "unknown" | "allowed" | "denied";
+  rights?: "unknown" | "cleared" | "restricted" | "denied";
+  accreditation?: string | null;
+  embargoUntil?: string | null;
+}
+
+/** Seed confirmed, human-made rights so happy-path fixtures can export/publish. */
+export function grantRights(repo: Repository, assetIds: readonly string[], options: GrantRightsOptions = {}): string[] {
+  return assetIds.map((assetId) => repo.addRightsDecision({
+    scopeKind: "asset",
+    scopeId: assetId,
+    source: "human",
+    status: "confirmed",
+    rights: options.rights ?? "cleared",
+    accreditation: options.accreditation ?? null,
+    embargoUntil: options.embargoUntil ?? null,
+    externalProcessing: options.external ?? "allowed",
+    instagramAllowed: options.instagram ?? true,
+    aiAllowed: options.ai ?? true,
+  }).id);
 }
 
 export interface RepoFixture {
@@ -84,6 +111,7 @@ export function repoFixture(options: RepoFixtureOptions = {}): RepoFixture {
     );
     assetIds.push(assetId);
   }
+  if (options.rights !== "none") grantRights(repo, assetIds);
   for (const tag of options.tags ?? []) {
     repo.addPersonTag({
       draftId: draft.id,

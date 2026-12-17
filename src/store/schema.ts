@@ -284,6 +284,33 @@ CREATE TABLE settings (
 
 const V2 = "ALTER TABLE approvals ADD COLUMN payload_json TEXT";
 
+/**
+ * Legal/editorial permissions are independent of the colour classification and
+ * kept as an append-only history: no unique constraint, no destructive ALTER.
+ * Only the latest CONFIRMED decision per scope is effective; proposed rows from
+ * external scripts never become effective without a human decision.
+ */
+const V3 = `
+CREATE TABLE rights_decisions (
+  id TEXT PRIMARY KEY,
+  scope_kind TEXT NOT NULL CHECK (scope_kind IN ('asset','article')),
+  scope_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed','confirmed','rejected')),
+  rights TEXT NOT NULL DEFAULT 'unknown' CHECK (rights IN ('unknown','cleared','restricted','denied')),
+  accreditation TEXT,
+  embargo_until TEXT,
+  external_processing TEXT NOT NULL DEFAULT 'unknown' CHECK (external_processing IN ('unknown','allowed','denied')),
+  instagram_allowed INTEGER NOT NULL DEFAULT 0,
+  ai_allowed INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL CHECK (source IN ('human','import')),
+  note TEXT,
+  decided_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX rights_scope_idx ON rights_decisions(scope_kind, scope_id, status);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
   {
@@ -292,4 +319,5 @@ export const MIGRATIONS: Migration[] = [
     sql: V2,
     skipIfColumn: { table: "approvals", name: "payload_json" },
   },
+  { version: 3, name: "rights_decisions", sql: V3 },
 ];

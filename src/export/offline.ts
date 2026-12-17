@@ -19,6 +19,7 @@ import { validateCaption } from "../editor/selection.ts";
 import { inspectJpeg, sanitizeJpeg } from "../ingest/jpeg.ts";
 import type { Classification } from "../policy/contract.ts";
 import { containsHandle } from "../policy/gate.ts";
+import { evaluateRights, type RightsEvaluation, type UseCase } from "../policy/rights.ts";
 import type { DraftFormat, Repository } from "../store/repository.ts";
 
 const SRGB_WARNING = "sRGB not verifiable locally (no colour surface in inspector); trusted ingest restricts colour segments";
@@ -79,6 +80,16 @@ export interface OfflineCheckResult {
   problems: string[];
   warnings: string[];
   images: OfflineImage[];
+}
+
+/**
+ * An explicit operator acknowledgement of unverified rights lets the approval
+ * and pipeline stages continue with `rights_unknown` only. The offline export
+ * check is strict by default; callers that carry an acknowledgement skip just
+ * the rights hard problems and evaluate the instagram use case themselves.
+ */
+export interface OfflineCheckOptions {
+  skipRightsCheck?: boolean;
 }
 
 export interface ManifestFile {
@@ -180,12 +191,28 @@ function derivedState(classifications: Classification[]): Classification {
   return "green";
 }
 
+/** Resolve a draft's main assets + series rights and evaluate one use case. */
+export function evaluateDraftRights(
+  repo: Repository,
+  draftId: string,
+  use: UseCase,
+  now: Date = new Date(),
+): RightsEvaluation {
+  const draft = repo.getDraft(draftId);
+  const articleId = draft.sourceRef !== null && repo.listArticles().some((article) => article.id === draft.sourceRef)
+    ? draft.sourceRef
+    : null;
+  const assetIds = mainImages(repo, draftId).map((image) => image.assetId);
+  return evaluateRights({ assets: repo.effectiveRights(assetIds, articleId), now, use });
+}
+
 /** Complete local preflight. No writes, no external calls, no private fields. */
 export function checkDraftOffline(
   repo: Repository,
   config: AppConfig,
   draftId: string,
   limits: PublishLimits = DEFAULT_PUBLISH_LIMITS,
+  options: OfflineCheckOptions = {},
 ): OfflineCheckResult {
   const draft = repo.getDraft(draftId);
   const problems: string[] = [];
@@ -299,6 +326,16 @@ export function checkDraftOffline(
     .get(draftId);
   const pending = pendingRow ? Number(pendingRow["c"]) : 0;
   if (pending > 0) warnings.push(`${pending} proposed suggestion(s) pending`);
+
+  // Usage rights are independent of colour: export is a local file write, so
+  // only the rights status and embargo apply (no external-processing flag).
+  if (options.skipRightsCheck !== true) {
+    const rights = evaluateDraftRights(repo, draftId, "export");
+    for (const blocker of rights.blockers) {
+      problems.push(`${blocker.code}: ${blocker.message}${blocker.assetId === undefined ? "" : ` (${blocker.assetId})`}`);
+    }
+    warnings.push(...rights.warnings);
+  }
   warnings.push(SRGB_WARNING);
 
   const allProblems = unique(problems);
@@ -324,8 +361,9 @@ export function exportDraft(
   config: AppConfig,
   draftId: string,
   limits: PublishLimits = DEFAULT_PUBLISH_LIMITS,
+  options: OfflineCheckOptions = {},
 ): ExportResult {
-  const check = checkDraftOffline(repo, config, draftId, limits);
+  const check = checkDraftOffline(repo, config, draftId, limits, options);
   if (!check.ok) {
     throw new AppError(ERROR_CODES.policy, `offline validation failed for draft ${draftId}`, {
       draftId,

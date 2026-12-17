@@ -19,6 +19,7 @@ import { inspectJpeg } from "../src/ingest/jpeg.ts";
 import type { Classification } from "../src/policy/contract.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository, type DraftFormat } from "../src/store/repository.ts";
+import { grantRights } from "./harness/fixtures.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
 const run = promisify(execFile);
@@ -69,6 +70,7 @@ interface SeedOptions {
   altTexts?: string[];
   bytes?: Buffer<ArrayBufferLike>;
   writeDerivative?: boolean;
+  rights?: "cleared" | "none";
 }
 
 function seedDraft(f: Fixture, options: SeedOptions = {}): { draftId: string; assetIds: string[] } {
@@ -87,6 +89,7 @@ function seedDraft(f: Fixture, options: SeedOptions = {}): { draftId: string; as
     if (options.writeDerivative !== false) putDerivative(f.config, assetId, bytes);
     return assetId;
   });
+  if (options.rights !== "none") grantRights(f.repo, assetIds);
   return { draftId: draft.id, assetIds };
 }
 
@@ -436,6 +439,7 @@ test("CLI export and archive link-manual work on a seeded database", async () =>
     const draft = repo.createDraft({ format: "feed", sourceKind: "folder", caption: "CLI Text" });
     const assetId = repo.registerAsset({ classification: "green", contentHash: "cli" });
     repo.addDraftImage(draft.id, assetId, { altText: "CLI Alt" });
+    grantRights(repo, [assetId]);
     putDerivative(config, assetId, jpegFixture());
     repo.upsertArticle({ id: "art-1", title: "Artikel" });
     repo.upsertMedia({

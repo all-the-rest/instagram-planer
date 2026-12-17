@@ -45,9 +45,10 @@ import type { AppConfig } from "../core/config.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { newPrefixedId } from "../core/ids.ts";
 import type { GraphClient, GraphPage } from "../archive/meta-graph.ts";
-import { DEFAULT_PUBLISH_LIMITS, exportDraft, type PublishLimits } from "../export/offline.ts";
+import { DEFAULT_PUBLISH_LIMITS, evaluateDraftRights, exportDraft, type PublishLimits } from "../export/offline.ts";
 import type { Classification, EligibilityDecision } from "../policy/contract.ts";
 import { evaluatePublishGate, type PersonTag, type PostView, type YellowConfirmation } from "../policy/gate.ts";
+import { acknowledgedBlockers } from "../policy/rights.ts";
 import { PUBLISH_JOB_STATES } from "../store/repository.ts";
 import type { Draft, DraftFormat, DraftImage, PublishJob, PublishJobState, Repository } from "../store/repository.ts";
 import { startImageJobSession, type ImageJobSession } from "../transport/image-session.ts";
@@ -504,7 +505,10 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
     // ------------------------------------------------- export + hash + gate
     const exported = ((): ReturnType<typeof exportDraft> => {
       try {
-        return exportDraft(repo, deps.config, job.draftId, deps.limits ?? DEFAULT_PUBLISH_LIMITS);
+        return exportDraft(
+          repo, deps.config, job.draftId, deps.limits ?? DEFAULT_PUBLISH_LIMITS,
+          payload.rightsAcknowledged === true ? { skipRightsCheck: true } : {},
+        );
       } catch (error) {
         const problems = error instanceof AppError && Array.isArray(error.details["problems"])
           ? (error.details["problems"] as unknown[]).filter((item): item is string => typeof item === "string")
@@ -571,6 +575,20 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
     if (!gate.allowed) {
       const blocker = gate.blockers[0];
       fail(`${blocker?.code ?? "gate_blocked"}: ${blocker?.message ?? "publish gate blocked the post"}`);
+    }
+
+    // Rights are re-evaluated at RUN time, not trusted from the approval: a
+    // later denial or embargo blocks even a previously approved job. The
+    // signed acknowledgement only covers `rights_unknown` (the operator took
+    // responsibility that rights were cleared externally); it never bypasses
+    // a recorded denial, restriction, embargo or missing use/external flag.
+    // This happens before quota/tunnel/graph: a blocked job makes zero calls.
+    const rights = evaluateDraftRights(repo, draft.id, "instagram", nowFn());
+    for (const warning of rights.warnings) warn(warning);
+    const rightsBlockers = acknowledgedBlockers(payload.rightsAcknowledged === true, rights.blockers);
+    if (rightsBlockers.length > 0) {
+      const blocker = rightsBlockers[0];
+      fail(`${blocker?.code ?? "rights_blocked"}: ${blocker?.message ?? "usage rights not recorded"}`);
     }
 
     // A story that needs stickers is parked before any network/tunnel work.

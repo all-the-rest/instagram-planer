@@ -20,6 +20,7 @@ import { openDatabase } from "../src/store/db.ts";
 import { Repository, type DraftFormat } from "../src/store/repository.ts";
 import { activeImageSessionCount, startImageJobSession } from "../src/transport/image-session.ts";
 import { SimulatedTunnelProvider } from "../src/transport/tunnel.ts";
+import { grantRights } from "./harness/fixtures.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
 const TOKEN = "approval-session-token";
@@ -76,6 +77,7 @@ function fixture(options: {
     writeFileSync(join(config.mediaDir, assetId, "derivative.jpg"), bytes);
     assetIds.push(assetId);
   }
+  grantRights(repo, assetIds);
   return {
     repo, config, dir, draftId: draft.id, assetIds,
     close: () => {
@@ -674,6 +676,7 @@ test("CLI approve signs on a seeded DB and status/stop-all read the overview", a
         classification: "green", contentHash: "h", originalName: "privat-cli.jpg",
       });
       repo.addDraftImage(draft.id, assetId, { altText: "Alt" });
+      grantRights(repo, [assetId]);
       mkdirSync(join(config.mediaDir, assetId), { recursive: true });
       writeFileSync(join(config.mediaDir, assetId, "derivative.jpg"), jpegFixture({ width: 1080, height: 1350 }));
     } finally {

@@ -159,6 +159,42 @@ reconciled. The CLI only changes the database; it has no live sessions, so it
 cannot close a running server's routes. Approvals and published rows remain as
 records.
 
+## Rights, accreditation, embargo and external processing (#27)
+
+Colour is not permission: a green image with unknown rights is held locally.
+Rights decisions are append-only (`rights_decisions`, migration V3) and tracked
+per asset and per article/series independently of red/yellow/green. Only the
+latest **confirmed** decision is effective; external scripts and mounts may
+insert `proposed` rows only, and a human must confirm them in the trusted host
+layer. Proposals and rejections never reach an export, approval or publish
+gate. A public website appearance is not Instagram or AI permission: the
+Instagram, AI and external-processing flags are separate.
+
+- Unknown rights block export, approval and Instagram publishing for every use
+  case; denied/restricted rights, a future embargo and missing flags block too.
+- Instagram upload is external processing, so `externalProcessing` must be
+  `allowed` there (and for AI); `unknown` fails closed. A local export writes
+  files only and does not require it — posting is a later manual step.
+- The publish pipeline re-evaluates rights at run time before any graph, quota
+  or tunnel call, so a later denial blocks an already approved job with zero
+  external calls. Approval binds a signed `rightsAcknowledged` boolean; it only
+  documents that the operator cleared unknown rights externally and never
+  overrides a recorded denial, restriction, embargo or flag.
+
+### Operator consent before consequential changes
+
+Six actions require explicit operator consent and are enumerated for the
+operator guide (#23): `link_meta_account`, `start_tunnel`,
+`first_external_transfer`, `mount_source`, `change_os_permissions` and
+`create_recurring_cost`. `requireConsent` persists a grant in the private
+settings store only after a stored grant, `--yes`, or an interactive `y` answer;
+otherwise it throws `AppError(policy)` in a non-interactive context. The CLI
+`igplan consent list|grant <action>|revoke <action>` manages these grants.
+`igplan run-due` requires `start_tunnel` consent when Meta credentials are
+present; the first external transfer is covered by that same grant and is not
+prompted separately. `igplan serve` never starts a tunnel. An agent or imported
+script cannot grant consent by itself.
+
 ## Non-goals / irreducible limits
 
 - Already transmitted or scraped image bytes cannot be made invisible

@@ -14,12 +14,13 @@ import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { newPrefixedId } from "../core/ids.ts";
 import { localToUtc } from "../core/time.ts";
 import {
-  checkDraftOffline, exportDraft, sanitizedDraftHashes,
+  checkDraftOffline, evaluateDraftRights, exportDraft, sanitizedDraftHashes,
 } from "../export/offline.ts";
 import type { Classification, EligibilityDecision } from "../policy/contract.ts";
 import {
   evaluatePublishGate, type PersonTag, type PostView, type YellowConfirmation,
 } from "../policy/gate.ts";
+import { acknowledgedBlockers } from "../policy/rights.ts";
 import type { Approval, Draft, DraftImage, Repository } from "../store/repository.ts";
 import { FileKeyStore, fingerprintOfPublicKey, verifyWithPublicKey } from "./keystore.ts";
 
@@ -52,6 +53,12 @@ export interface ApprovalPayload {
   policyState: string;
   yellow: ApprovalYellow | null;
   manualFinish: boolean;
+  /**
+   * Human declaration that usage rights were cleared outside this tool. Signed
+   * with the rest of the payload; suppresses `rights_unknown` ONLY (never a
+   * denied/restricted/embargo/flag blocker) at approval and publish time.
+   */
+  rightsAcknowledged: boolean;
   createdAt: string;
 }
 
@@ -72,6 +79,7 @@ export function buildPayload(input: Omit<ApprovalPayload, "v">): ApprovalPayload
     policyState: input.policyState,
     yellow: input.yellow,
     manualFinish: input.manualFinish,
+    rightsAcknowledged: input.rightsAcknowledged,
     createdAt: input.createdAt,
   };
 }
@@ -81,6 +89,8 @@ export interface CreateApprovalOptions {
   scheduleLocal?: string | null;
   yellowNoNamesConfirmed?: boolean;
   manualFinish?: boolean;
+  /** CLI `--rights-unverified`: operator takes responsibility externally. */
+  rightsAcknowledged?: boolean;
   now?: () => Date;
 }
 
@@ -262,7 +272,9 @@ export function createApproval(
     throw new AppError(ERROR_CODES.validation, "accountId is required for approval");
   }
   const draft = repo.getDraft(draftId); // flush: the database is the truth
-  const check = checkDraftOffline(repo, config, draftId);
+  const acknowledged = opts.rightsAcknowledged === true;
+  const offlineOptions = acknowledged ? { skipRightsCheck: true } : {};
+  const check = checkDraftOffline(repo, config, draftId, undefined, offlineOptions);
   if (!check.ok) {
     throw new AppError(ERROR_CODES.policy,
       `offline validation failed for draft ${draftId}: ${check.problems[0] ?? "unknown problem"}`,
@@ -270,7 +282,7 @@ export function createApproval(
   }
 
   const { scheduleLocal, scheduleUtc } = resolveSchedule(draft, opts.scheduleLocal);
-  const exported = exportDraft(repo, config, draftId);
+  const exported = exportDraft(repo, config, draftId, undefined, offlineOptions);
   const mediaHashes = exported.manifest.files.map((file) => file.sha256);
   const images = mainImages(repo, draftId);
   const policyState = derivePolicyState(repo, draft);
@@ -307,6 +319,18 @@ export function createApproval(
     throw new AppError(ERROR_CODES.policy, gateBlockerReason(gate), { draftId, blockers: gate.blockers });
   }
 
+  // Instagram publication is external processing: a separate permission from
+  // colour and from export. An acknowledgement only covers unknown rights;
+  // every recorded blocker still refuses the approval.
+  const rights = evaluateDraftRights(repo, draftId, "instagram", clock());
+  const rightsBlockers = acknowledgedBlockers(acknowledged, rights.blockers);
+  if (rightsBlockers.length > 0) {
+    const blocker = rightsBlockers[0];
+    throw new AppError(ERROR_CODES.policy,
+      `rights gate blocked: ${blocker?.code ?? "rights_unknown"}: ${blocker?.message ?? "usage rights not recorded"}`,
+      { draftId, blockers: rightsBlockers });
+  }
+
   const payload = buildPayload({
     draftId,
     revision: draft.revision,
@@ -321,6 +345,7 @@ export function createApproval(
     policyState,
     yellow,
     manualFinish: opts.manualFinish === true,
+    rightsAcknowledged: acknowledged,
     createdAt,
   });
   const payloadJson = JSON.stringify(payload);
@@ -444,7 +469,8 @@ function parsePayload(payloadJson: string | null): ApprovalPayload | null {
         !nullableString(record["scheduleLocal"]) || !nullableString(record["scheduleUtc"]) ||
         !Array.isArray(record["people"]) || typeof record["caption"] !== "string" ||
         typeof record["format"] !== "string" || typeof record["policyState"] !== "string" ||
-        typeof record["manualFinish"] !== "boolean" || typeof record["createdAt"] !== "string") {
+        typeof record["manualFinish"] !== "boolean" || typeof record["rightsAcknowledged"] !== "boolean" ||
+        typeof record["createdAt"] !== "string") {
       return null;
     }
     for (const person of record["people"] as unknown[]) {

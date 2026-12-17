@@ -1,5 +1,6 @@
 import { newId, newPrefixedId } from "../core/ids.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
+import type { ExternalProcessing, RightsStatus, RightsView } from "../policy/rights.ts";
 import type { Database } from "./db.ts";
 
 /**
@@ -137,7 +138,84 @@ export interface PublishJob {
   updatedAt: string;
 }
 
+export type RightsScopeKind = "asset" | "article";
+export type RightsDecisionStatus = "proposed" | "confirmed" | "rejected";
+export type RightsSource = "human" | "import";
+
+/** Full append-only decision row (host-only; never sent to an agent). */
+export interface RightsDecision extends RightsView {
+  status: RightsDecisionStatus;
+  source: RightsSource;
+  decidedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AddRightsDecisionInput {
+  id?: string;
+  scopeKind: RightsScopeKind;
+  scopeId: string;
+  status?: RightsDecisionStatus;
+  rights?: RightsStatus;
+  accreditation?: string | null;
+  embargoUntil?: string | null;
+  externalProcessing?: ExternalProcessing;
+  instagramAllowed?: boolean;
+  aiAllowed?: boolean;
+  source: RightsSource;
+  note?: string | null;
+  decidedBy?: string | null;
+  createdAt?: string;
+}
+
 type Row = Record<string, unknown>;
+
+const RIGHTS_SCOPES: readonly RightsScopeKind[] = ["asset", "article"];
+const RIGHTS_STATUSES: readonly RightsDecisionStatus[] = ["proposed", "confirmed", "rejected"];
+const RIGHTS_VALUES: readonly RightsStatus[] = ["unknown", "cleared", "restricted", "denied"];
+const RIGHTS_SOURCES: readonly RightsSource[] = ["human", "import"];
+const EXTERNAL_PROCESSING: readonly ExternalProcessing[] = ["unknown", "allowed", "denied"];
+
+/** Accept ISO dates (`YYYY-MM-DD`) and ISO timestamps; reject calendar nonsense. */
+function validateEmbargo(value: string | null | undefined): string | null {
+  if (value == null || value === "") return null;
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/u.test(value);
+  const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/u.test(value);
+  if (!dateOnly && !timestamp) {
+    throw new AppError(ERROR_CODES.validation, "embargoUntil must be an ISO date or timestamp");
+  }
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed) || (dateOnly && new Date(parsed).toISOString().slice(0, 10) !== value)) {
+    throw new AppError(ERROR_CODES.validation, "embargoUntil is not a valid ISO date");
+  }
+  return value;
+}
+
+function rightsViewFrom(row: Row): RightsView {
+  return {
+    id: str(row, "id"),
+    scopeKind: str(row, "scope_kind") as RightsScopeKind,
+    scopeId: str(row, "scope_id"),
+    rights: str(row, "rights") as RightsStatus,
+    accreditation: optStr(row, "accreditation"),
+    embargoUntil: optStr(row, "embargo_until"),
+    externalProcessing: str(row, "external_processing") as ExternalProcessing,
+    instagramAllowed: num(row, "instagram_allowed") === 1,
+    aiAllowed: num(row, "ai_allowed") === 1,
+    note: optStr(row, "note"),
+  };
+}
+
+function rightsDecisionFrom(row: Row): RightsDecision {
+  return {
+    ...rightsViewFrom(row),
+    status: str(row, "status") as RightsDecisionStatus,
+    source: str(row, "source") as RightsSource,
+    decidedBy: optStr(row, "decided_by"),
+    createdAt: str(row, "created_at"),
+    updatedAt: str(row, "updated_at"),
+  };
+}
 
 const str = (row: Row, key: string): string => String(row[key]);
 const optStr = (row: Row, key: string): string | null => (row[key] == null ? null : String(row[key]));
@@ -574,6 +652,142 @@ export class Repository {
       classificationVersion: optStr(row, "classification_version"),
       provenance: str(row, "provenance"),
     };
+  }
+
+  // -------------------------------------------------------- rights decisions
+
+  /**
+   * Append a rights decision. Imports may only propose: the trusted host layer
+   * (a human) decides via `decideRightsProposal`. History is kept, no unique
+   * constraint; the latest CONFIRMED row per scope is the effective one.
+   */
+  addRightsDecision(input: AddRightsDecisionInput): RightsDecision {
+    if (!RIGHTS_SCOPES.includes(input.scopeKind) || input.scopeId.trim() === "") {
+      throw new AppError(ERROR_CODES.validation, "rights scopeKind and scopeId are required");
+    }
+    if (!RIGHTS_SOURCES.includes(input.source)) {
+      throw new AppError(ERROR_CODES.validation, `unknown rights source: ${String(input.source)}`);
+    }
+    const status = input.status ?? (input.source === "import" ? "proposed" : "confirmed");
+    if (!RIGHTS_STATUSES.includes(status)) {
+      throw new AppError(ERROR_CODES.validation, `unknown rights status: ${String(status)}`);
+    }
+    if (input.source === "import" && status !== "proposed") {
+      throw new AppError(ERROR_CODES.policy, "imported rights decisions can only be proposed; a human must decide");
+    }
+    if (input.source === "import" && input.decidedBy != null && input.decidedBy.trim() !== "") {
+      throw new AppError(ERROR_CODES.policy, "imported rights decisions cannot carry a decidedBy");
+    }
+    const rights = input.rights ?? "unknown";
+    const external = input.externalProcessing ?? "unknown";
+    if (!RIGHTS_VALUES.includes(rights) || !EXTERNAL_PROCESSING.includes(external)) {
+      throw new AppError(ERROR_CODES.validation, "invalid rights or externalProcessing value");
+    }
+    const embargoUntil = validateEmbargo(input.embargoUntil);
+    const id = input.id ?? newPrefixedId("rd");
+    const timestamp = input.createdAt ?? now();
+    this.db
+      .prepare(
+        `INSERT INTO rights_decisions (id, scope_kind, scope_id, status, rights, accreditation, embargo_until,
+           external_processing, instagram_allowed, ai_allowed, source, note, decided_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.scopeKind,
+        input.scopeId,
+        status,
+        rights,
+        input.accreditation ?? null,
+        embargoUntil,
+        external,
+        input.instagramAllowed === true ? 1 : 0,
+        input.aiAllowed === true ? 1 : 0,
+        input.source,
+        input.note ?? null,
+        input.decidedBy ?? null,
+        timestamp,
+        timestamp,
+      );
+    return this.getRightsDecision(id);
+  }
+
+  getRightsDecision(id: string): RightsDecision {
+    const row = this.db.prepare("SELECT * FROM rights_decisions WHERE id = ?").get(id);
+    if (!row) throw new AppError(ERROR_CODES.notFound, `rights decision not found: ${id}`);
+    return rightsDecisionFrom(row as Row);
+  }
+
+  /** Human decision on a proposal; a confirmed/rejected row is immutable. */
+  decideRightsProposal(id: string, decision: "confirmed" | "rejected", decidedBy: string): RightsDecision {
+    if (decision !== "confirmed" && decision !== "rejected") {
+      throw new AppError(ERROR_CODES.validation, `unknown rights decision: ${String(decision)}`);
+    }
+    if (typeof decidedBy !== "string" || decidedBy.trim() === "") {
+      throw new AppError(ERROR_CODES.validation, "decidedBy is required for a rights decision");
+    }
+    return this.transaction(() => {
+      const existing = this.db.prepare("SELECT status FROM rights_decisions WHERE id = ?").get(id);
+      if (!existing) throw new AppError(ERROR_CODES.notFound, `rights decision not found: ${id}`);
+      if (str(existing as Row, "status") !== "proposed") {
+        throw new AppError(ERROR_CODES.conflict, "rights decision is no longer proposed");
+      }
+      const result = this.db
+        .prepare("UPDATE rights_decisions SET status = ?, decided_by = ?, updated_at = ? WHERE id = ? AND status = 'proposed'")
+        .run(decision, decidedBy, now(), id);
+      if (Number(result.changes) !== 1) {
+        throw new AppError(ERROR_CODES.conflict, "rights decision is no longer proposed");
+      }
+      return this.getRightsDecision(id);
+    });
+  }
+
+  listRightsDecisions(filter: {
+    scopeKind: RightsScopeKind;
+    scopeId: string;
+    status?: RightsDecisionStatus;
+  }): RightsDecision[] {
+    if (!RIGHTS_SCOPES.includes(filter.scopeKind)) {
+      throw new AppError(ERROR_CODES.validation, `unknown rights scopeKind: ${String(filter.scopeKind)}`);
+    }
+    const where = ["scope_kind = ?", "scope_id = ?"];
+    const values: string[] = [filter.scopeKind, filter.scopeId];
+    if (filter.status !== undefined) {
+      if (!RIGHTS_STATUSES.includes(filter.status)) {
+        throw new AppError(ERROR_CODES.validation, `unknown rights status: ${String(filter.status)}`);
+      }
+      where.push("status = ?");
+      values.push(filter.status);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM rights_decisions WHERE ${where.join(" AND ")} ORDER BY created_at DESC, rowid DESC`)
+      .all(...values) as Row[];
+    return rows.map(rightsDecisionFrom);
+  }
+
+  /**
+   * Effective rights per asset: the latest CONFIRMED asset decision, falling
+   * back to the latest CONFIRMED article decision for the series. Proposals and
+   * rejections are never returned. The article fallback is resolved here as
+   * well so callers can pass the result straight into `evaluateRights`.
+   */
+  effectiveRights(assetIds: string[], articleId?: string | null): { assetId: string; decision: RightsView | null }[] {
+    let articleDecision: RightsView | null = null;
+    if (articleId != null && articleId !== "") {
+      const row = this.db
+        .prepare(
+          "SELECT * FROM rights_decisions WHERE scope_kind = 'article' AND scope_id = ? AND status = 'confirmed' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )
+        .get(articleId);
+      if (row) articleDecision = rightsViewFrom(row as Row);
+    }
+    const assetStmt = this.db.prepare(
+      "SELECT * FROM rights_decisions WHERE scope_kind = 'asset' AND scope_id = ? AND status = 'confirmed' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    );
+    return assetIds.map((assetId) => {
+      const row = assetStmt.get(assetId);
+      return { assetId, decision: row ? rightsViewFrom(row as Row) : articleDecision };
+    });
   }
 
   // ---------------------------------------------------------------- drafts

@@ -15,6 +15,7 @@ import { nextDue, runDueJobs, schedulerLockPath, type SchedulerDeps } from "../s
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
 import { SimulatedTunnelProvider } from "../src/transport/tunnel.ts";
+import { grantRights } from "./harness/fixtures.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
 const runFile = promisify(execFile);
@@ -118,6 +119,7 @@ function seed(f: Fixture, options: { scheduleLocal?: string | null; now?: Date }
   f.repo.addDraftImage(draft.id, assetId, { altText: "Alt 1" });
   mkdirSync(join(f.config.mediaDir, assetId), { recursive: true });
   writeFileSync(join(f.config.mediaDir, assetId, "derivative.jpg"), jpegFixture({ width: 1080, height: 1350 }));
+  grantRights(f.repo, [assetId]);
   const created = createApproval(f.repo, f.config, draft.id, {
     accountId: "acc",
     ...(options.scheduleLocal === undefined ? {} : { scheduleLocal: options.scheduleLocal }),

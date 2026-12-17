@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { approvalPreview, createApproval } from "./approval/approve.ts";
 import { operatorOverview, stopAll } from "./approval/stop-all.ts";
 import { AppError, EXIT_CODES, ERROR_CODES } from "./core/errors.ts";
@@ -12,6 +13,7 @@ import { HttpGraphClient } from "./archive/meta-graph.ts";
 import { openDatabase } from "./store/db.ts";
 import { Repository } from "./store/repository.ts";
 import { ReferenceProtectPlugin } from "./policy/reference-plugin.ts";
+import { grantConsent, listConsent, requireConsent, revokeConsent } from "./policy/consent.ts";
 import type { ExportProfile } from "./policy/contract.ts";
 import { ingestFile, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
@@ -34,10 +36,16 @@ Commands
                                   Private host terminal: "Jetzt veröffentlichen" by
                                   default, "Terminieren für <local>" with --schedule-local;
                                   [--yellow-confirmed] [--manual-finish]
+                                  [--rights-unverified]
                                   --export-only prints "Nur exportieren" and creates
                                   no approval/job; --publish-now is explicit
+                                  --rights-unverified records that rights were
+                                  cleared externally (unknown rights only)
   approval-preview --draft <id>  Private host terminal: original names beside the
                                   planned public version (never on the HTTP API)
+  consent list                   Show the six consent actions and their state
+  consent grant <action>         Persist operator consent (host CLI only)
+  consent revoke <action>        Remove a stored consent (host CLI only)
   stop-all                       Park unsent jobs in the DB; closes image routes
                                   only when run in the same process as the server
                                   (a CLI invocation has no live routes)
@@ -58,6 +66,7 @@ Options
   --data-dir <path>    Override the local data directory
   --draft <id>         Restrict check/export/simulate to one draft
   --json               Machine-readable output
+  --yes                Non-interactive operator confirmation (consent-gated actions)
 
 serve environment (values are operator secrets, never logged)
   IGPLAN_AGENT_TOKEN       One bearer token with all six agent capabilities
@@ -133,6 +142,17 @@ function agentTokensFromEnv(): Map<string, AgentToken> {
   return token === undefined || token === ""
     ? new Map()
     : new Map([[token, { capabilities: [...ALL_AGENT_CAPABILITIES] }]]);
+}
+
+/** Interactive consent prompt on stderr; answers on stdin. Never logs tokens. */
+async function askInteractive(question: string): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = await rl.question(question);
+    return /^y(?:es)?$/iu.test(answer.trim());
+  } finally {
+    rl.close();
+  }
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -352,6 +372,7 @@ async function main(argv: string[]): Promise<number> {
           ...(scheduleLocal === undefined ? {} : { scheduleLocal }),
           ...(args.flags.get("yellow-confirmed") === true ? { yellowNoNamesConfirmed: true } : {}),
           ...(args.flags.get("manual-finish") === true ? { manualFinish: true } : {}),
+          ...(args.flags.get("rights-unverified") === true ? { rightsAcknowledged: true } : {}),
         });
         const state = repo.getJob(result.jobId).state;
         process.stdout.write(`${JSON.stringify({
@@ -365,6 +386,33 @@ async function main(argv: string[]): Promise<number> {
           ? `Jetzt veröffentlichen: ${result.approvalId}`
           : `Terminieren für ${scheduleLocal}: ${result.approvalId}`;
         process.stdout.write(`${action} · ${state} · signer local-key:${result.fingerprint}\n`);
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
+    case "consent": {
+      const sub = args.positionals[0] ?? "list";
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
+      const db = openDatabase(config.databasePath);
+      try {
+        const repo = new Repository(db);
+        if (sub === "list") {
+          const states = listConsent(repo);
+          if (json) process.stdout.write(`${JSON.stringify(states)}\n`);
+          else for (const state of states) process.stdout.write(`${state.action}  ${state.granted ? "granted" : "not granted"}\n`);
+          return 0;
+        }
+        if (sub !== "grant" && sub !== "revoke") {
+          throw new AppError(ERROR_CODES.usage, "consent requires list, grant <action> or revoke <action>");
+        }
+        const action = args.positionals[1];
+        if (action === undefined) throw new AppError(ERROR_CODES.usage, `consent ${sub} requires an action`);
+        if (sub === "grant") grantConsent(repo, action);
+        else revokeConsent(repo, action);
+        const state = { action, granted: sub === "grant" };
+        process.stdout.write(json ? `${JSON.stringify(state)}\n` : `${action}  ${state.granted ? "granted" : "revoked"}\n`);
       } finally {
         db.close();
       }
@@ -410,8 +458,20 @@ async function main(argv: string[]): Promise<number> {
         : undefined;
       const db = openDatabase(config.databasePath);
       try {
+        const repo = new Repository(db);
+        // Opening a tunnel is a consequential change. It only happens with Meta
+        // credentials present, so consent is required at this CLI boundary only
+        // (the scheduler library itself stays non-interactive). `serve` never
+        // starts a tunnel. Only the first grant is needed; it is sticky.
+        if (graph !== undefined && igUserId !== undefined) {
+          await requireConsent(repo, "start_tunnel", {
+            confirmed: args.flags.get("yes") === true,
+            interactive: process.stdin.isTTY === true,
+            ask: askInteractive,
+          });
+        }
         const result = await runDueJobs({
-          repo: new Repository(db),
+          repo,
           config,
           ...(graph === undefined || igUserId === undefined ? {} : { graph, igUserId }),
           ...(graph === undefined ? {} : { tunnelProvider: new OpenTunnelProvider() }),

@@ -17,6 +17,7 @@ import {
 import { openDatabase } from "../src/store/db.ts";
 import { Repository, type DraftFormat, type PublishJob } from "../src/store/repository.ts";
 import { SimulatedTunnelProvider } from "../src/transport/tunnel.ts";
+import { grantRights } from "./harness/fixtures.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
 interface Call {
@@ -193,6 +194,7 @@ function seed(options: SeedOptions = {}): SeedFixture {
     writeFileSync(join(f.config.mediaDir, assetId, "derivative.jpg"), bytesFor(index));
     return assetId;
   });
+  grantRights(f.repo, assetIds);
   for (const tag of options.personTags ?? []) {
     f.repo.addPersonTag({
       draftId: draft.id,
