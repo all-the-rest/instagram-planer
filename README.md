@@ -1,92 +1,153 @@
 # instagram-planer
 
-**Status:** Plan — planning only; no implementation yet.
+**Status:** In Arbeit — core, local UI, approval, scheduler and operator docs are
+implemented; a real Meta/OpenTunnel publish, the macOS sandbox canary and a
+user-presence signing key remain consent-gated open prerequisites (no release
+yet).
 
-A local-first planning, preview, approval and scheduling toolkit for publishing
-to a professional Instagram account through the official Instagram API.
+A local-first planner for a professional Instagram account: find what is still
+unposted, build a draft from your own archive with AI assistance, review it in
+a phone-shaped preview, approve it privately, and publish it on a schedule.
+Drafts, media, archive data and approvals stay on your Mac. Nothing is posted
+automatically without a separate human decision.
 
-The core is generic. Site-specific content adapters, filesystem protection
-mounts and eligibility policies are plugins or separate local components, so the
-same tool can be used with different photo archives, blogs, folders and review
-rules without baking one organisation's workflow into the core.
+## Visual tour (screenshot placeholder)
 
-## What the tool is for
+Pixel screenshots of the German UI need a real browser on the operator Mac;
+CI has no browser and the repository must not contain private media. This
+section therefore uses three deterministic substitutes: an architecture map,
+real CLI transcripts from synthetic fixtures, and checked-in projection
+goldens. No Instagram logos, app graphics or private photos are included.
 
-- **Archive coverage:** compare published articles/series with Instagram posts
-  and answer "which series already has a post, which is still open, and which
-  photos from it are unused?" — without claiming "never posted" when data is
-  incomplete.
-- **Seasonal ideas:** suggest a small, reasoned set of timely posts or archive
-  retrospectives, with cooldowns and duplicate protection.
-- **Drafting:** select a strong single image or a 3–5 image carousel, get a
-  short caption from verified facts, edit text and image order in a live
-  phone-shaped preview, and leave image-level comments for OpenCode.
-- **Guardrails:** a policy plugin can mark assets red / yellow / green /
-  unknown. Red and unknown block publishing; yellow requires an explicit manual
-  confirmation that no depicted person is named, supported (not replaced) by an
-  advisory check.
-- **Publishing:** after private human approval, a scheduler publishes via the
-  official API. Images are exposed to Meta only for the duration of that job
-  through a tiny isolated local image server behind OpenTunnel.
+### Architecture
 
-## Core principles
+```mermaid
+flowchart LR
+  subgraph Mac["Operator Mac — trusted host"]
+    CLI["CLI / private terminal<br/>ingest · approve · export · stop-all"]
+    UI["Loopback UI 127.0.0.1<br/>Entwürfe · Archiv · Vorschau · Kommentare"]
+    CORE["Core + policy gate<br/>red / yellow / green / unknown"]
+    DB[("SQLite + media derivatives<br/>Application Support")]
+    APPROVE["Signed approval<br/>bound to revision + hashes"]
+    SCHED["launchd → run-due<br/>one trigger, missed-run guard"]
+    IMG["Temporary image listener<br/>allowlisted JPEG bytes only"]
+  end
+  AGENT["OpenCode agent<br/>capability token"] -->|"suggestions / comments"| UI
+  CLI --> CORE
+  UI -->|"restricted API"| CORE
+  CORE --> DB
+  CLI --> APPROVE
+  APPROVE --> SCHED
+  SCHED -->|"due job only"| IMG
+  AGENT -.->|"forbidden: approve · publish · original names · tokens"| CORE
+  IMG -->|"per-job tunnel"| TUNNEL["OpenTunnel relay"]
+  TUNNEL --> META["Meta Graph API<br/>containers → publish"]
+  SCHED -->|"OAuth + API, consented"| META
+```
 
-1. **Local first.** Drafts, archive, SQLite database, preview and approval stay
-   on the local machine. There is no hosted backend or second chat. External
-   network calls are limited to Meta (OAuth + API) and the temporary image
-   tunnel during an actual publishing job.
-2. **Generic core, explicit plugins.** Content sources, asset eligibility and
-   (optional) publishing transports are contracts. Personal filtering scripts
-   (for example a mount that only exposes files without a red marking) can live
-   outside this repository.
-3. **Least data exposure.** Agents and the preview UI work with opaque asset IDs
-   and sanitized derivatives. Original filenames, provenance and policy
-   decisions stay in the private host layer. Every asset has a content hash and
-   is revalidated before AI hand-off, export and publishing.
-4. **Human control.** The agent proposes field-level changes and never approves
-   or publishes. Approval is bound to an exact draft revision, media hashes,
-   account and schedule; any change invalidates it.
-5. **Small attack surface.** The only publicly reachable listener is a minimal
-   image server that serves allowlisted JPEG bytes from memory for one job. It
-   is separate from the control API, has no filesystem paths, no Meta secrets
-   and a short enforced lifetime. A central stop control cancels unsent jobs
-   and closes only this tool's image routes.
-6. **Honest limits.** Missing data is shown as missing, ambiguous publish
-   outcomes block retries, approximations in the preview are labelled as such,
-   and platform capabilities are verified for the connected account instead of
-   assumed.
+### Real CLI output (synthetic data, anonymized paths)
 
-## Planned architecture
+Seeded in a temp directory with harmless generated JPEGs named
+`beispiel-01.jpg`, `motiv-gelb-02.jpg` and `test-rot-03.jpg`, plus a test
+export profile. `<DEMO_DIR>` replaces the temporary path.
 
-| Component | Responsibility |
-| --- | --- |
-| Core library + SQLite store | Shared data model, validation, drafts/revisions, links, jobs, provenance. |
-| Eligibility plugin contract | Returns red / yellow / green / unknown for an asset; result is enforced by the trusted publish gate. |
-| Content-source adapters | Read-only article/gallery metadata; local folder/file lists and extra images. |
-| Ingest + sanitized derivatives | Neutral IDs, content hashes, metadata stripping, private original-name view on the host. |
-| Local app (CLI + loopback HTTP/HTML UI) | Draft workspace, preview, archive views, human edits, feedback polling. |
-| Agent API + OpenCode skill | Versioned local API; OpenCode skill drives CLI/API with field-level suggestions. |
-| Publishing gate + approval | Revalidates policy and approval; private human confirmation outside agent control. |
-| Publishing transport | Per-job isolated image server + OpenTunnel SDK; official Meta container/publish workflow. |
-| Scheduler | Local due-job runner (macOS `launchd` first) with timezone and missed-run handling. |
+```text
+$ pnpm cli ingest --path <DEMO_DIR>/source --volume-root <DEMO_DIR>/source \
+    --volume-label Demo --profile <DEMO_DIR>/profile.json --data-dir <DEMO_DIR>/data
+accepted:green:no_labels  1
+accepted:yellow:filename_yellow  1
+blocked:red:filename_red  1
 
-## Planned stack (from org conventions and hidden skills)
+$ pnpm cli private diagnose --data-dir <DEMO_DIR>/data
+green  no_labels  1
+yellow  filename_yellow  1
 
-- TypeScript on Node, pnpm with version ranges + lockfile (no exact pins).
-- SQLite for local state; large previews and allowed copies stored separately.
-- Minimal Node `http` for the loopback app and the isolated image server; no
-  static directory serving.
-- React + Vite + Lingui if a React UI is used (German UI, English code/docs);
-  otherwise a self-contained HTML/JS bundle. Decided in the scaffold issue.
-- macOS Keychain for OAuth tokens; `launchd` as the single scheduler trigger;
-  optional `.app` launcher via `macos-launcher`.
-- Automated tests per stack, canonical ratchet gates from the code-start
-  issue onward.
+$ pnpm cli check --offline --draft dr_demo001 --data-dir <DEMO_DIR>/data
+offline check ok (1 drafts checked)
 
-See [docs/architecture.md](docs/architecture.md),
-[docs/security-model.md](docs/security-model.md) and
-[docs/decisions.md](docs/decisions.md). The actionable work packages live in
-GitHub Issues, grouped by stage labels.
+$ pnpm cli export --draft dr_demo001 --data-dir <DEMO_DIR>/data
+exported 1 file(s) to <DEMO_DIR>/data/exports/dr_demo001-r1
+
+$ pnpm cli run-due --data-dir <DEMO_DIR>/data
+run-due 2026-12-17T12:21:01.716Z: ran 0, missed 0, skipped 1
+skipped pj_d82306a0-a2d8-4bbf-8825-ba38aaba2c2a no Meta credentials (issue #9)
+
+$ pnpm cli stop-all --data-dir <DEMO_DIR>/data
+stopped 1 job(s), 0 image session(s) in this process
+```
+
+The red file was blocked before any metadata read, so it never enters the
+database; `run-due` proves that a due job is skipped, not published, when no
+Meta credentials and no consent are present.
+
+### Checked-in goldens
+
+[`tests/goldens/`](tests/goldens/) holds verified expectations for a draft
+projection, an archive coverage row and an export manifest. They are compared
+by [`tests/goldens.test.ts`](tests/goldens.test.ts) on every `pnpm check`, so
+they cannot become decorative. Deliberate updates are documented in
+[`tests/goldens/README.md`](tests/goldens/README.md).
+
+## What it can do
+
+- **Archive coverage & gaps:** compare articles/series with feed posts,
+  carousels, collaborations and stories; separate "covered" from
+  "no hit in the checked range" and from incomplete data. Seasonal ideas
+  explain why now, what existed and what is new.
+- **Matching evidence levels:** own publish, confirmed manual, text and visual
+  links; manual decisions survive repeat syncs and contradictions are shown.
+- **Editor & preview:** pick a single image or a 3–5 image carousel, edit
+  caption/alt text/order in a phone-shaped feed, carousel or story preview
+  (*Vorschau*), with approximate safe areas (*Risikobereiche*) clearly marked.
+- **Yellow protection:** one yellow (*gelb*) asset makes the whole post
+  sensitive — no names, handles, tags or collaborators, plus mandatory human
+  visual confirmation. Red and unknown never reach the preview or an agent.
+- **Approval & signed record:** approval (*Freigabe*) is a private terminal
+  action bound to the exact revision, media hashes, account and schedule; any
+  change invalidates it. It is signed and reverified before any network call.
+- **Scheduler:** a single `launchd` trigger runs due jobs, warns about DST,
+  parks late runs as `missed`, and needs fresh consent to open a tunnel.
+- **Isolated image transport:** only during a due job, a separate minimal
+  listener serves allowlisted JPEG bytes through a temporary OpenTunnel route;
+  the control/agent API is never routed. `stop-all` parks unsent jobs.
+- **Offline export & agent loop:** `check --offline` and `export` write
+  sanitized JPEGs, caption and manifest locally; comments and field-level
+  suggestions come from OpenCode via a capability-scoped loopback API. The
+  agent cannot approve, publish, expand sources or see original filenames.
+- **Privacy & security model:** opaque asset IDs, local SQLite/Keychain,
+  consent gates, no hosted backend, no second chat. See
+  [docs/security-model.md](docs/security-model.md).
+
+## Quick start
+
+```sh
+pnpm install
+pnpm check                       # typecheck + full test suite
+pnpm start                       # prints: Local review: http://127.0.0.1:<port>
+pnpm cli help                    # all commands, including accounts, rights, consent
+pnpm cli consent list
+```
+
+On macOS, data lives in `~/Library/Application Support/instagram-planer/`
+(override with `--data-dir`). See the guide for setup, backup and daily flow.
+
+## Docs
+
+- [Operator guide](docs/guide.md) — setup, daily flow, troubleshooting, limits
+- [Architecture](docs/architecture.md) — components, data flow, stages
+- [Security model](docs/security-model.md) — trust boundaries and invariants
+- [Acceptance matrix](docs/acceptance.md) — what is simulated vs real-tested
+- [Scheduler](docs/scheduler.md) — launchd install, DST, missed runs
+- [Decisions](docs/decisions.md) — settled choices and open points
+
+## Limits
+
+Automated checks use synthetic fixtures and mocks only: no real credentials,
+Meta calls, relay traffic or private media. A first real Meta/OpenTunnel run
+needs separate operator consent; the macOS sandbox canary and a Keychain/
+Secure Enclave user-presence signing key are still open. Previews are
+approximations, sRGB is reported as unverified, and "no hit" never means
+"never posted". Posting is a deliberate human step, never an agent action.
 
 ## License
 

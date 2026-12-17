@@ -1,0 +1,38 @@
+{
+  "draftId": "dr_golden",
+  "revision": 1,
+  "format": "carousel",
+  "exportedAt": "2026-01-10T09:00:00.000Z",
+  "files": [
+    {
+      "name": "001.jpg",
+      "assetId": "as_000000000001",
+      "sha256": "b30144578db4fb59cd3c35bfe0022123b9ffac5596fef1593ff975bc7600c9a1",
+      "width": 1080,
+      "height": 1350
+    },
+    {
+      "name": "002.jpg",
+      "assetId": "as_000000000002",
+      "sha256": "b30144578db4fb59cd3c35bfe0022123b9ffac5596fef1593ff975bc7600c9a1",
+      "width": 1080,
+      "height": 1350
+    }
+  ],
+  "caption": "Golden caption",
+  "scheduleLocal": null,
+  "scheduleUtc": null,
+  "timezone": "Europe/Vienna",
+  "people": [],
+  "policy": {
+    "yellow": true,
+    "yellowConfirmationRequired": true,
+    "srgbVerified": false,
+    "warnings": [
+      "yellow assets present: manual confirmation required before publishing",
+      "draft policy state not computed yet; asset-derived state used: yellow",
+      "policy state unknown differs from asset-derived state yellow",
+      "sRGB not verifiable locally (no colour surface in inspector); trusted ingest restricts colour segments"
+    ]
+  }
+}

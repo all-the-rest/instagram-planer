@@ -1,0 +1,42 @@
+{
+  "id": "dr_golden",
+  "revision": 1,
+  "format": "carousel",
+  "status": "draft",
+  "accountId": "acc_golden",
+  "sourceKind": "article",
+  "sourceRef": "art_golden",
+  "caption": "Golden caption",
+  "scheduleLocal": null,
+  "scheduleUtc": null,
+  "timezone": "Europe/Vienna",
+  "policyState": "unknown",
+  "approvedRevision": null,
+  "updatedAt": "2026-01-10T09:00:00.000Z",
+  "images": [
+    {
+      "assetId": "as_000000000001",
+      "position": 0,
+      "altText": "Golden alt one",
+      "role": "main"
+    },
+    {
+      "assetId": "as_000000000002",
+      "position": 1,
+      "altText": "Golden alt two",
+      "role": "main"
+    }
+  ],
+  "people": [],
+  "policy": {
+    "yellowAssetIds": [
+      "as_000000000002"
+    ],
+    "redAssetIds": [],
+    "unknownAssetIds": [],
+    "canAddPeople": false,
+    "warnings": [
+      "yellow: post-weit schützenswert – keine Namen, Handles, Tags, Co-Autoren, Orte oder Links; manuelle Sichtprüfung nötig"
+    ]
+  }
+}
