@@ -10,6 +10,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP, type AddressInfo } from "node:net";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
+import { GRAPH_API_BASE } from "../core/meta.ts";
 import type { StoredToken } from "./token-store.ts";
 
 export type LoginMethod = "instagram_login" | "unified_login";
@@ -34,7 +35,7 @@ const TOKEN_URLS = {
   instagramShortLived: "https://api.instagram.com/oauth/access_token",
   instagramLongLived: "https://graph.instagram.com/access_token",
   instagramRefresh: "https://graph.instagram.com/refresh_access_token",
-  unified: "https://graph.facebook.com/v21.0/oauth/access_token",
+  unified: `${GRAPH_API_BASE}/oauth/access_token`,
 } as const;
 
 function requireNonEmpty(value: string, name: string): void {

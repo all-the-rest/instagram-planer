@@ -6,6 +6,7 @@ import { approvalPreview, createApproval } from "./approval/approve.ts";
 import { operatorOverview, stopAll } from "./approval/stop-all.ts";
 import { AppError, EXIT_CODES, ERROR_CODES } from "./core/errors.ts";
 import { resolveConfig } from "./core/config.ts";
+import { GRAPH_API_BASE } from "./core/meta.ts";
 import { DEFAULT_TIMEZONE, scheduleWarnings } from "./core/time.ts";
 import { startAppServer } from "./app/server.ts";
 import type { AgentToken } from "./app/routes.ts";
@@ -241,7 +242,7 @@ async function main(argv: string[]): Promise<number> {
       const igUserId = process.env["IGPLAN_IG_USER_ID"];
       const metaToken = process.env["IGPLAN_META_ACCESS_TOKEN"];
       const graph = igUserId && metaToken
-        ? new HttpGraphClient("https://graph.facebook.com/v21.0", metaToken)
+        ? new HttpGraphClient(GRAPH_API_BASE, metaToken)
         : undefined;
       const db = openDatabase(config.databasePath);
       const repo = new Repository(db);
@@ -861,7 +862,7 @@ async function main(argv: string[]): Promise<number> {
           await requireConsent(repo, "first_external_transfer", consentOptions);
         }
         const graph = hasCredentials && metaToken !== undefined
-          ? new HttpGraphClient("https://graph.facebook.com/v21.0", metaToken)
+          ? new HttpGraphClient(GRAPH_API_BASE, metaToken)
           : undefined;
         const result = await runDueJobs({
           repo,

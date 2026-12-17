@@ -6,6 +6,7 @@
 
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { newPrefixedId } from "../core/ids.ts";
+import { GRAPH_API_BASE } from "../core/meta.ts";
 import type { Repository } from "../store/repository.ts";
 import {
   assertRedirectUri,
@@ -84,14 +85,14 @@ export function createGraphIdentityFetcher(options: {
   baseUrl?: string;
   fetchFn?: typeof fetch;
 }): (accessToken: string) => Promise<Identity> {
-  const baseUrl = options.baseUrl ?? "https://graph.facebook.com/v21.0";
+  const baseUrl = options.baseUrl ?? GRAPH_API_BASE;
   const fetchFn = options.fetchFn ?? fetch;
   return async (accessToken: string): Promise<Identity> => {
     const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
     // Unified Login issues a system-user token: /me is the system user, the
     // Instagram accounts it can act for are listed as assigned accounts.
     const unified = options.loginMethod === "unified_login";
-    // Relative to the base path so a version segment (/v21.0) is preserved.
+    // Relative to the base path so a version segment (/v25.0) is preserved.
     const url = new URL(unified ? "me/assigned_instagram_accounts" : "me", base);
     url.searchParams.set("fields", unified ? "id,username" : "user_id,username,account_type");
     let response: Response;

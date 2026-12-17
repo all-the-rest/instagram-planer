@@ -246,6 +246,30 @@ version-dependent and must be rechecked in the account-check work package.
   `locked` state with a reconnect instruction, never a silent publish failure.
   `keytar` is archived/unmaintained and is not used.
 
+### Connected account capability matrix (#1, verified 2026-12-17)
+
+Read-only Graph API calls with the connected Unified Login token; no post was
+created or published. No token, secret or full OAuth URL is recorded here.
+
+| Capability | State | Evidence |
+| --- | --- | --- |
+| Login path | confirmed | Unified Login / Facebook Login for Business (`config_id`); system user `igplan System User` (id `122101089981585154`) with exactly one assigned Instagram account `reisinger.pictures` (`17841405677319202`). |
+| Granted permissions | confirmed | `/me/permissions`: `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments`, `instagram_manage_messages`, `public_profile`. No `pages_*`, `business_management` or `instagram_manage_insights`. |
+| Posting quota | confirmed | `/{ig-id}/content_publishing_limit`: `quota_usage: 0`, `quota_total: 100` per `86400` s. Read it at runtime, never hardcode it. |
+| Feed photo / carousel | documented, unverified for publishing | Meta documents both for the unified path; the account's media list contains `IMAGE`/`FEED` items. A successful login or existing media is not proof that this app can publish. |
+| Story publishing | documented, unverified | Meta documents `media_type=STORIES` on the unified path; no non-publishing probe reports per-account story support. Must be confirmed with a consented test post, never assumed. |
+| Collaborations | documented, unverified | Up to three collaborators on supported feed/carousel/reel formats, not stories. Needs a real publish to confirm. |
+| User tags / mentions | documented, unverified | `user_tags` with x/y on images; mention support in stories. Same confirmation limit. |
+| Alt text | documented, unverified | `alt_text` on images (per current docs not stories/reels). |
+| Facebook Page target | unavailable | `/me/accounts` is empty and no `pages_*` permission is granted: no Page asset is assigned to the system user. A Page token cannot be derived until the operator assigns the asset and the login configuration includes the Page scopes (#29). |
+| Token lifecycle | confirmed (config) | BISU system-user token, no expiry reported by the token endpoint; refresh belongs to the BISU token configuration (`bisu_management`) and is never done by this tool. |
+| Graph API version | pinned | `v25.0` in `src/core/meta.ts` (released 2026-02-18, available until 2028-07-29; the former `v21.0` pin expires 2027-01-21). All calls above succeeded on `v25.0`. |
+
+A capability marked *documented, unverified* stays unknown for this account:
+only a consented real publish (separate approval, uncritical test image) can
+move it to confirmed. The `content_publishing_limit` call and the media list are
+pure reads and are safe to repeat.
+
 ## 8. Temporary image server and tunnel
 
 The server intentionally uses the smallest possible surface (Node's core

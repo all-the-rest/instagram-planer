@@ -36,7 +36,7 @@ by the CLI or this skill:
   takes precedence over the single variable. Invalid JSON or a bad shape is a
   startup usage error. Grant only the capabilities a task needs.
 - `IGPLAN_IG_USER_ID` + `IGPLAN_META_ACCESS_TOKEN` — enable `archive:sync`
-  through `https://graph.facebook.com/v21.0`. Both are required; otherwise sync
+  through `https://graph.facebook.com/v25.0`. Both are required; otherwise sync
   answers `503`. `IGPLAN_ACCOUNT_ID` selects the account (default `default`).
 
 ## Capability tokens
