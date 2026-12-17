@@ -525,7 +525,7 @@ export function renderIndex(options: { sessionToken: string }): string {
       jobs + "</tbody></table>" +
       "<h4>Aufmerksamkeit nötig</h4><table><thead><tr><th>Entwurf</th><th>Status</th><th>Termin (UTC)</th><th>Grund · Zeit</th></tr></thead><tbody>" +
       attention + "</tbody></table>" +
-      "<h4>Archiv-Sync</h4><p class=\"muted\">" + esc(sync ? sync.status + " · " + (sync.lastSuccessAt || "nie") : "keine Aufzeichnung") + "</p>" +
+      "<h4>Archiv-Sync</h4><p class='muted'>" + esc(sync ? sync.status + " · " + (sync.lastSuccessAt || "nie") : "keine Aufzeichnung") + "</p>" +
       "<h4>Bildrouten</h4><p>" + routes + "</p>";
   }
 

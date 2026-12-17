@@ -3,6 +3,7 @@ import { request } from "node:http";
 import { test } from "node:test";
 import { resolveConfig } from "../src/core/config.ts";
 import { startAppServer } from "../src/app/server.ts";
+import { renderIndex } from "../src/app/ui.ts";
 
 function rawStatus(url: string, hostHeader: string): Promise<number> {
   const target = new URL(url);
@@ -47,4 +48,13 @@ test("foreign Host header is rejected", async () => {
   } finally {
     await running.close();
   }
+});
+
+test("the embedded ui script compiles", () => {
+  const html = renderIndex({ sessionToken: "s" });
+  const script = html.split("<script>")[1]?.split("</script>")[0];
+  assert.ok(script !== undefined && script.length > 0, "inline script missing");
+  // Compiles without executing: one syntax error breaks the whole UI, and no
+  // browser runs in CI to notice it otherwise.
+  assert.doesNotThrow(() => new Function(script));
 });
