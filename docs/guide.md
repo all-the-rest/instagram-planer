@@ -1,0 +1,283 @@
+# Operator guide
+
+**Status:** In Arbeit — describes the shipped CLI/UI and scheduler; a real
+Meta/OpenTunnel publish, the macOS sandbox canary and a user-presence signing
+key remain open prerequisites. Commands below match `igplan help` (`pnpm cli
+help`) at this revision.
+
+This is the practical companion to [architecture.md](architecture.md) and
+[security-model.md](security-model.md). All examples use synthetic data; no
+private filenames, paths or tokens appear here.
+
+## 1. Prerequisites and setup
+
+- **macOS** is the target platform: Keychain token storage, `launchd` and the
+  sandbox proof are Mac-specific. Other hosts fail closed for token storage
+  (`unsupported`).
+- **Node >= 24** and **pnpm**. No external image tools (ImageMagick, ExifTool,
+  RAW converters) are required by the core: JPEG inspection, metadata stripping
+  and sanitized derivatives are built in. A private export-profile checker or
+  protection mount may live outside this repository.
+- Install and verify:
+
+  ```sh
+  git clone <this-repo> instagram-planer && cd instagram-planer
+  pnpm install
+  pnpm check                 # strict TypeScript + full test suite
+  pnpm start                 # same as: node src/cli.ts serve
+  ```
+
+- `serve` prints `Local review: http://127.0.0.1:<port>`. The control/UI/agent
+  API is loopback-only and is never routed through the tunnel. Stop it with
+  Ctrl-C. An optional `.app` launcher is not shipped; for macOS scheduling use
+  the `launchd` template in [scheduler.md](scheduler.md).
+- **Data locations** (default `~/Library/Application Support/instagram-planer/`,
+  override with `--data-dir <path>`; on non-macOS `XDG_DATA_HOME` is honoured):
+
+  | Path | Contents |
+  | --- | --- |
+  | `planer.sqlite` (+ WAL/SHM) | Drafts, assets, links, jobs, approvals, settings, sync state. Private — never given to the agent. |
+  | `media/<assetId>/` | Sanitized derivatives (only allowlisted JPEG bytes). |
+  | `previews/`, `exports/` | Generated preview images; ordered manual-post bundles. |
+  | `staging/`, `scheduler.lock` | Per-job temporary exports and the scheduler lock. |
+  | `keys/` | Local Ed25519 approval key (0700 dir, 0600 private key). |
+
+- **Backup / restore / delete.** Stop `serve` and the LaunchAgent first, then
+  copy the whole data directory (e.g. with `cp -a` or `tar`) to a private
+  location. For a consistent copy while the app is running, use SQLite's
+  `VACUUM INTO` (the library helper is `backupDatabase` in `src/store/db.ts`)
+  and copy `media/` separately. Restore by copying the directory back with the
+  same ownership and 0700 modes; verify with `pnpm cli status` and
+  `pnpm cli check --offline`. To delete everything: remove the data directory
+  (including `keys/`) and each Keychain item via
+  `security delete-generic-password -a <accountId> -s com.all-the-rest.instagram-planer`.
+  `igplan consent revoke` only removes consent grants; it does not delete data.
+  Deletion is irreversible and never touches originals on your source volumes.
+
+## 2. First run
+
+1. **Test the export profile.** Create a small JSON with `id`, `version`,
+   `redLabels`, `yellowLabels` and `confirmed: true`, but only set `confirmed`
+   after *you* have verified that red, yellow and unmarked exports are
+   distinguishable. There is no separate `profile test` command: run `ingest`
+   on harmless synthetic copies and read the counts (a `confirmed: false`
+   profile never yields `green`). The test fixture in
+   `tests/helpers/jpeg.ts:testProfile` shows the shape.
+2. **Ingest image locations.** Run once per location (article export folder,
+   extra-image folder, mounted source). `--volume-root` is the stable root and
+   `--volume-label` the human label; original names and paths stay in the DB:
+
+   ```sh
+   pnpm cli ingest --path <folder> --volume-root <root> --volume-label <label> \
+     --profile <profile.json> --data-dir <dataDir>
+   ```
+
+   Counts such as `accepted:green:no_labels 1`,
+   `accepted:yellow:filename_yellow 1`, `blocked:red:filename_red 1` are the
+   expected shape. A red file is blocked before metadata is read and never
+   enters the register; a changed/unreadable file is held as `unknown`.
+   Mounting a new source is a consequential action (`mount_source` consent).
+3. **Choose a source for a draft:** an article from the synced archive, a folder
+   or a file list, with extra images from another ingest. Red/unknown assets
+   never appear; cover images count once even when also in a gallery.
+   **Current gap:** there is no `igplan draft` command yet; drafts are created
+   through the local `startDraft` library / OpenCode skill integration, and the
+   UI lists drafts that already exist (`Entwürfe`).
+4. **Private original-name check (host terminal only):**
+
+   ```sh
+   pnpm cli private list          # assetId, class, original name, source path
+   pnpm cli private diagnose      # counts by classification and reason only
+   pnpm cli approval-preview --draft <id>
+   ```
+
+   `approval-preview` puts the private originals beside the planned public
+   caption/alt texts. None of these exist on the HTTP API.
+5. **Archive sync (needs a Meta account).** Connect with
+   `pnpm cli accounts connect --app-id <id> --app-secret-env <NAME>
+   --login-method instagram_login|unified_login [--no-browser]`; check
+   `pnpm cli accounts status`. Then set `IGPLAN_IG_USER_ID` and
+   `IGPLAN_META_ACCESS_TOKEN` on the `serve` process, grant
+   `first_external_transfer` consent, and let an agent with `archive:sync`
+   call `POST /api/v1/archive/sync`. `serve` itself never syncs or opens a
+   tunnel. Note: account linking/token handling is mock-tested (#9); the env
+   variables are the current Graph credential path for sync.
+6. **Review matching and ideas.** `POST /api/v1/archive/matching` proposes
+   links; a human confirms or rejects them (agents cannot claim
+   `confirmed`/`manual`/`own_publish` evidence). The UI's `Archiv` tab shows
+   coverage (*Archiv-Abdeckung*) and seasonal ideas (*Ideen*). "No hit in the
+   checked range" is not "never posted".
+7. **Preview and iterate.** Open the printed local URL: `Entwürfe` → a draft
+   gives the phone preview, caption/alt-text fields, image order, comments and
+   agent suggestions. Direct edits are human changes; notes are internal work
+   orders. An agent reads with `draft:read`, writes comments with
+   `comment:write` and proposes with `suggest:write`; you accept or discard in
+   the UI. Stale revisions produce a conflict banner, never a silent overwrite.
+8. **Export, approval, scheduling** (all in the private terminal):
+
+   ```sh
+   pnpm cli check --offline --draft <id>
+   pnpm cli export --draft <id>
+   pnpm cli approve --draft <id> --account <id> --export-only        # Nur exportieren
+   pnpm cli approve --draft <id> --account <id>                       # Jetzt veröffentlichen
+   pnpm cli approve --draft <id> --account <id> --schedule-local 2026-12-20T09:30
+   pnpm cli approve --draft <id> --account <id> --yellow-confirmed \
+     --manual-finish --rights-unverified                              # only when applicable
+   ```
+
+   Approval signs an exact record (revision, media hashes, account, texts,
+   people, format, schedule, policy); any change invalidates it. Use
+   `--rights-unverified` only for otherwise externally cleared *unknown*
+   rights. Install the LaunchAgent per [scheduler.md](scheduler.md); it calls
+   `run-due --once` every minute, with no tunnel while waiting.
+
+## 3. Daily flow
+
+1. Start `pnpm start` when you want to review; install/keep the LaunchAgent for
+   publishing. Check `pnpm cli consent list`.
+2. Configure the private source/mount or plugin. External scripts and mounts
+   **only propose** evidence (rights proposals, candidate links); a human in
+   the trusted host confirms. `mount_source`, `change_os_permissions` and
+   `create_recurring_cost` are consent-gated; the first two have no CLI call
+   sites yet, so configure them deliberately outside the agent.
+3. Re-ingest changed folders and run `private diagnose`; sync the archive via
+   the consented API route when credentials are configured.
+4. Review `Archiv` coverage and open link suggestions; decide what is eligible.
+5. Start a draft from an article/folder/extra selection, use contact sheets or
+   the agent for a caption, and resolve comments/suggestions in `Entwürfe`.
+6. Inspect the phone preview (including yellow risk notes and story
+   *Risikobereiche*), then `approval-preview`, `check --offline` and `export`.
+7. Approve in the terminal: `--schedule-local` (*Terminieren für*) or default
+   immediate approval (*Jetzt veröffentlichen*). A story with
+   `--manual-finish` is parked before any network call for manual stickers.
+8. Next morning: `pnpm cli status`, `pnpm cli next-due`, and
+   `pnpm cli run-due --json` (or LaunchAgent logs). Attention items include
+   `missed`, `status_unknown`, `failed`, `stopped` and `manual_finish`; a
+   `status_unknown` post is never retried automatically.
+
+## 4. Blocking an already scheduled motif
+
+1. **Revalidate:** re-ingest the source, run `private list` / `private diagnose`
+   and `approval-preview`. A new red/unknown finding removes derivatives and
+   revokes media URLs for the affected post.
+2. **Invalidate approval:** any edit to the draft bumps its revision and clears
+   `approved_revision`; the scheduler re-verifies the signature and binding
+   before acquiring a lease, so the old approval cannot publish. A job late by
+   more than the tolerance becomes terminal `missed` with its approval
+   detached — it needs a brand-new approval and job.
+3. **Revoke routes:** `pnpm cli stop-all` parks unsent jobs as terminal
+   `stopped`, clears leases and closes this tool's image routes *in the server
+   process*. A separate CLI invocation only changes the DB; follow with
+   `launchctl bootout gui/$UID/com.all-the-rest.instagram-planer.scheduler` to
+   remove the trigger. Stop first, then unload.
+4. **Remove tunnel identity (different action):**
+   `pnpm cli tunnel remove-profile` deletes only this tool's dedicated
+   OpenTunnel profile; foreign/OpenCode-Desktop profiles are never touched.
+   Stopping a job does not remove the profile, and removing the profile does
+   not park jobs. `stop-all` never deletes originals or published posts.
+
+## 5. Accounts
+
+| Command | Meaning |
+| --- | --- |
+| `pnpm cli accounts list` | Connected accounts and token states (no secrets). |
+| `pnpm cli accounts status` | Login-path capability matrix (`publish`, `insights`, `refresh`) and token states. |
+| `pnpm cli accounts connect --app-id <id> --app-secret-env <NAME> [--login-method instagram_login|unified_login] [--no-browser] [--port <n>]` | Official OAuth loopback connect; requires `link_meta_account` consent; secret read from the named env variable, never argv. |
+| `pnpm cli accounts switch <id>` | Select the active account. |
+| `pnpm cli accounts refresh <id>` | Proactive refresh where the login path allows it. |
+| `pnpm cli accounts disconnect <id>` | Delete token/metadata; drafts and jobs are kept. |
+
+Token states: `ok`, `expiring_soon` (refresh < 7 days before expiry), `expired`,
+`revoked`, `missing`, `locked` (unlock or reconnect). The store state is
+`available`, `locked` or `unsupported` (non-macOS). Tokens are generic Keychain
+passwords under service `com.all-the-rest.instagram-planer`, one item per
+account id; non-secret metadata is in the SQLite settings store. **Instagram
+Login** (Graph Instagram) can refresh long-lived tokens with
+`ig_refresh_token` when at least 24h old, unexpired and correctly scoped;
+**Unified Login / BISU** (Graph Facebook) token lifetime is managed through
+Meta's token API and is never refreshed by this tool. Do not mix tokens or
+login paths. Known limitation: headless `security add-generic-password -w` briefly exposes the secret in the process list; `-A` is never used.
+
+## 6. Rights (`rights set|import|confirm|reject`)
+
+Colour is not permission. Rights are append-only, per asset **and** per
+article/series; only the newest **confirmed** decision counts.
+
+```sh
+pnpm cli rights list [--asset <id>|--article <id>]
+pnpm cli rights set --asset <id> --rights cleared --instagram --ai \
+  --external allowed [--accreditation <text>] [--embargo-until <iso>] [--note <text>]
+pnpm cli rights import --file <json>     # proposals only, never effective
+pnpm cli rights confirm <decisionId>
+pnpm cli rights reject <decisionId>
+```
+
+States: `unknown | cleared | restricted | denied`; external processing:
+`unknown | allowed | denied`. Unknown, denied or restricted rights, a future
+embargo or a missing flag block export/approval/publish. Instagram upload is
+external processing (`--external allowed` plus `--instagram`); AI processing
+needs `--ai`; a local export writes files only and does not need the external
+flag. `approve --rights-unverified` only records that an operator cleared
+*unknown* rights externally; it never overrides a recorded denial,
+restriction, embargo or flag.
+
+## 7. Exit codes and structured errors
+
+`ERROR_CODES` are stable strings; `EXIT_CODES` are the process exits. Errors on
+stderr are `<code>: <message>`; API errors are
+`{ "error": { "code", "message", "details" } }` with HTTP status 401
+(unauthorized), 404 (not found), 409 (conflict), 403 (policy/blocked), 400
+(validation/usage), 503 (unavailable) or 500 (internal).
+
+| Code | Exit | Typical cause |
+| --- | --- | --- |
+| `internal` | 1 | Unexpected failure; check logs, do not retry blindly. |
+| `usage` | 2 | Missing/unknown command or flag. |
+| `validation` | 3 | Offline check failed, bad ID/JSON, DST gap. |
+| `not_found` | 4 | No DB/draft/article/media yet. |
+| `conflict` | 5 | Stale revision, scheduler already running, link conflict. |
+| `policy` | 6 | Consent missing, red/yellow/rights block, agent on human-only route. |
+| `blocked` | 7 | Asset blocked by the trusted checker. |
+| `unavailable` | 8 | Keychain locked/unsupported, tunnel SDK missing, Graph unavailable. |
+| `unauthorized` | 9 | Missing/invalid session or agent token. |
+
+## 8. Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| `keychain locked: unlock or reconnect` | Unlock the login Keychain on the Mac, then `accounts refresh`/reconnect. A LaunchAgent may start locked; the run is skipped, never silently published. |
+| `expired` / `revoked` token | Run `accounts refresh <id>` where supported; revoked or expired needs a fresh `accounts connect` and `link_meta_account` consent. Instagram Login refresh only for ≥24h old unexpired tokens; BISU is not refreshed here. |
+| Tunnel/Meta failure | No fallback service is used. Keep the draft/export/job intact, check logs and `status`; re-consent with `start_tunnel` / `first_external_transfer` if revoked; remove only this tool's profile with `tunnel remove-profile`. A leak exposes at most the current job's images. |
+| Missed schedule | Late beyond tolerance is terminal `missed`; `status` shows it under *Aufmerksamkeit nötig*. The old approval is detached — create a new draft revision/approval/job. |
+| Locked/unmounted volume | Ingest holds the file as `unknown`; re-mount and re-ingest. Identity revalidation blocks a changed file between check and copy; derivatives of later-blocked assets are revoked. |
+| Incomplete archive coverage | Sync errors, missing video links or partial carousel children lower data quality; a "no hit" means "no match in the checked range". Complete the sync or make a conscious manual decision. |
+| `conflict: scheduler already running` (exit 5) | Another pass holds `<dataDir>/scheduler.lock`; wait or check `owner.json`. Never run a second trigger; a stale lock is renamed aside after twice the lease. |
+| `policy: operator consent required for …` (exit 6) | `pnpm cli consent grant <action>` or re-run interactively/with `--yes`. An agent cannot grant consent. `run-due` needs `start_tunnel` + `first_external_transfer` when credentials exist. |
+
+## 9. Limitations and consent
+
+- **Simulated vs real:** all automated acceptance checks use synthetic fixtures
+  and mocks — no real credentials, Meta calls, relay traffic or private media
+  ([acceptance.md](acceptance.md)). A
+  first real Meta/OpenTunnel publish is a separate, consented manual step; no
+  production post during development.
+- **Open prerequisites:** macOS sandbox canary for the image child (#3), real
+  Meta/OpenTunnel consent and domain-reachability test, and a Keychain/Secure
+  Enclave user-presence signing key (#3/#9). The current Ed25519 file key is a
+  host-file boundary, **not** an OS user-presence proof.
+- **Six consent actions** (`pnpm cli consent list`): `link_meta_account`,
+  `start_tunnel`, `first_external_transfer`, `mount_source`,
+  `change_os_permissions`, `create_recurring_cost`. The last three have no
+  enforcing call site yet and must be handled deliberately by the operator.
+  No publish happens without a separate signed human approval.
+- **Irreducible limits:** already transmitted bytes cannot be recalled; no face
+  recognition or anonymity guarantee for yellow motifs; preview overlays and
+  safe areas are approximations; sRGB cannot be verified locally; Instagram
+  history is limited to the most recent ~10k media and stories to ~24h;
+  containers expire after 24h and quotas come from the API.
+- **Costs and dependencies:** the OpenCode subscription runs the agent; the
+  OpenTunnel relay is opened only for a due job (relay minutes are the real
+  variable cost); Meta API itself is free but quota-limited
+  (`content_publishing_limit`, never hardcoded). External dependencies are
+  Meta Graph endpoints, the OpenTunnel client/relay, macOS Keychain, `launchd`
+  and Node/pnpm. No hosted backend, no second chat, no automatic posting.
