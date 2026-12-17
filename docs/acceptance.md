@@ -118,10 +118,12 @@ manual (D6); 18 criteria gained a new focused test in #22 (B2–B8,
 C2/C4/C5/C6/C9/C10, D1–D5), 4 are covered by existing tests only (C1, C3, C7,
 C8), 1 is manual. New tests: 23 (6 harness self-tests, 7 B, 6 C, 4 D).
 
-**Coverage A (#6):** 10 automated cases in `tests/acceptance-a.test.ts`
-(A1–A10, corroborated by the existing policy/ingest/export/approval/publish
-suites) plus one partly manual check (A11). All A fixtures are synthetic; the
-macOS sandbox canary runs on darwin and is skipped elsewhere.
+**Coverage A (#6):** 14 automated tests in `tests/acceptance-a.test.ts`
+(A1–A10 plus four regression cases for changed bytes, path containment,
+red→green recovery and legacy ids; corroborated by the existing
+policy/ingest/export/approval/publish suites) plus one partly manual check
+(A11). All A fixtures are synthetic; the macOS sandbox canary runs on darwin
+and is skipped elsewhere.
 
 ## Release report template
 

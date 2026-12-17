@@ -48,8 +48,9 @@ Commands
   ingest --path <p> --volume-root <r> --volume-label <l> --profile <json>
                                  Check, sanitize and register assets (host only)
   ingest revalidate --asset <id> --volume-root <r> --profile <json>
-                                 Re-check one asset against its source; red/unknown
-                                 or changed bytes revoke the derivative
+                                 Re-check one asset against its source; a red
+                                 decision revokes the derivative, changed bytes
+                                 or an unknown source are held
   private list                   Show original names (private host terminal only)
   private diagnose               Show blocked/allowed counts by reason
   check --offline [--draft <id>] Validate drafts offline (no network; all drafts if omitted)

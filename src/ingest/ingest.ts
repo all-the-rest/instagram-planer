@@ -51,6 +51,9 @@ const defaultStat = (path: string): FileIdentity => {
   return { dev: s.dev, ino: s.ino, size: s.size, mtimeMs: s.mtimeMs };
 };
 
+// `path:st_dev` is not a hardware UUID: a reformatted disk can reuse st_dev
+// and a remount at another path is rejected (conservative). The stored content
+// hash is the backstop against reading different bytes.
 const defaultVolumeIdentity = (root: string): string => {
   const s = statSync(root);
   return `${root}:${s.dev}`;
@@ -180,7 +183,7 @@ export interface RevalidateOutcome {
   status: "unchanged" | "reclassified" | "held";
   classification: Classification;
   reasonCode: string;
-  /** True when the sanitized derivative was removed (red/unknown/held). */
+  /** True only when the sanitized derivative was removed (a red decision). */
   derivativeRevoked: boolean;
 }
 
@@ -211,7 +214,8 @@ export function revalidateAsset(options: IngestOptions, request: RevalidateReque
   };
   // A hold keeps the derivative on disk: the unknown classification alone
   // blocks preview, export and publish, and a later successful revalidation
-  // can recover without a re-ingest. Only a red decision destroys it.
+  // can recover without a re-ingest. A plugin-level red/unknown decision goes
+  // through the branch below instead and does revoke on red.
   const hold = (reasonCode: string): RevalidateOutcome => {
     record("unknown", reasonCode, asset.classificationVersion, asset.contentHash);
     return { assetId: asset.id, status: "held", classification: "unknown", reasonCode, derivativeRevoked: false };
@@ -228,7 +232,8 @@ export function revalidateAsset(options: IngestOptions, request: RevalidateReque
   if (identity !== volume.identity) return hold("volume_mismatch");
   if (asset.relativePath === null) return hold("source_unreadable");
   // The identity proves the mounted root, not that the stored path is on it:
-  // a symlink or nested mount must not redirect the read elsewhere.
+  // a symlink must not redirect the read elsewhere. (realpath does not detect
+  // a bind mount nested inside the root; the content hash is the backstop.)
   const placement = checkInside(request.volumeRoot, asset.relativePath);
   if (placement === "unreadable") return hold("source_unreadable");
   if (placement === "outside") return hold("source_outside_volume");

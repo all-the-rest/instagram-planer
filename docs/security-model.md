@@ -248,7 +248,7 @@ named issue for the stage that can prove it.
 | I12 | Order is never identity: reordering preserves alt text, tags and comments. | `tests/store.test.ts` |
 | I13 | Stale revisions are rejected, never silently merged over a human edit. | `tests/store.test.ts`, `tests/approval.test.ts` |
 | I14 | "Stop publishing" locks all unsent jobs and closes only this tool's image routes. | `tests/approval.test.ts` |
-| I15 | Once a later red/unknown finding is recorded, it revokes derivatives, blocks the post and its media URLs are torn down. Detection before every publish is #33. | `tests/acceptance-a.test.ts` (source revalidation via `ingest revalidate`), `tests/publish.test.ts` (red after approval, zero graph calls); active URL teardown via `stop-all` (#18) |
+| I15 | Once a later red/unknown finding is recorded, it revokes derivatives and blocks the post; active media URLs are torn down by the operator's `stop-all`. Detection before every publish is #33. | `tests/acceptance-a.test.ts` (source revalidation via `ingest revalidate`), `tests/publish.test.ts` (red after approval, zero graph calls); active URL teardown via `stop-all` (#18) |
 | I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); confinement beyond `sandbox-exec` in #30 |
 
 ### Acceptance A-D coverage (reviewed 2026-12-17)
