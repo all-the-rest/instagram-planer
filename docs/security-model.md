@@ -22,7 +22,7 @@ GitHub Issues.
 | Boundary | Trusted side | Untrusted / restricted side | Core rule |
 | --- | --- | --- | --- |
 | Private host ↔ agent/OpenCode | Local host services, policy plugin, private UI/approval verifier, Keychain | Agent session, shell, browser automation, subprocesses | Agent sees only opaque IDs, sanitized derivatives and released fields; human-only actions are enforced outside the agent capability. |
-| Control server ↔ public tunnel | Loopback control/preview API (never routed) | Internet / OpenTunnel | Only the separate per-job image listener is routed; no path, port or header turns a public request into a local/trusted one. |
+| Control server ↔ public tunnel | Loopback control/preview API (never routed) | Internet / OpenTunnel | Only the separate per-job image listener and the one-shot OAuth callback (interactive connect only) are routed; no path, port or header turns a public request into a local/trusted one. |
 | Image listener ↔ host | Minimal child process holding only allowlisted in-memory JPEG bytes | Public URL holders, compromised tunnel path | No filesystem access, no secrets, no app logic, fixed method/ID allowlist, short enforced lifetime. |
 | Local app ↔ Meta API | Private host service with OAuth tokens | Public endpoints / untrusted API responses | Official endpoints only, validated responses, no tokens in URLs/logs/frontend/args, never trust a response without status/reconciliation. |
 | Eligibility plugin ↔ core | Trusted host plugin with versioned decision + reason | Agent, draft JSON, imported captions, image EXIF/text | Only decisions from the trusted checker count; agent-supplied `allowed=true` is ignored; classification is revalidated at every handoff. |
@@ -49,6 +49,11 @@ GitHub Issues.
 - The tunnel identity is stored in a dedicated tool profile; loss/compromise is
   handled by explicit removal (`client.tunnel.remove(...)`) and fresh routes/
   IDs per job. Foreign/OpenCode-Desktop profiles are never touched.
+- The OAuth callback is routed only during an interactive connect. The relay
+  can reach it, but the callback is one-shot, checks a 256-bit `state` in
+  constant time, accepts only the exact path and an allowlisted `Host`, and a
+  wrong state cannot abort the pending flow. A leaked redirect URI exposes no
+  token or secret; the code is exchanged locally.
 - The image child process must run with minimal privileges and no access to
   user home, Keychain, Meta tokens or control state. On macOS, use the
   strongest practical process sandbox/launch constraints; do not rely on
@@ -235,7 +240,7 @@ named issue for the stage that can prove it.
 | I4 | An agent-supplied `allowed=true`/approval boolean is ignored by the gate. | `tests/policy.test.ts` |
 | I5 | Yellow needs a human confirmation bound to draft revision and every yellow asset version. | `tests/policy.test.ts`, `tests/approval.test.ts`, `tests/publish.test.ts` |
 | I6 | A yellow post carries no person tags, handles or collaborators; conflicts stop instead of renaming. | `tests/policy.test.ts` |
-| I7 | The control/preview/agent API is never routed through OpenTunnel; only a separate per-job image listener is. | #18 (transport tests) |
+| I7 | The control/preview/agent API is never routed through OpenTunnel; only a separate per-job image listener and the one-shot OAuth callback (interactive connect, fixed path, exact Host allowlist, constant-time state) are. | #18 (transport tests), `tests/accounts.test.ts` |
 | I8 | `Host`, forwarding headers and loopback peer are never trusted as authentication. | `tests/server.test.ts` (Host check); #18 |
 | I9 | The image listener serves only registered opaque IDs, GET/HEAD, approved JPEG bytes, and dies with the job. | #18, `tests/approval.test.ts` (stop-all closes sessions) |
 | I10 | Tokens/secrets never appear in frontend, process arguments, chat, logs or Git. | #9 (OAuth tests + secret scan) |

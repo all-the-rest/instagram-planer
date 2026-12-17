@@ -39,7 +39,8 @@ selected.
 
 - An explicitly configurable alternative to OpenTunnel, with its own threat
   model and acceptance tests. No unasked handoff to a third-party service;
-  the per-job image listener stays the only routed surface.
+  the per-job image listener and the OAuth callback stay the only routed
+  surfaces.
 
 ## Rule
 

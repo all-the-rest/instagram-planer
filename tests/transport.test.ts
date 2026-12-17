@@ -20,7 +20,10 @@ import {
   wrapChildCommand,
 } from "../src/transport/sandbox.ts";
 import {
+  isValidRouteName,
   newRouteName,
+  OAUTH_ROUTE,
+  openOAuthTunnel,
   OpenTunnelProvider,
   removeProfile,
   SimulatedTunnelProvider,
@@ -459,6 +462,69 @@ test("route names are valid SDK labels and unique per job", async () => {
     assert.match(name, /^igp-[0-9a-f]{16}$/);
     assert.equal(sdk.isValidRouteName(name), true);
   }
+  // The fixed OAuth route must stay a stable, valid label; nothing else may
+  // sneak past the per-job pattern.
+  assert.equal(isValidRouteName(OAUTH_ROUTE), true);
+  assert.equal(sdk.isValidRouteName(OAUTH_ROUTE), true);
+  assert.equal(isValidRouteName("evil-route"), false);
+});
+
+test("openOAuthTunnel uses the fixed route, the bound port and a validated URL", async () => {
+  const calls: Array<{ routeName: string; localPort: number }> = [];
+  let closed = false;
+  const provider: TunnelProvider = {
+    connect: async (args) => {
+      calls.push({ routeName: args.routeName, localPort: args.localPort });
+      return {
+        urls: { [args.routeName]: "https://igplan-oauth.example.org" },
+        close: async () => {
+          closed = true;
+        },
+      };
+    },
+  };
+  const tunnel = await openOAuthTunnel(provider, { localPort: 8090, path: "/callback" });
+  assert.deepEqual(calls, [{ routeName: OAUTH_ROUTE, localPort: 8090 }]);
+  assert.equal(tunnel.redirectUri, "https://igplan-oauth.example.org/callback");
+  await tunnel.close();
+  assert.equal(closed, true);
+});
+
+test("openOAuthTunnel closes the route when the SDK URL is unusable", async () => {
+  let closed = false;
+  const provider: TunnelProvider = {
+    connect: async (args) => ({
+      urls: { [args.routeName]: "http://igplan-oauth.example.org" },
+      close: async () => {
+        closed = true;
+      },
+    }),
+  };
+  await assert.rejects(
+    openOAuthTunnel(provider, { localPort: 8090, path: "/callback" }),
+    (error: unknown) => error instanceof AppError && error.code === "unavailable",
+  );
+  assert.equal(closed, true);
+});
+
+test("tunnelCallbackUrl rejects missing, credential and host-changing URLs", async () => {
+  const provider = (urls: Record<string, string>): TunnelProvider => ({
+    connect: async () => ({ urls, close: async () => undefined }),
+  });
+  await assert.rejects(openOAuthTunnel(provider({}), { localPort: 1, path: "/callback" }),
+    /did not return a url/u);
+  await assert.rejects(openOAuthTunnel(provider({ [OAUTH_ROUTE]: "https://user:pass@host.example" }),
+    { localPort: 1, path: "/callback" }), /unusable url/u);
+  await assert.rejects(openOAuthTunnel(provider({ [OAUTH_ROUTE]: "https://igplan-oauth.example.org" }),
+    { localPort: 1, path: "//evil.example/x" }), /unusable url/u);
+  await assert.rejects(openOAuthTunnel(provider({ [OAUTH_ROUTE]: "https://127.0.0.1" }),
+    { localPort: 1, path: "/callback" }), /non-public url/u);
+  await assert.rejects(openOAuthTunnel(provider({ [OAUTH_ROUTE]: "https://localhost." }),
+    { localPort: 1, path: "/callback" }), /non-public url/u);
+  await assert.rejects(openOAuthTunnel(provider({ [OAUTH_ROUTE]: "https://[::ffff:7f00:1]" }),
+    { localPort: 1, path: "/callback" }), /non-public url/u);
+  await assert.rejects(openOAuthTunnel(provider({ [OAUTH_ROUTE]: "https://foo.localhost" }),
+    { localPort: 1, path: "/callback" }), /non-public url/u);
 });
 
 test("OpenTunnelProvider constructs lazily and reports a missing SDK as unavailable", async () => {

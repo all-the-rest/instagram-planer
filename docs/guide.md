@@ -96,7 +96,10 @@ private filenames, paths or tokens appear here.
 5. **Archive sync (needs a Meta account).** Connect with
    `pnpm cli accounts connect --app-id <id> --app-secret-env <NAME>
    --login-method instagram_login|unified_login [--no-browser]`; check
-   `pnpm cli accounts status`. Then set `IGPLAN_IG_USER_ID` and
+   `pnpm cli accounts status`. Meta rejects plain-HTTP loopback redirects for
+   newer apps: add `--tunnel` and register the printed HTTPS redirect URI in
+   the Meta app once (or pass an already registered one with
+   `--redirect-uri <url>`). Then set `IGPLAN_IG_USER_ID` and
    `IGPLAN_META_ACCESS_TOKEN` on the `serve` process, grant
    `first_external_transfer` consent, and let an agent with `archive:sync`
    call `POST /api/v1/archive/sync`. `serve` itself never syncs or opens a
@@ -182,7 +185,7 @@ private filenames, paths or tokens appear here.
 | --- | --- |
 | `pnpm cli accounts list` | Connected accounts and token states (no secrets). |
 | `pnpm cli accounts status` | Login-path capability matrix (`publish`, `insights`, `refresh`) and token states. |
-| `pnpm cli accounts connect --app-id <id> --app-secret-env <NAME> [--login-method instagram_login|unified_login] [--no-browser] [--port <n>]` | Official OAuth loopback connect; requires `link_meta_account` consent; secret read from the named env variable, never argv. |
+| `pnpm cli accounts connect --app-id <id> --app-secret-env <NAME> [--login-method instagram_login|unified_login] [--config-id <id>] [--no-browser] [--port <n>] [--tunnel | --redirect-uri <url>]` | Official OAuth connect (loopback by default); requires `link_meta_account` consent, plus `start_tunnel` for any non-loopback redirect. `--tunnel` opens the fixed `igplan-oauth` route and binds the local callback on port 8090, printing the exact HTTPS redirect URI to register at Meta. `--redirect-uri` uses an already registered URI: a loopback URI binds its own port, a public one defaults to 8090 (incompatible with `--tunnel`). `--config-id` is the Facebook Login for Business configuration for `unified_login` (it replaces the scope list; the app's configuration id is shown in the dashboard). Secret read from the named env variable, never argv. |
 | `pnpm cli accounts switch <id>` | Select the active account. |
 | `pnpm cli accounts refresh <id>` | Proactive refresh where the login path allows it. |
 | `pnpm cli accounts disconnect <id>` | Delete token/metadata; drafts and jobs are kept. |
@@ -247,7 +250,7 @@ stderr are `<code>: <message>`; API errors are
 | --- | --- |
 | `keychain locked: unlock or reconnect` | Unlock the login Keychain on the Mac, then `accounts refresh`/reconnect. A LaunchAgent may start locked; the run is skipped, never silently published. |
 | `expired` / `revoked` token | Run `accounts refresh <id>` where supported; revoked or expired needs a fresh `accounts connect` and `link_meta_account` consent. Instagram Login refresh only for ≥24h old unexpired tokens; BISU is not refreshed here. |
-| Tunnel/Meta failure | No fallback service is used. Keep the draft/export/job intact, check logs and `status`; re-consent with `start_tunnel` / `first_external_transfer` if revoked; remove only this tool's profile with `tunnel remove-profile`. A leak exposes at most the current job's images. |
+| Tunnel/Meta failure | No fallback service is used. Keep the draft/export/job intact, check logs and `status`; re-consent with `start_tunnel` / `first_external_transfer` if revoked; remove only this tool's profile with `tunnel remove-profile`. A leaked image URL exposes at most the current job's images; a leaked OAuth redirect URI exposes no token (the code exchange needs the app secret). |
 | Missed schedule | Late beyond tolerance is terminal `missed`; `status` shows it under *Aufmerksamkeit nötig*. The old approval is detached — create a new draft revision/approval/job. |
 | Locked/unmounted volume | Ingest holds the file as `unknown`; re-mount and re-ingest. Identity revalidation blocks a changed file between check and copy; derivatives of later-blocked assets are revoked. |
 | Incomplete archive coverage | Sync errors, missing video links or partial carousel children lower data quality; a "no hit" means "no match in the checked range". Complete the sync or make a conscious manual decision. |
@@ -276,8 +279,9 @@ stderr are `<code>: <message>`; API errors are
   history is limited to the most recent ~10k media and stories to ~24h;
   containers expire after 24h and quotas come from the API.
 - **Costs and dependencies:** the OpenCode subscription runs the agent; the
-  OpenTunnel relay is opened only for a due job (relay minutes are the real
-  variable cost); Meta API itself is free but quota-limited
-  (`content_publishing_limit`, never hardcoded). External dependencies are
-  Meta Graph endpoints, the OpenTunnel client/relay, macOS Keychain, `launchd`
-  and Node/pnpm. No hosted backend, no second chat, no automatic posting.
+  OpenTunnel relay is opened only for a due job or an interactive OAuth
+  connect (relay minutes are the real variable cost); Meta API itself is free
+  but quota-limited (`content_publishing_limit`, never hardcoded). External
+  dependencies are Meta Graph endpoints, the OpenTunnel client/relay, macOS
+  Keychain, `launchd` and Node/pnpm. No hosted backend, no second chat, no
+  automatic posting.

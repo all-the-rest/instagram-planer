@@ -23,13 +23,20 @@ import {
   refreshAccount,
   switchAccount,
 } from "./accounts/service.ts";
-import { LOGIN_METHODS, type LoginMethod } from "./accounts/oauth.ts";
+import {
+  assertRedirectUri,
+  DEFAULT_CALLBACK_PATH,
+  DEFAULT_OAUTH_CALLBACK_PORT,
+  isLoopbackHost,
+  LOGIN_METHODS,
+  type LoginMethod,
+} from "./accounts/oauth.ts";
 import { createTokenStore, MemoryTokenStore, UNSUPPORTED_TOKEN_STORE_MESSAGE, type TokenStore } from "./accounts/token-store.ts";
 import type { ExportProfile } from "./policy/contract.ts";
 import { ingestFile, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
 import { checkDraftOffline, exportDraft, simulateDraft } from "./export/offline.ts";
-import { OpenTunnelProvider } from "./transport/tunnel.ts";
+import { openOAuthTunnel, OpenTunnelProvider, type OAuthTunnel } from "./transport/tunnel.ts";
 import { nextDue, runDueJobs } from "./scheduler/run-due.ts";
 
 const USAGE = `Usage: igplan <command> [options]
@@ -67,7 +74,7 @@ Commands
   consent revoke <action>        Remove a stored consent (host CLI only)
   accounts list                  Show connected accounts and token states
   accounts status                Show login-path capability matrix and token states
-  accounts connect               Official OAuth loopback connect (consent-gated)
+  accounts connect               Official OAuth connect, loopback or HTTPS tunnel (consent-gated)
   accounts switch <id>           Select the active account
   accounts disconnect <id>       Delete the stored token/metadata, keep drafts/jobs
   accounts refresh <id>          Refresh a near-expiry token where the login path allows
@@ -97,8 +104,18 @@ Options
     --app-id <id>       Meta app id (never the secret)
     --app-secret-env <NAME>
                         Read the app secret from this environment variable; never from argv
+    --config-id <id>    Facebook Login for Business configuration id
+                        (unified_login only; replaces the scope list)
     --no-browser        Print the authorize URL and wait on the loopback callback
-    --port <n>           Fixed loopback callback port (default: OS-assigned)
+    --port <n>           Fixed loopback callback port (default: OS-assigned;
+                         8090 for --tunnel or a public --redirect-uri;
+                         a loopback --redirect-uri uses its own port)
+    --tunnel             Start an OpenTunnel HTTPS route for the OAuth callback
+                         and print its URL for registration in the Meta app
+                         (requires the start_tunnel consent; port 8090)
+    --redirect-uri <url> Exact redirect URI already registered at Meta
+                         (HTTPS unless loopback; starts no tunnel;
+                         incompatible with --tunnel)
     --token-store memory
                         Test-only store; requires IGPLAN_ALLOW_MEMORY_TOKENS=1
 
@@ -143,6 +160,16 @@ function parseArgs(argv: string[]): ParsedArgs {
 function stringFlag(args: ParsedArgs, name: string): string | undefined {
   const value = args.flags.get(name);
   return typeof value === "string" ? value : undefined;
+}
+
+/** A flag that needs a value: `--name` alone is a usage error, never silently ignored. */
+function optionalStringFlag(args: ParsedArgs, name: string): string | undefined {
+  const value = args.flags.get(name);
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value === "") {
+    throw new AppError(ERROR_CODES.usage, `--${name} requires a value`);
+  }
+  return value;
 }
 
 const ALL_AGENT_CAPABILITIES = [
@@ -511,30 +538,134 @@ async function main(argv: string[]): Promise<number> {
             throw new AppError(ERROR_CODES.usage, "--port must be a valid TCP port");
           }
           const loginMethod = loginMethodRaw as LoginMethod;
+          const configId = optionalStringFlag(args, "config-id");
+          if (configId !== undefined && loginMethod !== "unified_login") {
+            throw new AppError(ERROR_CODES.usage,
+              "--config-id is only supported with --login-method unified_login");
+          }
           const browserOpened = args.flags.get("no-browser") !== true;
-          const account = await connectAccount({
-            repo,
-            tokenStore,
-            appId,
-            appSecret,
-            loginMethod,
-            oauthDeps: {
-              fetchIdentity: createGraphIdentityFetcher({ loginMethod }),
-              ...(port === undefined ? {} : { port }),
-              onAuthorizeUrl: (url) => {
-                if (browserOpened) process.stdout.write("Open this URL in your browser:\n");
-                process.stdout.write(`${url}\n`);
+          // Meta enforces HTTPS redirect URIs for newer apps, so a plain
+          // loopback callback cannot be registered. Either the operator gives
+          // the exact registered URI, or we expose the loopback callback over a
+          // stable OpenTunnel route and print the URL to register.
+          const explicitRedirect = optionalStringFlag(args, "redirect-uri");
+          const useTunnel = args.flags.get("tunnel") === true;
+          if (explicitRedirect !== undefined && useTunnel) {
+            throw new AppError(ERROR_CODES.usage, "--redirect-uri and --tunnel are mutually exclusive");
+          }
+          // Validated here for the consent decision; connectAccount validates
+          // the same URI again before opening a listener.
+          const explicitUrl = explicitRedirect === undefined ? undefined : assertRedirectUri(explicitRedirect, true);
+          const explicitPort = explicitUrl?.port === undefined || explicitUrl.port === ""
+            ? undefined
+            : Number(explicitUrl.port);
+          // A loopback redirect is called by the browser directly, so the
+          // listener must own exactly its effective port (explicit, else 80/443).
+          const loopbackRedirect = explicitUrl !== undefined && isLoopbackHost(explicitUrl.hostname);
+          const effectiveRedirectPort = explicitUrl === undefined
+            ? undefined
+            : explicitPort ?? (explicitUrl.protocol === "http:" ? 80 : 443);
+          const callbackPort = port
+            ?? (loopbackRedirect ? effectiveRedirectPort : undefined)
+            ?? (useTunnel || explicitUrl !== undefined ? DEFAULT_OAUTH_CALLBACK_PORT : undefined);
+          if ((useTunnel || explicitUrl !== undefined) && callbackPort === 0) {
+            throw new AppError(ERROR_CODES.usage,
+              "--tunnel or --redirect-uri requires a fixed --port (0 is not allowed)");
+          }
+          if (loopbackRedirect && port !== undefined && port !== effectiveRedirectPort) {
+            throw new AppError(ERROR_CODES.usage,
+              `--port ${port} does not match the redirect URI port ${effectiveRedirectPort}`);
+          }
+          const consentOptions = {
+            confirmed: args.flags.get("yes") === true,
+            interactive: process.stdin.isTTY === true,
+            ask: askInteractive,
+          };
+          let tunnel: OAuthTunnel | undefined;
+          let pendingConnect: Promise<OAuthTunnel> | undefined;
+          const controller = new AbortController();
+          const signalHandlers: Array<[NodeJS.Signals, () => void]> = [];
+          const tunnelHosts: string[] = [];
+          try {
+            // Any non-loopback OAuth redirect crosses the public tunnel
+            // boundary, whether we start the tunnel or the operator runs it.
+            if (useTunnel || (explicitUrl !== undefined && !isLoopbackHost(explicitUrl.hostname))) {
+              await requireConsent(repo, "start_tunnel", consentOptions);
+            }
+            if (useTunnel) {
+              // Ctrl-C during the consent wait must close the route, not rely
+              // on process death; the SDK closes on abort.
+              for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+                const handler = (): void => {
+                  controller.abort();
+                  void (async () => {
+                    const connection = await pendingConnect?.catch(() => undefined);
+                    await (connection ?? tunnel)?.close().catch(() => undefined);
+                    process.exit(code);
+                  })();
+                };
+                process.once(signal, handler);
+                signalHandlers.push([signal, handler]);
+              }
+            }
+            const account = await connectAccount({
+              repo,
+              tokenStore,
+              appId,
+              appSecret,
+              loginMethod,
+              ...(configId === undefined ? {} : { configId }),
+              oauthDeps: {
+                fetchIdentity: createGraphIdentityFetcher({ loginMethod }),
+                ...(callbackPort === undefined ? {} : { port: callbackPort }),
+                ...(explicitRedirect === undefined ? {} : { redirectUri: explicitRedirect }),
+                ...(useTunnel ? {
+                  // Filled after the listener is bound: the tunnel targets the
+                  // port we actually own, never a foreign service on 8090.
+                  allowedHosts: tunnelHosts,
+                  onCallbackStarted: async (callback) => {
+                    const callbackUrl = new URL(callback.redirectUri);
+                    // WHATWG URL drops the default port (80/443) from .port.
+                    const localPort = callbackUrl.port === ""
+                      ? (callbackUrl.protocol === "http:" ? 80 : 443)
+                      : Number(callbackUrl.port);
+                    // Test seam, gated like the memory token store:
+                    // production always uses the installed SDK.
+                    const specifier = process.env["IGPLAN_ALLOW_TUNNEL_OVERRIDE"] === "1"
+                      ? process.env["IGPLAN_OPENTUNNEL_SPECIFIER"]
+                      : undefined;
+                    pendingConnect = openOAuthTunnel(
+                      new OpenTunnelProvider(specifier === undefined ? {} : { specifier }),
+                      {
+                        localPort,
+                        path: DEFAULT_CALLBACK_PATH,
+                        signal: controller.signal,
+                      },
+                    );
+                    tunnel = await pendingConnect;
+                    tunnelHosts.push(new URL(tunnel.redirectUri).hostname);
+                    process.stdout.write(`Redirect URI (register exactly in the Meta app): ${tunnel.redirectUri}\n`);
+                    return tunnel.redirectUri;
+                  },
+                } : {}),
+                onAuthorizeUrl: (url) => {
+                  if (browserOpened) process.stdout.write("Open this URL in your browser:\n");
+                  process.stdout.write(`${url}\n`);
+                },
               },
-            },
-          });
-          // Deliberately no token in this projection.
-          process.stdout.write(`${JSON.stringify({
-            accountId: account.id,
-            username: account.username,
-            igUserId: account.igUserId,
-            expiresAt: account.expiresAt,
-          })}\n`);
-          return 0;
+            });
+            // Deliberately no token in this projection.
+            process.stdout.write(`${JSON.stringify({
+              accountId: account.id,
+              username: account.username,
+              igUserId: account.igUserId,
+              expiresAt: account.expiresAt,
+            })}\n`);
+            return 0;
+          } finally {
+            for (const [signal, handler] of signalHandlers) process.off(signal, handler);
+            await tunnel?.close();
+          }
         }
 
         const id = args.positionals[1];

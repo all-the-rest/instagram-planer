@@ -51,6 +51,7 @@ flowchart LR
   SCHED -->|"due job only"| IMG
   AGENT -.->|"forbidden: approve · publish · original names · tokens"| CORE
   IMG -->|"per-job tunnel"| TUNNEL["OpenTunnel relay"]
+  CLI -->|"OAuth callback, one-shot"| TUNNEL
   TUNNEL --> META["Meta Graph API<br/>containers → publish"]
   SCHED -->|"OAuth + API, consented"| META
 ```
@@ -120,6 +121,10 @@ they cannot become decorative. Deliberate updates are documented in
 - **Isolated image transport:** only during a due job, a separate minimal
   listener serves allowlisted JPEG bytes through a temporary OpenTunnel route;
   the control/agent API is never routed. `stop-all` parks unsent jobs.
+- **OAuth callback transport (interactive only):** `accounts connect --tunnel`
+  briefly routes the one-shot callback on the fixed `igplan-oauth` route so
+  Meta can redirect over HTTPS; the callback is Host-allowlisted,
+  state-checked and closed right after the round-trip.
 - **Offline export & agent loop:** `check --offline` and `export` write
   sanitized JPEGs, caption and manifest locally; comments and field-level
   suggestions come from OpenCode via a capability-scoped loopback API. The

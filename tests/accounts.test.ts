@@ -1,12 +1,13 @@
 /** #9: mock-only OAuth, token storage, refresh and multi-account lifecycle. */
 
 import { strict as assert } from "node:assert";
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { request } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { AppError, ERROR_CODES } from "../src/core/errors.ts";
 import { openDatabase } from "../src/store/db.ts";
@@ -19,6 +20,8 @@ import {
   LOGIN_SCOPES,
   refreshToken,
   startLoopbackCallback,
+  type LoopbackCallback,
+  type LoopbackCallbackOptions,
 } from "../src/accounts/oauth.ts";
 import {
   MacKeychainTokenStore,
@@ -33,6 +36,7 @@ import {
   assertAccountMatches,
   capabilitiesFor,
   connectAccount,
+  createGraphIdentityFetcher,
   disconnectAccount,
   listAccountsWithStatus,
   refreshAccount,
@@ -136,12 +140,33 @@ test("authorize URLs differ by login method, carry state/scopes and reject non-l
   assert.equal(unified.searchParams.get("scope"), "instagram_basic,instagram_content_publish");
   assert.equal(unified.searchParams.get("state"), "state-abc");
 
+  const configured = new URL(buildAuthorizeUrl({
+    ...common,
+    loginMethod: "unified_login",
+    scopes: [],
+    configId: "2684377565355340",
+  }));
+  assert.equal(`${configured.origin}${configured.pathname}`, "https://www.facebook.com/dialog/oauth");
+  assert.equal(configured.searchParams.get("config_id"), "2684377565355340");
+  assert.equal(configured.searchParams.get("scope"), null);
+  assert.equal(configured.searchParams.get("state"), "state-abc");
+  assert.throws(() => buildAuthorizeUrl({
+    ...common, loginMethod: "instagram_login", scopes: [], configId: "123",
+  }), /only supported with unified_login/u);
+  assert.throws(() => buildAuthorizeUrl({
+    ...common, loginMethod: "unified_login", scopes: [], configId: " ",
+  }), /configId/u);
+
   assert.throws(() => buildAuthorizeUrl({
     ...common, redirectUri: "https://evil.example/cb", loginMethod: "instagram_login", scopes: ["x"],
   }), /loopback http\(s\)|tunnel/u);
   assert.throws(() => buildAuthorizeUrl({
     ...common, redirectUri: "http://evil.example/cb", loginMethod: "instagram_login", scopes: ["x"],
   }, ), /loopback|tunnel/u);
+  // A DNS name that merely starts with 127. is not loopback.
+  assert.throws(() => buildAuthorizeUrl({
+    ...common, redirectUri: "http://127.attacker.example/cb", loginMethod: "instagram_login", scopes: ["x"],
+  }), /loopback|tunnel/u);
   assert.throws(() => buildAuthorizeUrl({
     ...common, appId: "", loginMethod: "instagram_login", scopes: ["x"],
   }), /appId/u);
@@ -173,6 +198,60 @@ test("authorize URLs differ by login method, carry state/scopes and reject non-l
   assert.notEqual(first, createState());
 });
 
+// ---------------------------------------------------------------- identity
+
+test("unified identity comes from exactly one assigned Instagram account", async () => {
+  const urls: string[] = [];
+  const fetcher = createGraphIdentityFetcher({
+    loginMethod: "unified_login",
+    baseUrl: "https://graph.example/v21.0",
+    fetchFn: async (input) => {
+      urls.push(input instanceof URL ? input.toString() : String(input));
+      return new Response(JSON.stringify({ data: [{ id: "178414", username: "reisinger.pictures" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  const identity = await fetcher("synthetic-token");
+  assert.equal(identity.externalAccountId, "178414");
+  assert.equal(identity.username, "reisinger.pictures");
+  assert.equal(identity.accountType, null);
+  assert.match(urls[0] ?? "", /\/v21\.0\/me\/assigned_instagram_accounts\?fields=id(%2C|,)username/u);
+
+  const none = createGraphIdentityFetcher({
+    loginMethod: "unified_login",
+    fetchFn: async () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+  });
+  await assert.rejects(none("synthetic-token"), /exactly one assigned Instagram account/u);
+});
+
+test("connect passes the config id to the authorize URL", async () => {
+  const { repo, store } = setup();
+  let seen: { configId?: string; scopes: string[] } | undefined;
+  await connectAccount({
+    repo,
+    tokenStore: store,
+    loginMethod: "unified_login",
+    appId: "app-1",
+    appSecret: SECRET,
+    configId: "2684377565355340",
+    now: () => FIXED_NOW,
+    oauthDeps: {
+      createState: () => "state-config",
+      buildAuthorizeUrl: (options) => {
+        seen = { ...(options.configId === undefined ? {} : { configId: options.configId }), scopes: options.scopes };
+        return "https://www.facebook.com/dialog/oauth?config_id=2684377565355340";
+      },
+      callbackResult: { code: "synthetic-code", state: "state-config" },
+      exchangeCode: async () => ({ accessToken: "synthetic-token", expiresInSeconds: null, tokenType: "bisu_system_user" }),
+      fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: null }),
+    },
+  });
+  assert.equal(seen?.configId, "2684377565355340");
+  assert.deepEqual(seen?.scopes, []);
+});
+
 // ---------------------------------------------------------------- loopback
 
 function callbackUrl(redirectUri: string, params: Record<string, string>): URL {
@@ -181,12 +260,19 @@ function callbackUrl(redirectUri: string, params: Record<string, string>): URL {
   return url;
 }
 
-test("loopback callback rejects a state mismatch with a 400 page", async () => {
+test("a wrong state is rejected but never aborts the pending flow", async () => {
   const callback = await startLoopbackCallback({ state: "expected", timeoutMs: 2_000 });
   try {
-    const response = await fetch(callbackUrl(callback.redirectUri, { state: "wrong", code: "c1" }));
-    assert.equal(response.status, 400);
-    await assert.rejects(callback.waitForCode(), /oauth state mismatch/u);
+    // The listener may be reachable through a public tunnel: a stranger with
+    // a wrong or missing state (with or without an error param) must not be
+    // able to settle the promise and kill the round-trip.
+    assert.equal((await fetch(callbackUrl(callback.redirectUri, { state: "wrong", code: "c1" }))).status, 400);
+    assert.equal((await fetch(callbackUrl(callback.redirectUri, { state: "wrong", error: "access_denied" }))).status, 400);
+    assert.equal((await fetch(callbackUrl(callback.redirectUri, { error: "access_denied" }))).status, 400);
+
+    const good = await fetch(callbackUrl(callback.redirectUri, { state: "expected", code: "ok" }));
+    assert.equal(good.status, 200);
+    assert.deepEqual(await callback.waitForCode(), { code: "ok", state: "expected" });
   } finally {
     callback.close();
   }
@@ -222,6 +308,96 @@ test("loopback callback rejects an error param and a wrong Host", async () => {
   }
 });
 
+test("loopback callback accepts an allowed tunnel hostname and rejects others", async () => {
+  const callback = await startLoopbackCallback({
+    state: "expected",
+    timeoutMs: 2_000,
+    allowedHosts: ["igplan-oauth.example.org"],
+  });
+  const send = (host: string, params: Record<string, string>): Promise<number> => {
+    const url = callbackUrl(callback.redirectUri, params);
+    return new Promise<number>((resolve, reject) => {
+      const req = request(
+        { host: url.hostname, port: url.port, path: `${url.pathname}${url.search}`, headers: { host } },
+        (res) => {
+          res.resume();
+          res.once("end", () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.once("error", reject);
+      req.end();
+    });
+  };
+  try {
+    // An allowlist never widens to lookalikes, other hosts or loopback names.
+    assert.equal(await send("evil.example", { state: "expected", code: "c3" }), 421);
+    assert.equal(await send("igplan-oauth.example.org.evil.example", { state: "expected", code: "c3" }), 421);
+    // A malformed bracketed value never matches.
+    assert.equal(await send("[igplan-oauth.example.org", { state: "expected", code: "c3" }), 421);
+    assert.equal(await send("[igplan-oauth.example.org]junk", { state: "expected", code: "c3" }), 421);
+    assert.equal(await send("[igplan-oauth.example.org]:notaport", { state: "expected", code: "c3" }), 421);
+    assert.equal(await send("[igplan-oauth.example.org]:99999", { state: "expected", code: "c3" }), 421);
+    // Brackets are only valid around an IPv6 literal.
+    assert.equal(await send("[igplan-oauth.example.org]", { state: "expected", code: "c3" }), 421);
+    // A DNS name that merely starts with 127. is not loopback.
+    assert.equal(await send("127.attacker.example", { state: "expected", code: "c3" }), 421);
+    // A malformed port is not silently dropped.
+    assert.equal(await send("igplan-oauth.example.org:notaport", { state: "expected", code: "c3" }), 421);
+    // The tunnel forwards a visitor-controlled Host: loopback names must not
+    // bypass the allowlist just because the listener itself is on loopback.
+    assert.equal(await send("localhost", { state: "expected", code: "c3" }), 421);
+    assert.equal(await send("127.0.0.1", { state: "expected", code: "c3" }), 421);
+    // Case and port are normalised; the tunnel forwards the public host.
+    assert.equal(await send("IGPLAN-OAUTH.EXAMPLE.ORG:443", { state: "expected", code: "c3" }), 200);
+    assert.deepEqual(await callback.waitForCode(), { code: "c3", state: "expected" });
+  } finally {
+    callback.close();
+  }
+});
+
+test("loopback callback accepts an IPv6 loopback Host", async () => {
+  const callback = await startLoopbackCallback({ state: "expected", timeoutMs: 2_000 });
+  try {
+    const url = callbackUrl(callback.redirectUri, { state: "expected", code: "c4" });
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request(
+        { host: url.hostname, port: url.port, path: `${url.pathname}${url.search}`, headers: { host: "[::1]:443" } },
+        (res) => {
+          res.resume();
+          res.once("end", () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.once("error", reject);
+      req.end();
+    });
+    assert.equal(status, 200);
+    assert.deepEqual(await callback.waitForCode(), { code: "c4", state: "expected" });
+  } finally {
+    callback.close();
+  }
+});
+
+test("an empty Host allowlist still fails closed", async () => {
+  const callback = await startLoopbackCallback({ state: "expected", timeoutMs: 2_000, allowedHosts: [] });
+  try {
+    const url = callbackUrl(callback.redirectUri, { state: "expected", code: "c5" });
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = request(
+        { host: url.hostname, port: url.port, path: `${url.pathname}${url.search}`, headers: { host: "localhost" } },
+        (res) => {
+          res.resume();
+          res.once("end", () => resolve(res.statusCode ?? 0));
+        },
+      );
+      req.once("error", reject);
+      req.end();
+    });
+    assert.equal(status, 421);
+  } finally {
+    callback.close();
+  }
+});
+
 test("loopback callback times out and closes cleanly", async () => {
   const callback = await startLoopbackCallback({ state: "expected", timeoutMs: 25 });
   await assert.rejects(callback.waitForCode(), /oauth callback timed out/u);
@@ -247,6 +423,383 @@ test("loopback callback ignores the wrong path, then closes after one code", asy
   } finally {
     callback.close();
   }
+});
+
+// ------------------------------------------------------- connect redirects
+
+test("connect derives callback host and path from one validated redirect URI", async () => {
+  const { repo, store } = setup();
+  const started: LoopbackCallbackOptions[] = [];
+  const seenAuthorize: string[] = [];
+  const state = "state-redirect";
+  const account = await connectAccount({
+    repo,
+    tokenStore: store,
+    loginMethod: "instagram_login",
+    appId: "app-1",
+    appSecret: SECRET,
+    now: () => FIXED_NOW,
+    oauthDeps: {
+      createState: () => state,
+      redirectUri: "https://igplan-oauth.example.org/oauth/callback",
+      startLoopbackCallback: async (options) => {
+        started.push(options);
+        return {
+          redirectUri: "http://127.0.0.1:8090/oauth/callback",
+          waitForCode: async () => ({ code: "synthetic-code", state }),
+          close: () => undefined,
+        };
+      },
+      onAuthorizeUrl: (url) => seenAuthorize.push(url),
+      exchangeCode: async () => ({ accessToken: "synthetic-token", expiresInSeconds: 3_600, tokenType: "long_lived" }),
+      fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: "BUSINESS" }),
+    },
+  });
+  assert.equal(account.igUserId, "ig-9");
+  assert.equal(started[0]?.path, "/oauth/callback");
+  assert.deepEqual(started[0]?.allowedHosts, ["igplan-oauth.example.org"]);
+  assert.equal(started[0]?.port, undefined);
+  const authorize = new URL(seenAuthorize[0] ?? "");
+  assert.equal(authorize.searchParams.get("redirect_uri"), "https://igplan-oauth.example.org/oauth/callback");
+});
+
+test("connect rejects a malformed redirect URI before starting a listener", async () => {
+  const { repo, store } = setup();
+  let started = false;
+  await assert.rejects(
+    connectAccount({
+      repo,
+      tokenStore: store,
+      loginMethod: "instagram_login",
+      appId: "app-1",
+      appSecret: SECRET,
+      oauthDeps: {
+        redirectUri: "not-a-url",
+        startLoopbackCallback: async () => {
+          started = true;
+          throw new Error("must not start");
+        },
+        fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: null }),
+      },
+    }),
+    (error: unknown) => error instanceof AppError && error.code === "validation",
+  );
+  assert.equal(started, false);
+});
+
+test("connect closes the callback when the authorize URL cannot be built", async () => {
+  const { repo, store } = setup();
+  let closed = false;
+  await assert.rejects(
+    connectAccount({
+      repo,
+      tokenStore: store,
+      loginMethod: "instagram_login",
+      appId: "app-1",
+      appSecret: SECRET,
+      oauthDeps: {
+        createState: () => "state-close",
+        buildAuthorizeUrl: () => {
+          throw new Error("boom");
+        },
+        startLoopbackCallback: async () => ({
+          redirectUri: "http://127.0.0.1:1/callback",
+          waitForCode: () => new Promise(() => undefined),
+          close: () => {
+            closed = true;
+          },
+        }),
+        fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: null }),
+      },
+    }),
+    /boom/u,
+  );
+  assert.equal(closed, true);
+});
+
+test("connect binds the port of an explicit loopback redirect URI", async () => {
+  const { repo, store } = setup();
+  const started: LoopbackCallbackOptions[] = [];
+  const state = "state-port";
+  await connectAccount({
+    repo,
+    tokenStore: store,
+    loginMethod: "instagram_login",
+    appId: "app-1",
+    appSecret: SECRET,
+    now: () => FIXED_NOW,
+    oauthDeps: {
+      createState: () => state,
+      redirectUri: "http://127.0.0.1:45678/callback",
+      startLoopbackCallback: async (options) => {
+        started.push(options);
+        return {
+          redirectUri: `http://127.0.0.1:${options.port ?? 0}/callback`,
+          waitForCode: async () => ({ code: "synthetic-code", state }),
+          close: () => undefined,
+        };
+      },
+      exchangeCode: async () => ({ accessToken: "synthetic-token", expiresInSeconds: 3_600, tokenType: "long_lived" }),
+      fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: "BUSINESS" }),
+    },
+  });
+  assert.equal(started[0]?.port, 45_678);
+});
+
+test("connect rejects a callback port that contradicts the redirect URI", async () => {
+  const { repo, store } = setup();
+  let started = false;
+  await assert.rejects(
+    connectAccount({
+      repo,
+      tokenStore: store,
+      loginMethod: "instagram_login",
+      appId: "app-1",
+      appSecret: SECRET,
+      oauthDeps: {
+        port: 8090,
+        redirectUri: "http://127.0.0.1:45678/callback",
+        startLoopbackCallback: async () => {
+          started = true;
+          throw new Error("must not start");
+        },
+        fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: null }),
+      },
+    }),
+    /does not match the redirect URI port/u,
+  );
+  assert.equal(started, false);
+});
+
+test("connect treats loopback aliases as loopback", async () => {
+  const { repo, store } = setup();
+  for (const redirectUri of ["https://localhost./callback", "https://[::ffff:127.0.0.1]/callback"]) {
+    let started = false;
+    await assert.rejects(
+      connectAccount({
+        repo,
+        tokenStore: store,
+        loginMethod: "instagram_login",
+        appId: "app-1",
+        appSecret: SECRET,
+        oauthDeps: {
+          redirectUri,
+          startLoopbackCallback: async () => {
+            started = true;
+            throw new Error("must not start");
+          },
+          fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: null }),
+        },
+      }),
+      /loopback redirect URI must use http/u,
+      redirectUri,
+    );
+    assert.equal(started, false, redirectUri);
+  }
+});
+
+test("connect rejects an IPv6 loopback redirect the IPv4 listener cannot serve", async () => {
+  const { repo, store } = setup();
+  let started = false;
+  await assert.rejects(
+    connectAccount({
+      repo,
+      tokenStore: store,
+      loginMethod: "instagram_login",
+      appId: "app-1",
+      appSecret: SECRET,
+      oauthDeps: {
+        redirectUri: "http://[::1]:45678/callback",
+        startLoopbackCallback: async () => {
+          started = true;
+          throw new Error("must not start");
+        },
+        fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: null }),
+      },
+    }),
+    /IPv6 loopback redirect is not supported/u,
+  );
+  assert.equal(started, false);
+});
+
+test("connect rejects port 0 in an explicit public redirect URI", async () => {
+  const { repo, store } = setup();
+  let started = false;
+  await assert.rejects(
+    connectAccount({
+      repo,
+      tokenStore: store,
+      loginMethod: "instagram_login",
+      appId: "app-1",
+      appSecret: SECRET,
+      oauthDeps: {
+        redirectUri: "https://tunnel.example.org:0/callback",
+        startLoopbackCallback: async () => {
+          started = true;
+          throw new Error("must not start");
+        },
+        fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: null }),
+      },
+    }),
+    /port 0 cannot be used with an explicit redirect URI/u,
+  );
+  assert.equal(started, false);
+});
+
+test("connect rejects a callback path that contradicts the redirect URI", async () => {
+  const { repo, store } = setup();
+  let started = false;
+  await assert.rejects(
+    connectAccount({
+      repo,
+      tokenStore: store,
+      loginMethod: "instagram_login",
+      appId: "app-1",
+      appSecret: SECRET,
+      oauthDeps: {
+        path: "/other",
+        redirectUri: "http://127.0.0.1:45678/callback",
+        startLoopbackCallback: async () => {
+          started = true;
+          throw new Error("must not start");
+        },
+        fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: null }),
+      },
+    }),
+    /does not match the redirect URI path/u,
+  );
+  assert.equal(started, false);
+});
+
+test("connect starts the listener before onCallbackStarted and authorizes with its URI", async () => {
+  const { repo, store } = setup();
+  const events: string[] = [];
+  const state = "state-hook";
+  await connectAccount({
+    repo,
+    tokenStore: store,
+    loginMethod: "instagram_login",
+    appId: "app-1",
+    appSecret: SECRET,
+    now: () => FIXED_NOW,
+    oauthDeps: {
+      createState: () => state,
+      startLoopbackCallback: async (options) => {
+        events.push(`listen:${options.path}`);
+        return {
+          redirectUri: "http://127.0.0.1:8090/callback",
+          waitForCode: async () => ({ code: "synthetic-code", state }),
+          close: () => {
+            events.push("close");
+          },
+        };
+      },
+      onCallbackStarted: async (callback) => {
+        events.push(`hook:${callback.redirectUri}`);
+        return "https://igplan-oauth.example.org/callback";
+      },
+      onAuthorizeUrl: (url) => events.push(`authorize:${new URL(url).searchParams.get("redirect_uri") ?? ""}`),
+      exchangeCode: async () => ({ accessToken: "synthetic-token", expiresInSeconds: 3_600, tokenType: "long_lived" }),
+      fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: "BUSINESS" }),
+    },
+  });
+  assert.deepEqual(events.slice(0, 3), [
+    "listen:/callback",
+    "hook:http://127.0.0.1:8090/callback",
+    "authorize:https://igplan-oauth.example.org/callback",
+  ]);
+});
+
+test("connect rejects a loopback https redirect because the listener is plain HTTP", async () => {
+  const { repo, store } = setup();
+  let started = false;
+  await assert.rejects(
+    connectAccount({
+      repo,
+      tokenStore: store,
+      loginMethod: "instagram_login",
+      appId: "app-1",
+      appSecret: SECRET,
+      oauthDeps: {
+        redirectUri: "https://127.0.0.1/callback",
+        startLoopbackCallback: async () => {
+          started = true;
+          return {
+            redirectUri: "http://127.0.0.1:80/callback",
+            waitForCode: () => new Promise(() => undefined),
+            close: () => undefined,
+          };
+        },
+        fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: null }),
+      },
+    }),
+    /loopback redirect URI must use http/u,
+  );
+  assert.equal(started, false);
+});
+
+test("connect accepts the tunnel Host on the real callback listener", async () => {
+  const { repo, store } = setup();
+  const state = "state-e2e";
+  let bound: LoopbackCallback | undefined;
+  const account = await connectAccount({
+    repo,
+    tokenStore: store,
+    loginMethod: "instagram_login",
+    appId: "app-1",
+    appSecret: SECRET,
+    now: () => FIXED_NOW,
+    oauthDeps: {
+      createState: () => state,
+      redirectUri: "https://igplan-oauth.example.org/callback",
+      startLoopbackCallback: async (options) => {
+        bound = await startLoopbackCallback(options);
+        return bound;
+      },
+      onAuthorizeUrl: () => {
+        // The tunnel forwards the public Host to the local listener.
+        const url = new URL(bound?.redirectUri ?? "");
+        const req = request({
+          host: "127.0.0.1",
+          port: url.port,
+          path: `${url.pathname}?state=${state}&code=e2e-code`,
+          headers: { host: "igplan-oauth.example.org" },
+        }, (res) => res.resume());
+        req.end();
+      },
+      exchangeCode: async () => ({ accessToken: "synthetic-token", expiresInSeconds: 3_600, tokenType: "long_lived" }),
+      fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: "BUSINESS" }),
+    },
+  });
+  assert.equal(account.igUserId, "ig-9");
+});
+
+test("connect closes the callback when the hook returns an empty redirect", async () => {
+  const { repo, store } = setup();
+  let closed = false;
+  await assert.rejects(
+    connectAccount({
+      repo,
+      tokenStore: store,
+      loginMethod: "instagram_login",
+      appId: "app-1",
+      appSecret: SECRET,
+      oauthDeps: {
+        createState: () => "state-empty",
+        startLoopbackCallback: async () => ({
+          redirectUri: "http://127.0.0.1:1/callback",
+          waitForCode: () => new Promise(() => undefined),
+          close: () => {
+            closed = true;
+          },
+        }),
+        onCallbackStarted: async () => "",
+        fetchIdentity: async () => ({ externalAccountId: "ig-9", username: "user9", accountType: null }),
+      },
+    }),
+    /redirectUri is required/u,
+  );
+  assert.equal(closed, true);
 });
 
 // ---------------------------------------------------------------- exchange
@@ -738,6 +1291,175 @@ test("CLI accounts connect requires operator consent before any OAuth work", asy
     assert.match(result.stderr, /operator consent required for link_meta_account/u);
     assert.equal(result.stdout.includes("oauth/authorize"), false);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI accounts connect fails closed on malformed or conflicting redirect flags", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-accounts-redirect-"));
+  const env = { ...process.env, IGPLAN_ALLOW_MEMORY_TOKENS: "1", IGPLAN_TEST_SECRET: "test-secret" };
+  const base = [
+    "accounts", "connect", "--data-dir", join(dir, "data"), "--token-store", "memory",
+    "--app-id", "app-1", "--app-secret-env", "IGPLAN_TEST_SECRET", "--yes",
+  ];
+  try {
+    const bare = await cli([...base, "--redirect-uri"], env);
+    assert.equal(bare.code, 2, bare.stderr);
+    assert.match(bare.stderr, /--redirect-uri requires a value/u);
+
+    const malformed = await cli([...base, "--redirect-uri", "not-a-url"], env);
+    assert.equal(malformed.code, 3, malformed.stderr);
+    assert.match(malformed.stderr, /redirectUri must be an absolute http\(s\) URL/u);
+
+    const both = await cli([...base, "--redirect-uri", "https://tunnel.example.org/callback", "--tunnel"], env);
+    assert.equal(both.code, 2, both.stderr);
+    assert.match(both.stderr, /mutually exclusive/u);
+
+    const mismatch = await cli([...base, "--redirect-uri", "http://127.0.0.1:45678/callback", "--port", "8090"], env);
+    assert.equal(mismatch.code, 2, mismatch.stderr);
+    assert.match(mismatch.stderr, /does not match the redirect URI port/u);
+
+    const zeroRedirect = await cli([...base, "--redirect-uri", "http://127.0.0.1/callback", "--port", "0"], env);
+    assert.equal(zeroRedirect.code, 2, zeroRedirect.stderr);
+    assert.match(zeroRedirect.stderr, /fixed --port/u);
+
+    const zero = await cli([...base, "--tunnel", "--port", "0"], env);
+    assert.equal(zero.code, 2, zero.stderr);
+    assert.match(zero.stderr, /fixed --port/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI accounts connect --tunnel requires the start_tunnel consent", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-accounts-tunnel-consent-"));
+  const dataDir = join(dir, "data");
+  const env = { ...process.env, IGPLAN_ALLOW_MEMORY_TOKENS: "1", IGPLAN_TEST_SECRET: "test-secret" };
+  try {
+    // Linking is already granted; the tunnel must still stop at its own gate.
+    const grant = await cli(["consent", "grant", "link_meta_account", "--data-dir", dataDir]);
+    assert.equal(grant.code, 0, grant.stderr);
+    const base = [
+      "accounts", "connect", "--data-dir", dataDir, "--token-store", "memory",
+      "--app-id", "app-1", "--app-secret-env", "IGPLAN_TEST_SECRET",
+    ];
+    const tunnel = await cli([...base, "--tunnel"], env);
+    assert.equal(tunnel.code, 6, tunnel.stderr);
+    assert.match(tunnel.stderr, /operator consent required for start_tunnel/u);
+    // An externally run tunnel for --redirect-uri crosses the same boundary.
+    const external = await cli([...base, "--redirect-uri", "https://tunnel.example.org/callback"], env);
+    assert.equal(external.code, 6, external.stderr);
+    assert.match(external.stderr, /operator consent required for start_tunnel/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+interface TunnelEvent {
+  event: string;
+  route?: string;
+  target?: string | null;
+  profile?: string | null;
+  onRouteConflict?: string | null;
+  signal?: boolean;
+}
+
+function readTunnelLog(file: string): TunnelEvent[] {
+  return readFileSync(file, "utf8").trim().split("\n").filter(Boolean)
+    .map((line) => JSON.parse(line) as TunnelEvent);
+}
+
+/** Wait until `read` returns a value; fail fast if the child exits first. */
+async function waitForValue<T>(read: () => T | undefined, child: ChildProcess, timeoutMs: number): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = read();
+    if (value !== undefined) return value;
+    if (child.exitCode !== null) throw new Error(`cli exited early with code ${child.exitCode}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("timed out waiting for cli output");
+}
+
+async function collectChild(child: ChildProcess): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => { stdout += chunk; });
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => { stderr += chunk; });
+  const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+  return { code, stdout, stderr };
+}
+
+function tunnelCliEnv(dir: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    IGPLAN_ALLOW_MEMORY_TOKENS: "1",
+    IGPLAN_ALLOW_TUNNEL_OVERRIDE: "1",
+    IGPLAN_TEST_SECRET: "test-secret",
+    IGPLAN_OPENTUNNEL_SPECIFIER: pathToFileURL(join(import.meta.dirname, "harness", "fake-opentunnel.ts")).href,
+    IGPLAN_FAKE_TUNNEL_LOG: join(dir, "tunnel.jsonl"),
+  };
+}
+
+function tunnelCliArgs(dir: string): string[] {
+  return [
+    "src/cli.ts", "accounts", "connect", "--data-dir", join(dir, "data"), "--token-store", "memory",
+    "--app-id", "app-1", "--app-secret-env", "IGPLAN_TEST_SECRET", "--yes", "--tunnel", "--no-browser",
+  ];
+}
+
+test("CLI --tunnel connects the fixed route on the listener port and closes on SIGINT", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-tunnel-cli-"));
+  const child = spawn(process.execPath, tunnelCliArgs(dir), {
+    env: tunnelCliEnv(dir),
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let stdout = "";
+  child.stdout?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => { stdout += chunk; });
+  try {
+    const uri = await waitForValue(
+      () => /Redirect URI \(register exactly in the Meta app\): (\S+)/u.exec(stdout)?.[1],
+      child,
+      15_000,
+    );
+    assert.equal(uri, "https://igplan-oauth.example.org/callback");
+    child.kill("SIGINT");
+    const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+    assert.equal(code, 130);
+    const events = readTunnelLog(join(dir, "tunnel.jsonl"));
+    assert.deepEqual(events.find((entry) => entry.event === "connect"), {
+      event: "connect",
+      route: "igplan-oauth",
+      target: "127.0.0.1:8090",
+      profile: "instagram-planer",
+      onRouteConflict: "fail",
+      signal: true,
+    });
+    assert.ok(events.some((entry) => entry.event === "close"), "the tunnel must close on SIGINT");
+  } finally {
+    child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI --tunnel closes the route when the SDK URL is unusable", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-tunnel-cli-bad-"));
+  const child = spawn(process.execPath, tunnelCliArgs(dir), {
+    env: { ...tunnelCliEnv(dir), IGPLAN_FAKE_TUNNEL_URL: "http://igplan-oauth.example.org" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    const { code, stdout } = await collectChild(child);
+    assert.equal(code, 8);
+    assert.equal(/Redirect URI/u.test(stdout), false);
+    const events = readTunnelLog(join(dir, "tunnel.jsonl"));
+    assert.equal(events[0]?.event, "connect");
+    assert.ok(events.some((entry) => entry.event === "close"), "the tunnel must close on failure");
+  } finally {
+    child.kill("SIGKILL");
     rmSync(dir, { recursive: true, force: true });
   }
 });

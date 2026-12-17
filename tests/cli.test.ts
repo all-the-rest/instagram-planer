@@ -9,9 +9,9 @@ import { jpegFixture, testProfile } from "./helpers/jpeg.ts";
 
 const run = promisify(execFile);
 
-async function cli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+async function cli(args: string[], env: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await run(process.execPath, ["src/cli.ts", ...args]);
+    const { stdout, stderr } = await run(process.execPath, ["src/cli.ts", ...args], { env: { ...process.env, ...env } });
     return { code: 0, stdout, stderr };
   } catch (error) {
     const e = error as { code?: number; stdout?: string; stderr?: string };

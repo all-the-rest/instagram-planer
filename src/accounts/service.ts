@@ -8,11 +8,15 @@ import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { newPrefixedId } from "../core/ids.ts";
 import type { Repository } from "../store/repository.ts";
 import {
+  assertRedirectUri,
   buildAuthorizeUrl,
   createState,
+  DEFAULT_CALLBACK_PATH,
   exchangeCode,
+  isLoopbackHost,
   LOGIN_METHODS,
   LOGIN_SCOPES,
+  normalizeHostname,
   refreshToken,
   startLoopbackCallback,
   statesMatch,
@@ -83,11 +87,13 @@ export function createGraphIdentityFetcher(options: {
   const baseUrl = options.baseUrl ?? "https://graph.facebook.com/v21.0";
   const fetchFn = options.fetchFn ?? fetch;
   return async (accessToken: string): Promise<Identity> => {
-    const url = new URL("/me", baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
-    const fields = options.loginMethod === "instagram_login"
-      ? "user_id,username,account_type"
-      : "id,username,name";
-    url.searchParams.set("fields", fields);
+    const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
+    // Unified Login issues a system-user token: /me is the system user, the
+    // Instagram accounts it can act for are listed as assigned accounts.
+    const unified = options.loginMethod === "unified_login";
+    // Relative to the base path so a version segment (/v21.0) is preserved.
+    const url = new URL(unified ? "me/assigned_instagram_accounts" : "me", base);
+    url.searchParams.set("fields", unified ? "id,username" : "user_id,username,account_type");
     let response: Response;
     try {
       response = await fetchFn(url, {
@@ -108,6 +114,24 @@ export function createGraphIdentityFetcher(options: {
     }
     if (body === null || typeof body !== "object" || Array.isArray(body)) {
       throw new AppError(ERROR_CODES.unavailable, "identity lookup failed: no JSON object");
+    }
+    if (unified) {
+      const data = (body as Record<string, unknown>)["data"];
+      if (!Array.isArray(data) || data.length !== 1) {
+        throw new AppError(ERROR_CODES.unavailable,
+          "identity lookup failed: expected exactly one assigned Instagram account");
+      }
+      const entry = data[0];
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new AppError(ERROR_CODES.unavailable, "identity lookup failed: no JSON object");
+      }
+      const record = entry as Record<string, unknown>;
+      const id = record["id"];
+      const username = record["username"];
+      if (typeof id !== "string" || id === "" || typeof username !== "string" || username === "") {
+        throw new AppError(ERROR_CODES.unavailable, "identity lookup failed: missing account id or username");
+      }
+      return { externalAccountId: id, username, accountType: null };
     }
     const record = body as Record<string, unknown>;
     const externalId = record["user_id"] ?? record["id"];
@@ -134,12 +158,23 @@ export interface OAuthDeps {
   callbackResult?: { code: string; state: string };
   /** Called with the authorize URL before waiting for the browser callback. */
   onAuthorizeUrl?: (url: string) => void;
+  /** Local callback port; defaults to the redirect URI's effective port for
+   *  loopback, OS-assigned otherwise. */
   port?: number;
   path?: string;
   timeoutMs?: number;
-  /** Dedicated isolated tunnel URL; requires `allowNonLoopbackRedirect`. */
+  /** Exact redirect URI (registered at the provider). Its host, port and path
+   *  drive the callback server; a non-loopback host needs https. */
   redirectUri?: string;
+  /** Test seam: explicitly allow a non-loopback redirect. Derived from
+   *  redirectUri by default; never set by the CLI. */
   allowNonLoopbackRedirect?: boolean;
+  /** Extra Host headers accepted by the callback (tunnel hostname). May be
+   *  filled after the listener starts, e.g. once the tunnel URL is known. */
+  allowedHosts?: readonly string[];
+  /** Runs after the listener is bound and before the authorize URL is built;
+   *  a returned URI replaces the redirect (e.g. a tunnel URL on that port). */
+  onCallbackStarted?: (callback: LoopbackCallback) => Promise<string | undefined>;
   fetchFn?: typeof fetch;
 }
 
@@ -149,6 +184,8 @@ export interface ConnectAccountOptions {
   loginMethod: LoginMethod;
   appId: string;
   appSecret: string;
+  /** Facebook Login for Business configuration (Unified Login); replaces scopes. */
+  configId?: string;
   oauthDeps: OAuthDeps;
   now?: () => Date;
 }
@@ -194,36 +231,120 @@ export async function connectAccount(options: ConnectAccountOptions): Promise<Ac
     throw new AppError(ERROR_CODES.validation, `unknown login method: ${String(options.loginMethod)}`);
   }
   const state = (deps.createState ?? createState)();
+  // With a Facebook Login for Business configuration the dashboard owns the
+  // granted scopes; the local scope list is never sent, so it must not be
+  // recorded as if it had been requested.
+  const requestedScopes = options.configId === undefined ? [...LOGIN_SCOPES[options.loginMethod]] : [];
+  // One validated source owns redirect host, port and path: the callback
+  // listener must accept exactly the public host the provider will call, the
+  // port the redirect targets and the exact path.
+  const explicitRedirect = deps.redirectUri === undefined || deps.redirectUri === ""
+    ? undefined
+    : assertRedirectUri(deps.redirectUri, true);
+  const redirectPort = explicitRedirect?.port === undefined || explicitRedirect.port === ""
+    ? undefined
+    : Number(explicitRedirect.port);
+  // A loopback redirect is called by the browser directly, so the listener
+  // must own exactly its effective port (explicit, else 80/443).
+  const loopbackRedirect = explicitRedirect !== undefined && isLoopbackHost(explicitRedirect.hostname);
+  if (loopbackRedirect && explicitRedirect.protocol === "https:") {
+    throw new AppError(ERROR_CODES.validation,
+      "a loopback redirect URI must use http: the callback listener is plain HTTP");
+  }
+  // The callback listener binds IPv4 127.0.0.1 only; [::1] would never be served.
+  if (loopbackRedirect && normalizeHostname(explicitRedirect.hostname) === "::1") {
+    throw new AppError(ERROR_CODES.validation,
+      "an IPv6 loopback redirect is not supported; use 127.0.0.1 or localhost");
+  }
+  if (explicitRedirect !== undefined && deps.path !== undefined && deps.path !== explicitRedirect.pathname) {
+    throw new AppError(ERROR_CODES.validation,
+      `callback path ${deps.path} does not match the redirect URI path ${explicitRedirect.pathname}`);
+  }
+  const effectiveRedirectPort = loopbackRedirect
+    ? redirectPort ?? (explicitRedirect.protocol === "http:" ? 80 : 443)
+    : undefined;
+  if (explicitRedirect !== undefined && (deps.port === 0 || redirectPort === 0)) {
+    // Port 0 in the advertised redirect can never be matched by the listener.
+    throw new AppError(ERROR_CODES.validation, "port 0 cannot be used with an explicit redirect URI");
+  }
+  if (deps.port !== undefined && effectiveRedirectPort !== undefined && deps.port !== effectiveRedirectPort) {
+    throw new AppError(ERROR_CODES.validation,
+      `callback port ${deps.port} does not match the redirect URI port ${effectiveRedirectPort}`);
+  }
 
   let callback: LoopbackCallback | undefined;
+  const allowedHosts = deps.allowedHosts
+    ?? (explicitRedirect === undefined || isLoopbackHost(explicitRedirect.hostname)
+      ? undefined
+      : [normalizeHostname(explicitRedirect.hostname)]);
   // With a pre-completed callback there is no live listener to derive the
   // redirect from; tests may pass their own, otherwise use a loopback default.
-  let redirectUri = deps.redirectUri
+  let redirectUri = explicitRedirect?.toString()
     ?? (deps.callbackResult === undefined ? undefined : "http://127.0.0.1/callback");
   if (deps.callbackResult === undefined) {
+    const callbackPort = deps.port ?? effectiveRedirectPort;
     callback = await (deps.startLoopbackCallback ?? startLoopbackCallback)({
       state,
-      ...(deps.port === undefined ? {} : { port: deps.port }),
-      ...(deps.path === undefined ? {} : { path: deps.path }),
+      ...(callbackPort === undefined ? {} : { port: callbackPort }),
+      path: deps.path ?? explicitRedirect?.pathname ?? DEFAULT_CALLBACK_PATH,
       ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
+      ...(allowedHosts === undefined ? {} : { allowedHosts }),
     });
     redirectUri = redirectUri ?? callback.redirectUri;
+    if (deps.onCallbackStarted !== undefined) {
+      try {
+        redirectUri = (await deps.onCallbackStarted(callback)) ?? redirectUri;
+      } catch (error) {
+        // A listener must not outlive a failed tunnel start (10-minute timer).
+        callback.close();
+        throw error;
+      }
+    }
   }
   if (redirectUri === undefined || redirectUri === "") {
+    callback?.close();
     throw new AppError(ERROR_CODES.validation, "redirectUri is required");
   }
+  let redirectUrl: URL | undefined;
+  try {
+    redirectUrl = new URL(redirectUri);
+  } catch {
+    // buildAuthorizeUrl below reports the malformed URI as a validation error.
+  }
+  const redirectHost = redirectUrl?.hostname;
+  // The callback listener is plain HTTP; a loopback https redirect can never
+  // reach it (a non-loopback https redirect is the tunnel case).
+  if (redirectUrl !== undefined && isLoopbackHost(redirectUrl.hostname) && redirectUrl.protocol === "https:") {
+    callback?.close();
+    throw new AppError(ERROR_CODES.validation,
+      "a loopback redirect URI must use http: the callback listener is plain HTTP");
+  }
+  // A hook-provided redirect must be accepted by the allowlist it started with.
+  if (allowedHosts !== undefined && redirectHost !== undefined &&
+      !allowedHosts.map(normalizeHostname).includes(normalizeHostname(redirectHost))) {
+    callback?.close();
+    throw new AppError(ERROR_CODES.validation, "the redirect host is not accepted by the callback allowlist");
+  }
+  const allowNonLoopbackRedirect = deps.allowNonLoopbackRedirect
+    ?? (redirectHost !== undefined && !isLoopbackHost(redirectHost));
 
-  const authorizeUrl = (deps.buildAuthorizeUrl ?? buildAuthorizeUrl)({
-    appId: options.appId,
-    redirectUri,
-    state,
-    scopes: [...LOGIN_SCOPES[options.loginMethod]],
-    loginMethod: options.loginMethod,
-    ...(deps.allowNonLoopbackRedirect === undefined
-      ? {}
-      : { allowNonLoopbackRedirect: deps.allowNonLoopbackRedirect }),
-  });
-  deps.onAuthorizeUrl?.(authorizeUrl);
+  let authorizeUrl: string;
+  try {
+    authorizeUrl = (deps.buildAuthorizeUrl ?? buildAuthorizeUrl)({
+      appId: options.appId,
+      redirectUri,
+      state,
+      scopes: requestedScopes,
+      loginMethod: options.loginMethod,
+      allowNonLoopbackRedirect,
+      ...(options.configId === undefined ? {} : { configId: options.configId }),
+    });
+    deps.onAuthorizeUrl?.(authorizeUrl);
+  } catch (error) {
+    // A listener must not outlive a failed start (it keeps a 10-minute timer).
+    callback?.close();
+    throw error;
+  }
 
   let codeResult = deps.callbackResult;
   if (codeResult === undefined) {
@@ -256,7 +377,7 @@ export async function connectAccount(options: ConnectAccountOptions): Promise<Ac
     accessToken: exchanged.accessToken,
     expiresAt,
     issuedAt: timestamp,
-    scopes: [...LOGIN_SCOPES[options.loginMethod]],
+    scopes: [...requestedScopes],
     tokenType: exchanged.tokenType,
     refreshedAt: null,
   };

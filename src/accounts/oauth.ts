@@ -8,7 +8,7 @@
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { isIP, type AddressInfo } from "node:net";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import type { StoredToken } from "./token-store.ts";
 
@@ -55,7 +55,53 @@ export function statesMatch(left: string, right: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function assertRedirect(raw: string, allowNonLoopbackRedirect: boolean): URL {
+/** One hostname without port or IPv6 brackets, lowercased. */
+export function normalizeHostname(value: string): string {
+  const raw = value.trim().toLowerCase();
+  if (raw.startsWith("[")) {
+    const end = raw.indexOf("]");
+    if (end === -1) return "";
+    const rest = raw.slice(end + 1);
+    // Only an optional numeric port may follow a bracketed host.
+    if (rest !== "" && (!/^:\d{1,5}$/u.test(rest) || Number(rest.slice(1)) > 65_535)) return "";
+    const inner = raw.slice(1, end);
+    // Brackets are only valid around an IPv6 literal.
+    if (!/^[0-9a-f:.]+$/u.test(inner) || !inner.includes(":")) return "";
+    return inner;
+  }
+  const colon = raw.indexOf(":");
+  if (colon === -1) return raw;
+  // A bare IPv6 address has several colons; only host:port has one.
+  if (raw.indexOf(":", colon + 1) !== -1) return raw;
+  const port = raw.slice(colon + 1);
+  // Reject malformed ports instead of silently treating them as absent.
+  if (!/^\d{1,5}$/u.test(port) || Number(port) > 65_535) return raw;
+  return raw.slice(0, colon);
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const name = normalizeHostname(host).replace(/^\[|\]$/gu, "").replace(/\.$/u, "");
+  if (name === "localhost" || name === "::1") return true;
+  // Only a real IPv4 literal in 127/8 is loopback; a DNS name that merely
+  // starts with "127." (e.g. 127.attacker.example) is not.
+  if (isIP(name) === 4) return /^127\./u.test(name);
+  // IPv4-mapped IPv6 (::ffff:7f00:1 or ::ffff:127.0.0.1) is loopback when the
+  // embedded IPv4 address is in 127/8.
+  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/u.exec(name)?.[1];
+  if (dotted !== undefined) return isIP(dotted) === 4 && /^127\./u.test(dotted);
+  const hex = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/u.exec(name)?.[1];
+  if (hex !== undefined) {
+    const first = Number.parseInt(hex, 16);
+    return first >= 0x7f00 && first <= 0x7fff;
+  }
+  return false;
+}
+
+/**
+ * Validate a redirect URI before it is used or printed. Non-loopback hosts
+ * need https and an explicit operator decision (`allowNonLoopbackRedirect`).
+ */
+export function assertRedirectUri(raw: string, allowNonLoopbackRedirect: boolean): URL {
   requireNonEmpty(raw, "redirectUri");
   let url: URL;
   try {
@@ -69,9 +115,7 @@ function assertRedirect(raw: string, allowNonLoopbackRedirect: boolean): URL {
   if (url.username !== "" || url.password !== "" || url.hash !== "") {
     throw new AppError(ERROR_CODES.validation, "redirectUri must not contain credentials or a fragment");
   }
-  const host = url.hostname.replace(/^\[|\]$/gu, "");
-  const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
-  if (!loopback && (!allowNonLoopbackRedirect || url.protocol !== "https:")) {
+  if (!isLoopbackHost(url.hostname) && (!allowNonLoopbackRedirect || url.protocol !== "https:")) {
     throw new AppError(ERROR_CODES.validation,
       "redirectUri must be a loopback http(s) URL or an explicitly allowed https tunnel URL");
   }
@@ -84,9 +128,11 @@ export interface AuthorizeOptions {
   state: string;
   scopes: string[];
   loginMethod: LoginMethod;
+  /** Facebook Login for Business configuration; replaces scope in the dialog. */
+  configId?: string;
   /** Test seam only; defaults to the official host for the login method. */
   baseUrl?: string;
-  /** Operator-approved dedicated isolated tunnel; false by default. */
+  /** Operator-approved non-loopback redirect (e.g. a tunnel); false by default. */
   allowNonLoopbackRedirect?: boolean;
 }
 
@@ -96,11 +142,17 @@ export function buildAuthorizeUrl(options: AuthorizeOptions): string {
   }
   requireNonEmpty(options.appId, "appId");
   requireNonEmpty(options.state, "state");
-  if (!Array.isArray(options.scopes) || options.scopes.length === 0 ||
+  if (options.configId !== undefined) {
+    requireNonEmpty(options.configId, "configId");
+    // Only Facebook Login for Business (Unified Login) takes a config_id.
+    if (options.loginMethod !== "unified_login") {
+      throw new AppError(ERROR_CODES.validation, "configId is only supported with unified_login");
+    }
+  } else if (!Array.isArray(options.scopes) || options.scopes.length === 0 ||
       options.scopes.some((scope) => typeof scope !== "string" || scope.trim() === "")) {
     throw new AppError(ERROR_CODES.validation, "scopes must be a non-empty array of scope strings");
   }
-  const redirect = assertRedirect(options.redirectUri, options.allowNonLoopbackRedirect === true);
+  const redirect = assertRedirectUri(options.redirectUri, options.allowNonLoopbackRedirect === true);
 
   let url: URL;
   const base = options.baseUrl ?? AUTHORIZE_URLS[options.loginMethod];
@@ -118,9 +170,13 @@ export function buildAuthorizeUrl(options: AuthorizeOptions): string {
     client_id: options.appId,
     redirect_uri: redirect.toString(),
     response_type: "code",
-    scope: options.scopes.join(","),
     state: options.state,
   });
+  if (options.configId === undefined) {
+    params.set("scope", options.scopes.join(","));
+  } else {
+    params.set("config_id", options.configId);
+  }
   url.search = params.toString();
   return url.toString();
 }
@@ -135,6 +191,12 @@ export interface LoopbackCallbackOptions {
   path?: string;
   state: string;
   timeoutMs?: number;
+  /**
+   * Exclusive Host allowlist. When set (even empty), only these hosts are
+   * accepted; loopback names are not accepted implicitly. A tunnel forwards
+   * the original Host (the public hostname), so an HTTPS redirect needs this.
+   */
+  allowedHosts?: readonly string[];
 }
 
 export interface LoopbackCode {
@@ -159,15 +221,24 @@ function sendPage(res: ServerResponse, status: number, text: string): void {
   res.end(body);
 }
 
+/** The path every redirect URI and callback listener share by default. */
+export const DEFAULT_CALLBACK_PATH = "/callback";
+
+/** Fixed local port for tunneled OAuth: the registered redirect targets it. */
+export const DEFAULT_OAUTH_CALLBACK_PORT = 8090;
+
 /**
- * One-shot loopback callback server. It binds 127.0.0.1 on a dedicated
- * OS-assigned port, requires a loopback Host header and the exact path, checks
- * state in constant time, and closes after a single successful code.
+ * One-shot callback server. It binds 127.0.0.1 on the given port (0 =
+ * OS-assigned), requires a loopback or explicitly allowed Host header and the
+ * exact path, checks state in constant time, and closes after one matching
+ * code. Requests with a wrong state never settle the flow: the listener is
+ * reachable through a public tunnel and a stranger must not be able to abort
+ * an OAuth round-trip.
  */
 export async function startLoopbackCallback(options: LoopbackCallbackOptions): Promise<LoopbackCallback> {
   requireNonEmpty(options.state, "state");
   const port = options.port ?? 0;
-  const path = options.path ?? "/callback";
+  const path = options.path ?? DEFAULT_CALLBACK_PATH;
   const timeoutMs = options.timeoutMs ?? 600_000;
   if (!Number.isInteger(port) || port < 0 || port > 65_535) {
     throw new AppError(ERROR_CODES.validation, "port must be a valid TCP port number");
@@ -217,8 +288,14 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const host = (req.headers.host ?? "").split(":")[0] ?? "";
-    if (host !== "127.0.0.1" && host !== "localhost") {
+    const host = normalizeHostname(req.headers.host ?? "");
+    const allowlist = options.allowedHosts;
+    // A configured allowlist (even empty) is exclusive: the tunnel forwards a
+    // visitor-controlled Host, so loopback names must never be implicit.
+    const accepted = allowlist === undefined
+      ? isLoopbackHost(host)
+      : allowlist.map(normalizeHostname).includes(host);
+    if (!accepted) {
       sendPage(res, 421, "Loopback only");
       return;
     }
@@ -227,15 +304,17 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
       sendPage(res, 404, "Not found");
       return;
     }
+    // State comes first: a request with a wrong or missing state must not
+    // settle (and thereby abort) the flow, even if it carries an error param.
+    const returnedState = url.searchParams.get("state") ?? "";
+    if (!statesMatch(returnedState, options.state)) {
+      sendPage(res, 400, "Invalid state.");
+      return;
+    }
     const providerError = url.searchParams.get("error");
     if (providerError !== null && providerError !== "") {
       finish(null, new AppError(ERROR_CODES.unauthorized, `authorization failed: ${safeCode(providerError, "provider_error")}`),
         res, 400, "Authorization was denied.");
-      return;
-    }
-    const returnedState = url.searchParams.get("state") ?? "";
-    if (!statesMatch(returnedState, options.state)) {
-      finish(null, new AppError(ERROR_CODES.validation, "oauth state mismatch"), res, 400, "Invalid state.");
       return;
     }
     const code = url.searchParams.get("code") ?? "";
@@ -383,7 +462,7 @@ export async function exchangeCode(options: ExchangeOptions): Promise<TokenExcha
   requireNonEmpty(options.code, "code");
   requireNonEmpty(options.appId, "appId");
   requireNonEmpty(options.appSecret, "appSecret");
-  assertRedirect(options.redirectUri, true); // the redirect was validated before starting the flow
+  assertRedirectUri(options.redirectUri, true); // the redirect was validated before starting the flow
   const fetchFn = options.fetchFn ?? fetch;
 
   if (options.loginMethod === "instagram_login") {

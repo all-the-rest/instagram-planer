@@ -196,6 +196,10 @@ version-dependent and must be rechecked in the account-check work package.
   `instagram_business_basic` + `instagram_business_content_publish`. Permission
   names, hosts, token lifetimes and some features (story publishing,
   collaborations) depend on the login path. Do not mix tokens between paths.
+  Unified Login is built on Facebook Login for Business: the dialog takes a
+  `config_id` (the dashboard configuration) instead of a scope list, and the
+  resulting system-user token lists its Instagram accounts under
+  `/me/assigned_instagram_accounts` (exactly one is required to connect).
 - **Token refresh differs by path.** Instagram Login long-lived user tokens last
   60 days and can be refreshed with `refresh_access_token` (`ig_refresh_token`)
   when at least 24h old, unexpired and the required scope is present; Unified
@@ -219,15 +223,17 @@ version-dependent and must be rechecked in the account-check work package.
   omitted; store the media ID and warning, never re-publish automatically.
 - **OpenTunnel trust boundary:** TLS terminates at the local client; the relay
   forwards encrypted traffic and sees connection metadata/SNI. It routes a host
-  to one local target port (no path routing, routes not persisted, random route
-  names are not authentication). The local target sees a loopback peer and the
-  visitor's `Host`/forwarding headers, so those cannot prove local access.
-  Therefore the image server is a separate listener/process with its own
-  allowlist and the control server is never routed through the tunnel. The
-  tunnel identity is a revocable local profile; connection lifetime is enforced
-  locally, and the profile can be removed explicitly. SDK limits (e.g. queued/
-  buffered byte caps and no per-connection flow control) inform timeouts and
-  concurrency limits.
+  to one local target port (no path routing, route names not persisted, and
+  route names are not authentication). The local target sees a loopback peer
+  and the visitor's `Host`/forwarding headers, so those cannot prove local
+  access. Two surfaces are routed: the per-job image server (a separate
+  listener/process with its own allowlist) and, only during an interactive
+  `accounts connect`, the one-shot OAuth callback (fixed path, exact Host
+  allowlist, constant-time state check, closed after the round-trip). The
+  control/preview/agent API is never routed. The tunnel identity is a revocable
+  local profile; connection lifetime is enforced locally, and the profile can
+  be removed explicitly. SDK limits (e.g. queued/buffered byte caps and no
+  per-connection flow control) inform timeouts and concurrency limits.
 - **macOS token storage (implemented for mocks in #9):** per-account OAuth
   tokens are generic passwords in the login Keychain via the `security` CLI,
   service `com.all-the-rest.instagram-planer`, one item per account id; avoid
@@ -245,7 +251,8 @@ version-dependent and must be rechecked in the account-check work package.
 The server intentionally uses the smallest possible surface (Node's core
 `http` module, or a comparably minimal implementation):
 
-- only during a due publish job; never while waiting or browsing;
+- only during a due publish job; never while waiting or browsing (the OAuth
+  callback tunnel is the one other routed surface, see below);
 - separate local port on `127.0.0.1`, assigned by the OS, routed alone through
   OpenTunnel; the control/preview/API port is never routed;
 - a separate short-lived child process holds only the approved JPEG byte
@@ -276,6 +283,42 @@ minimal process boundary; `sandbox-exec` is deprecated and must not be the sole
 assumption). The threat model issue defines attacker capabilities and proves
 the boundary; `Host` headers, loopback source or random route names are never
 trusted as authentication.
+
+### OAuth callback tunnel (accounts connect)
+
+Meta rejects plain-HTTP loopback redirect URIs for newer apps, so
+`accounts connect` can expose its callback during one interactive connect:
+
+- only with operator consent (`start_tunnel`), only for the duration of the
+  OAuth round-trip, and closed in `finally` (also on error and on SIGINT/
+  SIGTERM);
+- the local listener binds `127.0.0.1` on the redirect's effective port for a
+  loopback URI (explicit, else 80), on 8090 by default for the tunnel or a
+  public `--redirect-uri` (`--port` overrides), with the exact callback path;
+  for a public redirect the public `Host` is accepted only from an exclusive
+  allowlist derived from the redirect URI in use (a loopback callback is not
+  publicly routed and accepts loopback Hosts only);
+- the route label is fixed (`igplan-oauth`) on the persistent profile so the
+  URI registered at Meta stays stable; the route name is still not
+  authentication;
+- the callback is one-shot, checks `state` in constant time before accepting a
+  code or an error parameter, and a wrong/missing state never settles the
+  flow (a stranger cannot abort it through the tunnel);
+- no app secret, token or full authorize URL is persisted; the redirect URI is
+  printed for one-time registration;
+- concurrent per-job image tunnels use random routes on the same profile; the
+  fixed OAuth route fails closed on a route conflict instead of reopening an
+  old route (`onRouteConflict: "fail"`). Graceful and error exits close the
+  connection; after a hard crash the relay-side route lifetime is the SDK's,
+  not ours, and a leftover route surfaces as a conflict (never as reuse).
+  There is no shared lock between an interactive connect and `run-due`; a
+  conflict surfaces as an error, never as route reuse.
+
+Accepted boundary change: this listener runs in the host process (it needs the
+OAuth code exchange and token store), unlike the isolated image child. The
+compensating controls above are the reason it is accepted; the registered
+redirect URI (the `igplan-oauth` route or an external tunnel) is the only
+public entry point for this callback.
 
 ## 9. Local security and approval
 

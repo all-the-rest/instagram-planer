@@ -1,15 +1,31 @@
 import { randomBytes } from "node:crypto";
+import { isIP } from "node:net";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 
 /**
  * Tunnel boundary. The parent owns the tunnel identity and the route; the
  * image child never sees an SDK, token or profile. No route name, URL or
- * identity is written to the repository — routes are per-job and in memory.
+ * identity is written to the repository: routes live per connection in memory.
+ * The OAuth callback deliberately reuses one fixed route on the persistent
+ * profile so an externally registered redirect URI stays stable; a route name
+ * is never authentication (the OAuth state is).
  */
 
 const DEFAULT_SPECIFIER = "@opentunnel/client";
 const PROFILE = "instagram-planer";
 const ROUTE_PATTERN = /^igp-[0-9a-f]{16}$/;
+
+/**
+ * Fixed route for the OAuth callback tunnel. Meta matches redirect URIs
+ * exactly, so this label (together with the profile's persistent hostname)
+ * keeps the public callback URL stable across runs.
+ */
+export const OAUTH_ROUTE = "igplan-oauth";
+
+/** The random per-job label, or the fixed OAuth label (never a foreign name). */
+export function isValidRouteName(name: string): boolean {
+  return name === OAUTH_ROUTE || ROUTE_PATTERN.test(name);
+}
 
 /** One lowercase DNS label, generated per job and never persisted. */
 export function newRouteName(): string {
@@ -38,6 +54,67 @@ export class SimulatedTunnelProvider implements TunnelProvider {
       urls: { [args.routeName]: `http://127.0.0.1:${args.localPort}` },
       close: async () => {},
     };
+  }
+}
+
+/** Public HTTPS callback URL for a route, validated before use or printing. */
+export function tunnelCallbackUrl(base: string | undefined, path: string): string {
+  if (base === undefined || base === "") {
+    throw new AppError(ERROR_CODES.unavailable, "opentunnel did not return a url for the oauth route");
+  }
+  let baseUrl: URL;
+  try {
+    baseUrl = new URL(base);
+  } catch {
+    throw new AppError(ERROR_CODES.unavailable, "opentunnel returned an invalid url for the oauth route");
+  }
+  if (baseUrl.protocol !== "https:" || baseUrl.username !== "" || baseUrl.password !== "") {
+    throw new AppError(ERROR_CODES.unavailable, "opentunnel returned an unusable url for the oauth route");
+  }
+  const url = new URL(path, baseUrl);
+  // A protocol-relative path must not replace the tunnel host.
+  if (url.host !== baseUrl.host || url.protocol !== "https:" || url.username !== "" || url.password !== "") {
+    throw new AppError(ERROR_CODES.unavailable, "opentunnel returned an unusable url for the oauth route");
+  }
+  // The callback is printed for one-time Meta registration, so it must be a
+  // public DNS host: IP literals (and loopback aliases) can resolve to
+  // loopback and are never a tunnel route.
+  const host = url.hostname.replace(/^\[|\]$/gu, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".") || isIP(host) !== 0) {
+    throw new AppError(ERROR_CODES.unavailable, "opentunnel returned a non-public url for the oauth route");
+  }
+  return url.toString();
+}
+
+export interface OAuthTunnel {
+  redirectUri: string;
+  close(): Promise<void>;
+}
+
+/**
+ * Open the OAuth callback route and return its validated public URL. The
+ * connection is closed if the URL is unusable, so a caller never holds a
+ * route it cannot redirect to.
+ */
+export async function openOAuthTunnel(
+  provider: TunnelProvider,
+  options: { localPort: number; path: string; routeName?: string; signal?: AbortSignal },
+): Promise<OAuthTunnel> {
+  const routeName = options.routeName ?? OAUTH_ROUTE;
+  if (!isValidRouteName(routeName)) {
+    throw new AppError(ERROR_CODES.validation, "invalid route name");
+  }
+  const connection = await provider.connect({
+    routeName,
+    localPort: options.localPort,
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  });
+  try {
+    const redirectUri = tunnelCallbackUrl(connection.urls[routeName], options.path);
+    return { redirectUri, close: () => connection.close() };
+  } catch (error) {
+    await connection.close().catch(() => undefined);
+    throw error;
   }
 }
 
@@ -131,7 +208,7 @@ export class OpenTunnelProvider implements TunnelProvider {
   }
 
   async connect(args: TunnelConnectArgs): Promise<TunnelConnection> {
-    if (!ROUTE_PATTERN.test(args.routeName)) {
+    if (!isValidRouteName(args.routeName)) {
       throw new AppError(ERROR_CODES.validation, "invalid route name");
     }
     const module = await loadSdk(this.specifier);
