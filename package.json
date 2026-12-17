@@ -13,10 +13,12 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test",
     "acceptance": "node --test tests/acceptance*.test.ts",
+    "screenshots": "node scripts/screenshots.ts",
     "check": "pnpm typecheck && pnpm test"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "playwright-core": "^1.66.0",
     "typescript": "^5.9.0"
   },
   "dependencies": {

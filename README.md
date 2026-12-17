@@ -11,13 +11,23 @@ a phone-shaped preview, approve it privately, and publish it on a schedule.
 Drafts, media, archive data and approvals stay on your Mac. Nothing is posted
 automatically without a separate human decision.
 
-## Visual tour (screenshot placeholder)
+## Visual tour
 
-Pixel screenshots of the German UI need a real browser on the operator Mac;
-CI has no browser and the repository must not contain private media. This
-section therefore uses three deterministic substitutes: an architecture map,
-real CLI transcripts from synthetic fixtures, and checked-in projection
-goldens. No Instagram logos, app graphics or private photos are included.
+Screenshots of the German UI, captured from synthetic fixtures by
+[`scripts/screenshots.ts`](scripts/screenshots.ts)
+(`IGPLAN_CHROMIUM=/path/to/chrome pnpm screenshots`, Linux or macOS).
+No Instagram logos, app graphics or private photos are included.
+
+### Screenshots
+
+![Draft list with three synthetic drafts (carousel, story, feed)](docs/assets/01-entwuerfe.png)
+![Yellow carousel draft: phone preview, policy warning, blocked people fields, comments and a suggestion](docs/assets/02-entwurf-gelb.png)
+![Story draft with risk zones overlaid on the phone preview](docs/assets/03-story-risikozonen.png)
+![Green feed draft with confirmed mention, collaborator and image tag](docs/assets/04-entwurf-gruen.png)
+![Archive coverage table with four rows](docs/assets/05-archiv.png)
+
+Further deterministic evidence: an architecture map, real CLI transcripts
+from synthetic fixtures, and checked-in projection goldens.
 
 ### Architecture
 
