@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Plan — planning only; no implementation yet.
+**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; macOS sandbox runtime proof (#3) and real Meta/OpenTunnel consent test remain open.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -178,6 +178,10 @@ tokens. The exact macOS mechanism (1 or 2) must be verified on the target Mac
 with a test that the child cannot read a canary file; that verification is an
 open prerequisite (#3 remains open until the macOS check is done). On Linux CI
 we can only test the application-level boundary.
+
+- **Pending (#3):** the macOS `sandbox-exec` profile is plausibly sufficient but
+  not proven; a runtime canary-file test on the operator Mac must show the child
+  cannot read user files before confinement is claimed.
 
 ## Acceptance gate
 

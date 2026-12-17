@@ -13,6 +13,7 @@ import type { ExportProfile } from "./policy/contract.ts";
 import { ingestFile, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
 import { checkDraftOffline, exportDraft, simulateDraft } from "./export/offline.ts";
+import { OpenTunnelProvider } from "./transport/tunnel.ts";
 
 const USAGE = `Usage: igplan <command> [options]
 
@@ -27,6 +28,7 @@ Commands
   simulate --draft <id>          Show the planned handoff sequence without doing it
   archive link-manual --article <id> --media <id>
                                  Link a manual post in the archive (never verified published)
+  tunnel remove-profile           Remove this tool's dedicated OpenTunnel profile (never foreign)
   version                        Print the version
   help                           Show this help
 
@@ -320,6 +322,22 @@ async function main(argv: string[]): Promise<number> {
       } finally {
         db.close();
       }
+      return 0;
+    }
+    case "tunnel": {
+      if (args.positionals[0] !== "remove-profile") {
+        throw new AppError(ERROR_CODES.usage, "tunnel requires the remove-profile subcommand");
+      }
+      // Explicit, operator-issued removal of this tool's profile only.
+      // With the SDK absent AppError(unavailable) surfaces via main(); other
+      // SDK failures get the same stable code and never leak SDK internals.
+      try {
+        await new OpenTunnelProvider().removeProfile();
+      } catch (error) {
+        if (error instanceof AppError) throw error;
+        throw new AppError(ERROR_CODES.unavailable, "opentunnel profile removal failed");
+      }
+      process.stdout.write(`${JSON.stringify({ removed: true, profile: "instagram-planer" })}\n`);
       return 0;
     }
     case "version":

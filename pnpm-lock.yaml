@@ -7,6 +7,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      '@opentunnel/client':
+        specifier: ^0.7.0
+        version: 0.7.0(effect@4.2.1)
     devDependencies:
       '@types/node':
         specifier: ^24.0.0
@@ -17,8 +21,26 @@ importers:
 
 packages:
 
+  '@opentunnel/client@0.7.0':
+    resolution: {integrity: sha512-JAbqkXbmawcZAMjFYHcANtcYHleV7JvdoZVWj4kc2ne/TNGoID85x5Qe/+4e04yOaMWRETjAWqYlYDycSst4hw==}
+    engines: {bun: '>=1.4.0', node: '>=22'}
+    peerDependencies:
+      effect: ^4.0.0
+      undici: '>=7.0.0'
+    peerDependenciesMeta:
+      undici:
+        optional: true
+
+  '@opentunnel/protocol@0.7.0':
+    resolution: {integrity: sha512-U/ohurqlQQO521DpKZkPMn8pgKs8ekE/8xz2uq7yUY8e1kWGWt2052COx/P52s08qFs9QJMEV9KO5VW5AFrJvg==}
+    peerDependencies:
+      effect: ^4.0.0
+
   '@types/node@24.19.5':
     resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
+
+  effect@4.2.1:
+    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
 
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
@@ -30,9 +52,20 @@ packages:
 
 snapshots:
 
+  '@opentunnel/client@0.7.0(effect@4.2.1)':
+    dependencies:
+      '@opentunnel/protocol': 0.7.0(effect@4.2.1)
+      effect: 4.2.1
+
+  '@opentunnel/protocol@0.7.0(effect@4.2.1)':
+    dependencies:
+      effect: 4.2.1
+
   '@types/node@24.19.5':
     dependencies:
       undici-types: 7.24.6
+
+  effect@4.2.1: {}
 
   typescript@5.9.3: {}
 

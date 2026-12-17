@@ -31,6 +31,12 @@ test("unknown command exits with usage code 2", async () => {
   assert.match(result.stderr, /usage:/);
 });
 
+test("tunnel requires the remove-profile subcommand without touching the profile", async () => {
+  const result = await cli(["tunnel"]);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /tunnel requires the remove-profile subcommand/);
+});
+
 test("check --offline returns structured json", async () => {
   const result = await cli(["check", "--offline", "--json"]);
   assert.equal(result.code, 0);

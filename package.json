@@ -17,5 +17,8 @@
   "devDependencies": {
     "@types/node": "^24.0.0",
     "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "@opentunnel/client": "^0.7.0"
   }
 }

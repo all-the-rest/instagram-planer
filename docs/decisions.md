@@ -1,6 +1,6 @@
 # Decisions and open points
 
-**Status:** Plan — planning only; no implementation yet.
+**Status:** Partly implemented — planning decisions settled; transport (#18) implementation in progress; macOS sandbox runtime proof (#3) and consent-based Meta/OpenTunnel test still open.
 
 ## Settled planning decisions (from user clarification)
 
