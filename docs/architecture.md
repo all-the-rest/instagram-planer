@@ -261,7 +261,7 @@ created or published. No token, secret or full OAuth URL is recorded here.
 | Collaborations | documented, unverified | Up to three collaborators on supported feed/carousel/reel formats, not stories. Needs a real publish to confirm. |
 | User tags / mentions | documented, unverified | `user_tags` with x/y on images; mention support in stories. Same confirmation limit. |
 | Alt text | documented, unverified | `alt_text` on images (per current docs not stories/reels). |
-| Facebook Page target | unavailable | `/me/accounts` is empty and no `pages_*` permission is granted: no Page asset is assigned to the system user. A Page token cannot be derived until the operator assigns the asset and the login configuration includes the Page scopes (#29). |
+| Facebook Page target | unavailable (code ready) | `/me/accounts` is empty and no `pages_*` permission is granted: no Page asset is assigned to the system user. `createManagedPagesFetcher` / `resolvePageToken` read `/me/accounts` (cursor-only pagination, tokens never in the view) and the unified login requests `pages_show_list`, `pages_read_engagement`, `pages_manage_posts` when no `config_id` is used. The operator still has to assign the Page asset and add the scopes to the dashboard configuration (#29). |
 | Token lifecycle | confirmed (config) | BISU system-user token, no expiry reported by the token endpoint; refresh belongs to the BISU token configuration (`bisu_management`) and is never done by this tool. |
 | Graph API version | pinned | `v25.0` in `src/core/meta.ts` (released 2026-02-18, available until 2028-07-29; the former `v21.0` pin expires 2027-01-21). All calls above succeeded on `v25.0`. |
 

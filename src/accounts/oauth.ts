@@ -20,7 +20,16 @@ export const LOGIN_METHODS: readonly LoginMethod[] = ["instagram_login", "unifie
 /** Requested scopes per login family (docs/architecture.md §7). */
 export const LOGIN_SCOPES: Record<LoginMethod, readonly string[]> = {
   instagram_login: ["instagram_business_basic", "instagram_business_content_publish"],
-  unified_login: ["instagram_basic", "instagram_content_publish"],
+  // Page scopes are for the optional Facebook Page target (#29). With a
+  // Facebook Login for Business `config_id` the dashboard owns the scopes and
+  // this list is not sent.
+  unified_login: [
+    "instagram_basic",
+    "instagram_content_publish",
+    "pages_show_list",
+    "pages_read_engagement",
+    "pages_manage_posts",
+  ],
 };
 
 /** Meta requires this scope for `ig_refresh_token` to extend a token. */

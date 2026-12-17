@@ -58,7 +58,11 @@
 
 - Concrete Meta login path for the real account (Instagram Login vs Unified
   Login/Facebook Login) and exact scopes; affects token lifetime/refresh, story
-  publishing, collaborations and host names.
+  publishing, collaborations and host names. *(Login path decided 2026-12-17:
+  Unified Login; see docs/architecture.md §7.)*
+- Facebook Page target (#29): the Page asset must be assigned to the system
+  user and the Page scopes added to the dashboard configuration before a Page
+  token can be derived from `/me/accounts`.
 - Whether a Meta export contains needed older media and which recognized
   formats are supported.
 - Actual publication evidence for a website article (deploy manifest/manual

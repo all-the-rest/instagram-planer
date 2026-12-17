@@ -149,6 +149,131 @@ export function createGraphIdentityFetcher(options: {
   };
 }
 
+/** Non-secret Page projection; the Page access token is kept separately. */
+export interface ManagedPage {
+  pageId: string;
+  name: string;
+  instagramAccountId: string | null;
+  instagramUsername: string | null;
+}
+
+export interface ManagedPages {
+  pages: ManagedPage[];
+  /**
+   * pageId -> Page access token. Secret: hand it only to a publish call or the
+   * token store; never print, log, put it in a URL or persist it in the DB.
+   */
+  pageTokens: Map<string, string>;
+}
+
+const PAGE_FIELDS = "id,name,access_token,instagram_business_account{id,username}";
+const MAX_PAGE_REQUESTS = 10;
+
+/**
+ * Discover the Facebook Pages assigned to the connected system user and their
+ * Page access tokens (#29). The Page asset must be assigned to the system user
+ * in the Meta dashboard first; an empty list is the expected answer until then
+ * (verified for the current account on 2026-12-17). Pagination is followed by
+ * cursor only: a `paging.next` URL from the response is never fetched, so the
+ * bearer token cannot be sent to a host the response chooses.
+ */
+export function createManagedPagesFetcher(
+  options: { baseUrl?: string; fetchFn?: typeof fetch } = {},
+): (accessToken: string) => Promise<ManagedPages> {
+  const baseUrl = options.baseUrl ?? GRAPH_API_BASE;
+  const fetchFn = options.fetchFn ?? fetch;
+  return async (accessToken: string): Promise<ManagedPages> => {
+    const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
+    const pages: ManagedPage[] = [];
+    const pageTokens = new Map<string, string>();
+    const seen = new Set<string>();
+    let after: string | null = null;
+    for (let request = 0; request < MAX_PAGE_REQUESTS; request++) {
+      const url = new URL("me/accounts", base);
+      url.searchParams.set("fields", PAGE_FIELDS);
+      url.searchParams.set("limit", "100");
+      if (after !== null) url.searchParams.set("after", after);
+      let response: Response;
+      try {
+        response = await fetchFn(url, {
+          headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
+          redirect: "error",
+        });
+      } catch {
+        throw new AppError(ERROR_CODES.unavailable, "page lookup failed: network error");
+      }
+      if (!response.ok) {
+        throw new AppError(ERROR_CODES.unavailable, `page lookup failed: HTTP ${response.status}`);
+      }
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        throw new AppError(ERROR_CODES.unavailable, "page lookup failed: invalid JSON");
+      }
+      if (body === null || typeof body !== "object" || Array.isArray(body)) {
+        throw new AppError(ERROR_CODES.unavailable, "page lookup failed: no JSON object");
+      }
+      const data = (body as Record<string, unknown>)["data"];
+      if (!Array.isArray(data)) {
+        throw new AppError(ERROR_CODES.unavailable, "page lookup failed: missing data array");
+      }
+      for (const entry of data) {
+        if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+          throw new AppError(ERROR_CODES.unavailable, "page lookup failed: invalid page entry");
+        }
+        const record = entry as Record<string, unknown>;
+        const pageId = record["id"];
+        const name = record["name"];
+        if (typeof pageId !== "string" || pageId === "" || typeof name !== "string" || name === "") {
+          throw new AppError(ERROR_CODES.unavailable, "page lookup failed: missing page id or name");
+        }
+        const token = record["access_token"];
+        if (typeof token === "string" && token !== "") pageTokens.set(pageId, token);
+        if (seen.has(pageId)) continue;
+        seen.add(pageId);
+        const ig = record["instagram_business_account"];
+        const igRecord = ig !== null && typeof ig === "object" && !Array.isArray(ig)
+          ? (ig as Record<string, unknown>)
+          : null;
+        const igId = igRecord?.["id"];
+        const igUsername = igRecord?.["username"];
+        pages.push({
+          pageId,
+          name,
+          instagramAccountId: typeof igId === "string" && igId !== "" ? igId : null,
+          instagramUsername: typeof igUsername === "string" && igUsername !== "" ? igUsername : null,
+        });
+      }
+      const paging = (body as Record<string, unknown>)["paging"];
+      const cursors = paging !== null && typeof paging === "object" && !Array.isArray(paging)
+        ? (paging as Record<string, unknown>)["cursors"]
+        : null;
+      const nextAfter = cursors !== null && typeof cursors === "object" && !Array.isArray(cursors)
+        ? (cursors as Record<string, unknown>)["after"]
+        : null;
+      const hasNext = paging !== null && typeof paging === "object" &&
+        typeof (paging as Record<string, unknown>)["next"] === "string";
+      if (!hasNext || typeof nextAfter !== "string" || nextAfter === "") break;
+      after = nextAfter;
+    }
+    return { pages, pageTokens };
+  };
+}
+
+/**
+ * One Page's access token, or null when the Page is not assigned to the user.
+ * The caller owns the secret: never print or log it.
+ */
+export async function resolvePageToken(
+  accessToken: string,
+  pageId: string,
+  options: { baseUrl?: string; fetchFn?: typeof fetch } = {},
+): Promise<string | null> {
+  const { pageTokens } = await createManagedPagesFetcher(options)(accessToken);
+  return pageTokens.get(pageId) ?? null;
+}
+
 export interface OAuthDeps {
   createState?: () => string;
   buildAuthorizeUrl?: (options: Parameters<typeof buildAuthorizeUrl>[0]) => string;

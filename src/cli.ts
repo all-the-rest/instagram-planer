@@ -19,6 +19,7 @@ import {
   capabilitiesFor,
   connectAccount,
   createGraphIdentityFetcher,
+  createManagedPagesFetcher,
   disconnectAccount,
   listAccountsWithStatus,
   refreshAccount,
@@ -79,6 +80,7 @@ Commands
   accounts list                  Show connected accounts and token states
   accounts status                Show login-path capability matrix and token states
   accounts connect               Official OAuth connect, loopback or HTTPS tunnel (consent-gated)
+  accounts pages                 List assigned Facebook Pages (never prints Page tokens)
   accounts switch <id>           Select the active account
   accounts disconnect <id>       Delete the stored token/metadata, keep drafts/jobs
   accounts refresh <id>          Refresh a near-expiry token where the login path allows
@@ -491,9 +493,9 @@ async function main(argv: string[]): Promise<number> {
     }
     case "accounts": {
       const sub = args.positionals[0] ?? "list";
-      if (!["list", "status", "connect", "switch", "disconnect", "refresh"].includes(sub)) {
+      if (!["list", "status", "connect", "switch", "disconnect", "refresh", "pages"].includes(sub)) {
         throw new AppError(ERROR_CODES.usage,
-          "accounts requires list, status, connect, switch, disconnect or refresh");
+          "accounts requires list, status, connect, switch, disconnect, refresh or pages");
       }
       const dataDir = stringFlag(args, "data-dir");
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
@@ -537,6 +539,25 @@ async function main(argv: string[]): Promise<number> {
             for (const account of report.accounts) {
               process.stdout.write(`${account.id}  ${account.username}  ${account.loginMethod}  ${account.state}  ${account.expiresAt ?? "-"}\n`);
               if (account.reason !== null) process.stdout.write(`  ${account.reason}\n`);
+            }
+          }
+          return 0;
+        }
+
+        if (sub === "pages") {
+          const activeId = repo.getSetting<string | null>("accounts.active", null);
+          if (activeId === null) throw new AppError(ERROR_CODES.notFound, "no active account; connect one first");
+          const stored = await tokenStore.get(activeId);
+          if (stored === null) throw new AppError(ERROR_CODES.unavailable, "token missing; reconnect the account");
+          const { pages, pageTokens } = await createManagedPagesFetcher()(stored.accessToken);
+          const view = pages.map((page) => ({ ...page, pageTokenAvailable: pageTokens.has(page.pageId) }));
+          if (json) {
+            process.stdout.write(`${JSON.stringify({ pages: view })}\n`);
+          } else if (view.length === 0) {
+            process.stdout.write("no Pages assigned to this system user\n");
+          } else {
+            for (const page of view) {
+              process.stdout.write(`${page.pageId}  ${page.name}  ig=${page.instagramUsername ?? "-"}  page_token=${page.pageTokenAvailable ? "available" : "missing"}\n`);
             }
           }
           return 0;

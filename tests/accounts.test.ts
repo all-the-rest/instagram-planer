@@ -37,9 +37,11 @@ import {
   capabilitiesFor,
   connectAccount,
   createGraphIdentityFetcher,
+  createManagedPagesFetcher,
   disconnectAccount,
   listAccountsWithStatus,
   refreshAccount,
+  resolvePageToken,
   switchAccount,
 } from "../src/accounts/service.ts";
 import { startOAuthMock } from "./harness/oauth-mock.ts";
@@ -137,7 +139,7 @@ test("authorize URLs differ by login method, carry state/scopes and reject non-l
     scopes: [...LOGIN_SCOPES.unified_login],
   }));
   assert.equal(`${unified.origin}${unified.pathname}`, "https://www.facebook.com/dialog/oauth");
-  assert.equal(unified.searchParams.get("scope"), "instagram_basic,instagram_content_publish");
+  assert.equal(unified.searchParams.get("scope"), LOGIN_SCOPES.unified_login.join(","));
   assert.equal(unified.searchParams.get("state"), "state-abc");
 
   const configured = new URL(buildAuthorizeUrl({
@@ -1494,4 +1496,55 @@ test("CLI refuses tokenAuthError-format revocation details in output", async () 
   const error = tokenAuthError(401);
   assert.equal(error.message.includes("access_token"), false);
   assert.equal(error.message.includes(SECRET), false);
+});
+
+// ------------------------------------------------------------- pages (#29)
+
+test("page discovery follows cursors only and keeps Page tokens out of the view", async () => {
+  const urls: string[] = [];
+  const fetcher = createManagedPagesFetcher({
+    baseUrl: "https://graph.example/v25.0",
+    fetchFn: async (input) => {
+      const url = input instanceof URL ? input.toString() : String(input);
+      urls.push(url);
+      if (!url.includes("after=")) {
+        return Response.json({
+          data: [{
+            id: "page-1",
+            name: "Seite",
+            access_token: "PAGE-SECRET-1",
+            instagram_business_account: { id: "ig-1", username: "reisinger.pictures" },
+          }],
+          paging: { cursors: { after: "CURSOR-1" }, next: "https://evil.example/steal" },
+        });
+      }
+      return Response.json({ data: [{ id: "page-2", name: "Zweite", access_token: "PAGE-SECRET-2" }] });
+    },
+  });
+  const result = await fetcher("synthetic-token");
+  assert.equal(result.pages.length, 2);
+  assert.equal(result.pages[0]?.instagramAccountId, "ig-1");
+  assert.equal(result.pageTokens.get("page-1"), "PAGE-SECRET-1");
+  assert.equal(result.pageTokens.get("page-2"), "PAGE-SECRET-2");
+  assert.equal(urls.length, 2);
+  assert.match(urls[1] ?? "", /graph\.example/u);
+  assert.match(urls[1] ?? "", /after=CURSOR-1/u);
+  assert.equal(urls.some((url) => url.includes("evil.example")), false);
+  assert.equal(JSON.stringify(result.pages).includes("PAGE-SECRET"), false);
+});
+
+test("page discovery handles an empty list and rejects invalid responses", async () => {
+  const empty = createManagedPagesFetcher({ fetchFn: async () => Response.json({ data: [] }) });
+  assert.deepEqual((await empty("t")).pages, []);
+  const failing = createManagedPagesFetcher({ fetchFn: async () => new Response("{}", { status: 500 }) });
+  await assert.rejects(failing("t"), /HTTP 500/u);
+  const malformed = createManagedPagesFetcher({ fetchFn: async () => Response.json({ data: [{ id: "p" }] }) });
+  await assert.rejects(malformed("t"), /missing page id or name/u);
+});
+
+test("resolvePageToken returns a token only for an assigned page", async () => {
+  const fetchFn = async (): Promise<Response> =>
+    Response.json({ data: [{ id: "page-1", name: "Seite", access_token: "PAGE-SECRET" }] });
+  assert.equal(await resolvePageToken("t", "page-1", { fetchFn }), "PAGE-SECRET");
+  assert.equal(await resolvePageToken("t", "page-2", { fetchFn }), null);
 });
