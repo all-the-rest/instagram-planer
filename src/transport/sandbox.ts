@@ -23,9 +23,16 @@ export interface WrappedCommand {
  * plausibly needs — the node binary, system libraries, the transport and core
  * source directories (image-child.ts imports ./image-server.ts which imports
  * ../core/errors.ts), the dyld cache and standard device nodes. Loopback
- * networking and the minimal process/IPC calls are kept. No home, Documents,
- * Keychain or other project directories are granted. Sufficientness on macOS
- * is not proven; see #3.
+ * networking (bind + inbound only: the child serves, it never dials out) and
+ * the minimal process/IPC calls are kept. No home, Documents, Keychain or
+ * other project directories are granted.
+ *
+ * Operation names and address forms follow what macOS actually accepts
+ * (see issue #3: `network-in`/`network-out`/`process-exit` are unknown there,
+ * and a network address needs host:port with host `localhost` or `*`).
+ * The darwin canary test verifies parse validity and granted reads; whether
+ * the loopback listener suffices on macOS is confirmed by the Mac transport
+ * tests in the same run.
  */
 export function childSandboxProfile(nodePath: string, entryPath: string): string {
   const transportDir = dirname(entryPath);
@@ -44,13 +51,11 @@ export function childSandboxProfile(nodePath: string, entryPath: string): string
     `(allow process-exec (literal ${JSON.stringify(nodePath)}))`,
     ...reads.map((grant) => `(allow file-read-data ${grant})`),
     "(allow mach-lookup)",
-    '(allow network-bind (local ip "127.0.0.1"))',
-    '(allow network-in (local ip "127.0.0.1"))',
-    '(allow network-out (local ip "127.0.0.1"))',
+    '(allow network-bind (local ip "localhost:*"))',
+    '(allow network-inbound (local ip "localhost:*"))',
     "(allow sysctl-read)",
     "(allow signal (target self))",
     "(allow process-fork)",
-    "(allow process-exit)",
   ];
   return `${lines.join("\n")}\n`;
 }

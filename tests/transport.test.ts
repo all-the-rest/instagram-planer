@@ -588,10 +588,14 @@ test("darwin sandbox profile grants module dirs, system libs and devices but no 
       assert.ok(profile.includes(grant), grant);
     }
     for (const directive of [
-      "network-bind", "network-in", "network-out", "mach-lookup",
-      "sysctl-read", "signal", "process-fork", "process-exit",
+      "network-bind", "network-inbound", "mach-lookup",
+      "sysctl-read", "signal", "process-fork",
     ]) {
       assert.ok(profile.includes(directive), directive);
+    }
+    // Operations macOS rejected in issue #3 must never come back.
+    for (const invalid of ["network-in ", "network-out ", "process-exit", "(local ip \"127.0.0.1\")"]) {
+      assert.ok(!profile.includes(invalid), invalid);
     }
     for (const forbidden of ['(subpath "/Users', '(subpath "/home', "Documents", "Keychain"]) {
       assert.ok(!profile.includes(forbidden), forbidden);

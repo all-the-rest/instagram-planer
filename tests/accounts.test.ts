@@ -1266,7 +1266,10 @@ test("capability matrix and account matching guard are explicit", () => {
 
 // --------------------------------------------------------------------- CLI
 
-test("CLI accounts list/status fail closed on hosts without a secure token store", async () => {
+// On macOS the Keychain store exists and the CLI only accepts auto|memory, so
+// the fail-closed path cannot be exercised from the CLI there; the unsupported
+// store error itself is covered by the token-store unit tests.
+test("CLI accounts list/status fail closed on hosts without a secure token store", { skip: process.platform === "darwin" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "igplan-accounts-cli-"));
   try {
     for (const sub of ["list", "status"]) {
