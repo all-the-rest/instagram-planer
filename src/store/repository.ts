@@ -154,6 +154,43 @@ export interface PublishJob {
   updatedAt: string;
 }
 
+/** Per-target states; the schema column is TEXT with a matching CHECK. */
+export const PUBLISH_TARGET_STATES = [
+  "planned", "approved", "publishing", "published", "failed",
+  "needs_reconcile", "missed", "cancelled",
+] as const;
+export type PublishTargetState = (typeof PUBLISH_TARGET_STATES)[number];
+
+export const PUBLISH_TARGET_PLATFORMS = ["instagram", "facebook_page"] as const;
+export type PublishTargetPlatform = (typeof PUBLISH_TARGET_PLATFORMS)[number];
+
+/** One delivery destination of an approved draft (host-only data). */
+export interface PublishTarget {
+  id: string;
+  draftId: string;
+  approvalId: string | null;
+  platform: PublishTargetPlatform;
+  accountId: string;
+  targetExternalId: string;
+  /** NULL means: use the draft caption. */
+  captionOverride: string | null;
+  approvedRevision: number;
+  state: PublishTargetState;
+  dueAt: string | null;
+  mediaHashesJson: string;
+  containerId: string | null;
+  postId: string | null;
+  permalink: string | null;
+  publishedAt: string | null;
+  attempts: number;
+  lastError: string | null;
+  needsReconcile: boolean;
+  leaseOwner: string | null;
+  leaseUntil: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type RightsScopeKind = "asset" | "article";
 export type RightsDecisionStatus = "proposed" | "confirmed" | "rejected";
 export type RightsSource = "human" | "import";
@@ -369,6 +406,33 @@ function commentFrom(row: Row): Comment {
     replyTo: optStr(row, "reply_to"),
     status: str(row, "status") as Comment["status"],
     createdAt: str(row, "created_at"),
+  };
+}
+
+function publishTargetFrom(row: Row): PublishTarget {
+  return {
+    id: str(row, "id"),
+    draftId: str(row, "draft_id"),
+    approvalId: optStr(row, "approval_id"),
+    platform: str(row, "platform") as PublishTargetPlatform,
+    accountId: str(row, "account_id"),
+    targetExternalId: str(row, "target_external_id"),
+    captionOverride: optStr(row, "caption_override"),
+    approvedRevision: num(row, "approved_revision"),
+    state: str(row, "state") as PublishTargetState,
+    dueAt: optStr(row, "due_at"),
+    mediaHashesJson: str(row, "media_hashes_json"),
+    containerId: optStr(row, "container_id"),
+    postId: optStr(row, "post_id"),
+    permalink: optStr(row, "permalink"),
+    publishedAt: optStr(row, "published_at"),
+    attempts: num(row, "attempts"),
+    lastError: optStr(row, "last_error"),
+    needsReconcile: num(row, "needs_reconcile") === 1,
+    leaseOwner: optStr(row, "lease_owner"),
+    leaseUntil: optStr(row, "lease_until"),
+    createdAt: str(row, "created_at"),
+    updatedAt: str(row, "updated_at"),
   };
 }
 
@@ -1833,6 +1897,158 @@ export class Repository {
       .prepare("SELECT id FROM publish_jobs WHERE account_id = ? ORDER BY created_at ASC")
       .all(accountId) as Row[];
     return rows.map((row) => this.getJob(str(row, "id")));
+  }
+
+  // ------------------------------------------------------ publish targets
+
+  /**
+   * Create one delivery target for an approved draft. The database enforces
+   * one row per (draft, platform, external id, approved revision).
+   */
+  createPublishTarget(input: {
+    draftId: string;
+    platform: PublishTargetPlatform;
+    accountId: string;
+    targetExternalId: string;
+    approvedRevision: number;
+    approvalId?: string | null;
+    captionOverride?: string | null;
+    state?: PublishTargetState;
+    dueAt?: string | null;
+    mediaHashes?: string[];
+    id?: string;
+  }): PublishTarget {
+    if (!PUBLISH_TARGET_PLATFORMS.includes(input.platform)) {
+      throw new AppError(ERROR_CODES.validation, `unknown publish target platform: ${String(input.platform)}`);
+    }
+    const state = input.state ?? "planned";
+    if (!PUBLISH_TARGET_STATES.includes(state)) {
+      throw new AppError(ERROR_CODES.validation, `unknown publish target state: ${String(state)}`);
+    }
+    if (input.accountId.trim() === "" || input.targetExternalId.trim() === "") {
+      throw new AppError(ERROR_CODES.validation, "accountId and targetExternalId are required");
+    }
+    const id = input.id ?? newPrefixedId("ptg");
+    const timestamp = now();
+    this.db
+      .prepare(
+        `INSERT INTO publish_targets (id, draft_id, approval_id, platform, account_id, target_external_id,
+           caption_override, approved_revision, state, due_at, media_hashes_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.draftId,
+        input.approvalId ?? null,
+        input.platform,
+        input.accountId,
+        input.targetExternalId,
+        input.captionOverride ?? null,
+        input.approvedRevision,
+        state,
+        input.dueAt ?? null,
+        JSON.stringify(input.mediaHashes ?? []),
+        timestamp,
+        timestamp,
+      );
+    return this.getPublishTarget(id);
+  }
+
+  getPublishTarget(id: string): PublishTarget {
+    const row = this.db.prepare("SELECT * FROM publish_targets WHERE id = ?").get(id);
+    if (!row) throw new AppError(ERROR_CODES.notFound, `publish target not found: ${id}`);
+    return publishTargetFrom(row as Row);
+  }
+
+  listPublishTargets(filter: {
+    draftId?: string;
+    platform?: PublishTargetPlatform;
+    state?: PublishTargetState;
+  } = {}): PublishTarget[] {
+    if (filter.platform !== undefined && !PUBLISH_TARGET_PLATFORMS.includes(filter.platform)) {
+      throw new AppError(ERROR_CODES.validation, `unknown publish target platform: ${String(filter.platform)}`);
+    }
+    if (filter.state !== undefined && !PUBLISH_TARGET_STATES.includes(filter.state)) {
+      throw new AppError(ERROR_CODES.validation, `unknown publish target state: ${String(filter.state)}`);
+    }
+    const where: string[] = [];
+    const values: string[] = [];
+    if (filter.draftId !== undefined) {
+      where.push("draft_id = ?");
+      values.push(filter.draftId);
+    }
+    if (filter.platform !== undefined) {
+      where.push("platform = ?");
+      values.push(filter.platform);
+    }
+    if (filter.state !== undefined) {
+      where.push("state = ?");
+      values.push(filter.state);
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM publish_targets ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at ASC`)
+      .all(...values) as Row[];
+    return rows.map(publishTargetFrom);
+  }
+
+  /**
+   * Transition a target and persist any publish artefacts in one statement.
+   * Only the fields named in `patch` change; `state` is always written.
+   */
+  setPublishTargetState(
+    id: string,
+    state: PublishTargetState,
+    patch: {
+      containerId?: string | null;
+      postId?: string | null;
+      permalink?: string | null;
+      publishedAt?: string | null;
+      lastError?: string | null;
+      needsReconcile?: boolean;
+      leaseOwner?: string | null;
+      leaseUntil?: string | null;
+      attempts?: number;
+    } = {},
+  ): PublishTarget {
+    if (!PUBLISH_TARGET_STATES.includes(state)) {
+      throw new AppError(ERROR_CODES.validation, `unknown publish target state: ${String(state)}`);
+    }
+    return this.transaction(() => {
+      const columnFor: Record<keyof typeof patch, string> = {
+        containerId: "container_id",
+        postId: "post_id",
+        permalink: "permalink",
+        publishedAt: "published_at",
+        lastError: "last_error",
+        needsReconcile: "needs_reconcile",
+        leaseOwner: "lease_owner",
+        leaseUntil: "lease_until",
+        attempts: "attempts",
+      };
+      const columns = ["state = ?"];
+      const values: (string | number | null)[] = [state];
+      for (const [key, column] of Object.entries(columnFor)) {
+        if (!(key in patch)) continue;
+        const raw = patch[key as keyof typeof patch];
+        columns.push(`${column} = ?`);
+        values.push(key === "needsReconcile" ? (raw === true ? 1 : 0) : ((raw ?? null) as string | number | null));
+      }
+      columns.push("updated_at = ?");
+      values.push(now(), id);
+      const result = this.db
+        .prepare(`UPDATE publish_targets SET ${columns.join(", ")} WHERE id = ?`)
+        .run(...values);
+      if (Number(result.changes) !== 1) throw new AppError(ERROR_CODES.notFound, `publish target not found: ${id}`);
+      return this.getPublishTarget(id);
+    });
+  }
+
+  /** Approved targets whose due time has passed, soonest first. */
+  listDuePublishTargets(nowUtc: string): PublishTarget[] {
+    const rows = this.db
+      .prepare("SELECT id FROM publish_targets WHERE state = 'approved' AND due_at <= ? ORDER BY due_at ASC")
+      .all(nowUtc) as Row[];
+    return rows.map((row) => this.getPublishTarget(str(row, "id")));
   }
 
   // --------------------------------------------------- format availability

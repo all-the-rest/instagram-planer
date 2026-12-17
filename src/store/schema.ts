@@ -311,6 +311,41 @@ CREATE TABLE rights_decisions (
 CREATE INDEX rights_scope_idx ON rights_decisions(scope_kind, scope_id, status);
 `;
 
+/**
+ * One row per delivery destination of an approved draft. A draft owns its
+ * media and base caption; targets carry platform, account, revision, schedule
+ * and their own publish lifecycle (including persisted Graph IDs and leases).
+ */
+const V4 = `
+CREATE TABLE publish_targets (
+  id TEXT PRIMARY KEY,
+  draft_id TEXT NOT NULL REFERENCES drafts(id),
+  approval_id TEXT REFERENCES approvals(id),
+  platform TEXT NOT NULL CHECK (platform IN ('instagram','facebook_page')),
+  account_id TEXT NOT NULL,  -- internal accounts.id
+  target_external_id TEXT NOT NULL,  -- IG user id or Facebook Page id
+  caption_override TEXT,  -- NULL means: use the draft caption
+  approved_revision INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'planned' CHECK (state IN ('planned','approved','publishing','published','failed','needs_reconcile','missed','cancelled')),
+  due_at TEXT,
+  media_hashes_json TEXT NOT NULL DEFAULT '[]',
+  container_id TEXT,
+  post_id TEXT,
+  permalink TEXT,
+  published_at TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  needs_reconcile INTEGER NOT NULL DEFAULT 0,
+  lease_owner TEXT,
+  lease_until TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (draft_id, platform, target_external_id, approved_revision)
+);
+CREATE INDEX publish_targets_draft_idx ON publish_targets(draft_id);
+CREATE INDEX publish_targets_state_due_idx ON publish_targets(state, due_at);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
   {
@@ -320,4 +355,5 @@ export const MIGRATIONS: Migration[] = [
     skipIfColumn: { table: "approvals", name: "payload_json" },
   },
   { version: 3, name: "rights_decisions", sql: V3 },
+  { version: 4, name: "publish_targets", sql: V4 },
 ];
