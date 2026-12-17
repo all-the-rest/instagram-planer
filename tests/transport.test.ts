@@ -2,10 +2,10 @@ import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import { createServer, request } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { AppError } from "../src/core/errors.ts";
 import {
   newOpaqueImageId,
@@ -103,6 +103,23 @@ test("every other path and method gets the same neutral 404", async () => {
       neutral ??= body;
       assert.equal(body, neutral, path);
     }
+    // fetch normalises dot segments before sending, so raw requests cover the
+    // encoded traversal variants that actually reach the server.
+    const rawPaths = [
+      "/m/%2e%2e/etc",
+      "/m/..%2fetc",
+      `/m/%2e%2e%2f${id}.jpg`,
+      `/m/${id}%00.jpg`,
+      `/m/${id}.jpg%00`,
+      // A backslash parses as "/" for http urls, so this is the valid form
+      // with an unknown id: normalised, then rejected like any unknown id.
+      `/m\\${"b".repeat(64)}.jpg`,
+    ];
+    for (const path of rawPaths) {
+      const { status, body } = await rawGet(running.url, path, "127.0.0.1");
+      assert.equal(status, 404, path);
+      assert.equal(body.toString(), neutral, path);
+    }
     for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
       const response = await fetch(`${running.url}/m/${id}.jpg`, { method });
       assert.equal(response.status, 404, method);
@@ -116,7 +133,7 @@ test("every other path and method gets the same neutral 404", async () => {
     assert.deepEqual(running.stats(), {
       requestsServed: 0,
       bytesServed: 0,
-      rejected: paths.length + 5,
+      rejected: paths.length + rawPaths.length + 5,
     });
   } finally {
     await running.close();
@@ -534,5 +551,45 @@ test("sandbox opt-out, missing sandbox-exec and non-darwin keep the command unch
   } finally {
     if (previous === undefined) delete process.env["IGPLAN_CHILD_SANDBOX"];
     else process.env["IGPLAN_CHILD_SANDBOX"] = previous;
+  }
+});
+
+test("darwin canary: the sandboxed image child cannot read a file in $HOME", { skip: process.platform !== "darwin" }, async () => {
+  const canary = join(homedir(), `.igplan-canary-${process.pid}-${Date.now()}`);
+  const marker = `canary-marker-${process.pid}-${Date.now()}`;
+  writeFileSync(canary, marker, { mode: 0o600 });
+  const entry = fileURLToPath(new URL("../src/transport/image-child.ts", import.meta.url));
+  const probe = "try { process.stdout.write(require('node:fs').readFileSync(process.argv[1], 'utf8')); } catch { process.exit(42); }";
+  const run = (command: string, args: string[]): Promise<{ code: number; stdout: string }> =>
+    new Promise((resolveRun) => {
+      const child = spawn(command, args);
+      const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
+      let stdout = "";
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+      child.on("error", () => {
+        clearTimeout(timer);
+        resolveRun({ code: 1, stdout });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolveRun({ code: code ?? 1, stdout });
+      });
+    });
+  try {
+    // Control: without the sandbox the same probe reads the canary.
+    const control = await run(process.execPath, ["-e", probe, canary]);
+    assert.equal(control.code, 0);
+    assert.equal(control.stdout, marker);
+    // The same profile can start node and read a granted path, so a non-zero
+    // sandboxed result below means the $HOME read was denied, not a broken child.
+    const profile = childSandboxProfile(process.execPath, entry);
+    const granted = await run("/usr/bin/sandbox-exec", ["-p", profile, process.execPath, "-e", probe, entry]);
+    assert.equal(granted.code, 0);
+    assert.equal(granted.stdout, readFileSync(entry, "utf8"));
+    const sandboxed = await run("/usr/bin/sandbox-exec", ["-p", profile, process.execPath, "-e", probe, canary]);
+    assert.notEqual(sandboxed.code, 0);
+    assert.ok(!sandboxed.stdout.includes(marker));
+  } finally {
+    rmSync(canary, { force: true });
   }
 });
