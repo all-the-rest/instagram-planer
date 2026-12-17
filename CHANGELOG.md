@@ -1,0 +1,79 @@
+# Changelog
+
+All notable changes to this project are documented here. Format based on
+[Keep a Changelog](https://keepachangelog.com/), versions follow semver.
+
+## [0.1.0] - 2026-12-17
+
+First public preview: a local-first Instagram planner for macOS. This release
+is the bugfix-stabilized result of the initial implementation phase (every
+commit passed an independent review round before merge).
+
+### Added
+
+- **Local app**: CLI (`igplan`) and loopback-only HTTP server with an embedded
+  German UI (no build step, no external assets), session-bound API with
+  same-origin mutations and revision CAS (`If-Match`).
+- **Private store**: SQLite schema with migrations, assets, drafts, comments,
+  suggestions, links, publish jobs, approvals, sync state, change events,
+  backup/restore/erase.
+- **Protection model**: red/yellow/green eligibility with a publish gate,
+  yellow post-wide rules (no names, handles, tags, co-authors, identifying
+  locations), sanitizing JPEG ingest without private metadata, opaque asset
+  IDs, private original-name views for the host only.
+- **Archive**: read-only Meta Graph sync with resumable checkpoints,
+  article/post matching with evidence levels, coverage overview with separate
+  data-quality states, seasonal ideas with cooldown and dedupe.
+- **Editorial**: draft workspace, 2x2 contact sheets, analysis cache keyed by
+  content hash, caption validation, field-level suggestions, comments with
+  idempotency.
+- **Preview**: feed, carousel and story phone previews, risk zones, profile
+  grid, cover selection, aspect warnings, person tagging with confirmation,
+  polling/conflict display.
+- **Agent API**: capability tokens (read, comment, suggest, archive read/
+  propose/sync) that can never approve, publish, edit drafts, add people or
+  accept their own suggestions, plus an OpenCode skill.
+- **Offline path**: `check --offline`, sanitized `export`, `simulate`, manual
+  archive links that never count as verified published.
+- **Transport**: per-job minimal image listener serving only approved JPEG
+  bytes at opaque IDs, run as a scrubbed-env child process with a
+  best-effort macOS sandbox profile, OpenTunnel SDK integration with a
+  persistent tool profile and explicit removal command.
+- **Publishing**: Meta container workflow for feed, carousel and per-page
+  stories with quota check, bounded polling, publish CAS (`claimStepFlag`),
+  `status_unknown` without automatic retry, honest reconciliation, story
+  partial resume, crash recovery and archive feedback with `own_publish`
+  links.
+- **Approval**: canonical Ed25519-signed approval records bound to revision,
+  account, media hashes, caption, alt texts, people, format and schedule,
+  verified before any network step; CLI-only approval/export/stop-all in the
+  private host terminal; operator overview; stop-all for pending and unknown
+  jobs plus image sessions.
+- **Scheduler**: launchd-friendly due-job runner with tolerance window,
+  missed-run state requiring fresh approval, atomic directory lock,
+  DST warnings and consent gates.
+- **Rights**: per-asset/article rights, accreditation, embargo and
+  external-processing decisions with import proposals that need human
+  confirmation.
+- **Accounts**: OAuth for both login paths, Keychain token storage via
+  `security`, refresh rules per login path, account switching and isolation.
+- **Acceptance**: mock Meta/OAuth/OpenTunnel harness, acceptance matrix B–D,
+  release report template, golden projections, operator guide and README.
+
+### Security
+
+- The control server is never tunnelled; only the per-job image listener is.
+- Secrets never appear in URLs, logs or API projections; tokens are stored in
+  the macOS Keychain (documented `security` argv limitation).
+- Agent capability separation and human-only approval are covered by tests.
+
+### Known limitations
+
+- Real Meta publishing, OpenTunnel relay and Keychain behavior still require
+  the operator's Mac, a real account and explicit consent (issues #1, #3, #6,
+  #18).
+- The macOS sandbox profile for the image child is plausibly sufficient but
+  not yet proven by a runtime canary test.
+- Pixel screenshots of the UI are not included (no browser in the release
+  environment); golden JSON projections and CLI transcripts are provided
+  instead.
