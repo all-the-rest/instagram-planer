@@ -29,7 +29,7 @@ All notable changes to this project are documented here. Format based on
 
 ### Changed
 
-- CodeGraph removed from the repository.
+- Removed the obsolete local code-index tooling from the repository.
 
 ## [0.1.1] - 2026-12-17
 

@@ -13,8 +13,7 @@ and the local HTTP API?
 - Installed client: `opencode v2.6.0` (`opencode --version`).
 - OpenCode automation is available in this environment: scheduled prompts and
   Code Mode actions (cron, interval, one-off timers) and triggers on MCP server
-  events. MCP servers are supported and can be registered (the codegraph
-  server is in use here).
+  events. MCP servers are supported and can be registered.
 - The Instagram-Planer agent API already exposes everything a comment
   receiver would need: read drafts/changes/comments, write comments with
   idempotency keys, propose suggestions. No Meta credentials are needed for

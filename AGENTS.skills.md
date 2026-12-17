@@ -13,7 +13,7 @@ geprüft am: 2026-12-16
 
 | Skill | angewendet? | wo im Projekt | offene Position |
 |---|---|---|---|
-| `project-setup` | ja | `AGENTS.md`, `.githooks/pre-commit`, `.codegraph/` | |
+| `project-setup` | ja | `AGENTS.md`, `.githooks/pre-commit` | |
 | `project-gates` | ja | `ratchet.config.jsonc`, `ratchet.baseline.json` | |
 | `skills-marker` | ja | `AGENTS.skills.md` | |
 | `node-deps` | ja | `package.json` (ranges), `pnpm-lock.yaml` | |
