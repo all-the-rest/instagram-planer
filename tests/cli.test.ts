@@ -34,8 +34,9 @@ test("unknown command exits with usage code 2", async () => {
 test("check --offline returns structured json", async () => {
   const result = await cli(["check", "--offline", "--json"]);
   assert.equal(result.code, 0);
-  const parsed = JSON.parse(result.stdout) as { ok: boolean; problems: string[] };
+  const parsed = JSON.parse(result.stdout) as { ok: boolean; checked: number; problems: string[] };
   assert.equal(parsed.ok, true);
+  assert.equal(parsed.checked, 0);
   assert.deepEqual(parsed.problems, []);
 });
 

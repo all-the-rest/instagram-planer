@@ -12,6 +12,7 @@ import { ReferenceProtectPlugin } from "./policy/reference-plugin.ts";
 import type { ExportProfile } from "./policy/contract.ts";
 import { ingestFile, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
+import { checkDraftOffline, exportDraft, simulateDraft } from "./export/offline.ts";
 
 const USAGE = `Usage: igplan <command> [options]
 
@@ -21,12 +22,17 @@ Commands
                                  Check, sanitize and register assets (host only)
   private list                   Show original names (private host terminal only)
   private diagnose               Show blocked/allowed counts by reason
-  check --offline                Validate a draft offline (placeholder in the scaffold)
+  check --offline [--draft <id>] Validate drafts offline (no network; all drafts if omitted)
+  export --draft <id>            Write sanitized JPEGs and texts for manual posting
+  simulate --draft <id>          Show the planned handoff sequence without doing it
+  archive link-manual --article <id> --media <id>
+                                 Link a manual post in the archive (never verified published)
   version                        Print the version
   help                           Show this help
 
 Options
   --data-dir <path>    Override the local data directory
+  --draft <id>         Restrict check/export/simulate to one draft
   --json               Machine-readable output
 
 serve environment (values are operator secrets, never logged)
@@ -203,8 +209,117 @@ async function main(argv: string[]): Promise<number> {
       if (args.flags.get("offline") !== true) {
         throw new AppError(ERROR_CODES.usage, "check currently requires --offline");
       }
-      const result = { ok: true, checked: 0, problems: [] as string[], simulated: true };
-      process.stdout.write(json ? `${JSON.stringify(result)}\n` : "offline check ok (scaffold)\n");
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
+      const draftId = stringFlag(args, "draft");
+      const results: ReturnType<typeof checkDraftOffline>[] = [];
+      if (existsSync(config.databasePath)) {
+        const db = openDatabase(config.databasePath);
+        try {
+          const repo = new Repository(db);
+          const drafts = draftId === undefined ? repo.listDrafts() : [repo.getDraft(draftId)];
+          for (const draft of drafts) results.push(checkDraftOffline(repo, config, draft.id));
+        } finally {
+          db.close();
+        }
+      } else if (draftId !== undefined) {
+        throw new AppError(ERROR_CODES.notFound, `draft not found: ${draftId}`);
+      }
+      const problems = results.flatMap((result) => result.problems.map((problem) => `${result.draftId}: ${problem}`));
+      const result = { ok: problems.length === 0, checked: results.length, problems, results };
+      if (json) process.stdout.write(`${JSON.stringify(result)}\n`);
+      else if (problems.length === 0) process.stdout.write(`offline check ok (${results.length} drafts checked)\n`);
+      else for (const problem of problems) process.stdout.write(`${problem}\n`);
+      return problems.length === 0 ? 0 : 3; // EXIT_CODES.validation
+    }
+    case "export": {
+      const draftId = stringFlag(args, "draft");
+      if (!draftId) throw new AppError(ERROR_CODES.usage, "export requires --draft <id>");
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
+      if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
+      const db = openDatabase(config.databasePath);
+      try {
+        const result = exportDraft(new Repository(db), config, draftId);
+        if (json) process.stdout.write(`${JSON.stringify(result)}\n`);
+        else process.stdout.write(`exported ${result.files.length} file(s) to ${result.dir}\n`);
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
+    case "simulate": {
+      const draftId = stringFlag(args, "draft");
+      if (!draftId) throw new AppError(ERROR_CODES.usage, "simulate requires --draft <id>");
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
+      if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
+      const db = openDatabase(config.databasePath);
+      try {
+        const result = simulateDraft(new Repository(db), config, draftId);
+        if (json) process.stdout.write(`${JSON.stringify(result)}\n`);
+        else for (const step of result.steps) process.stdout.write(`${step.step}: ${step.detail}\n`);
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
+    case "archive": {
+      if (args.positionals[0] !== "link-manual") {
+        throw new AppError(ERROR_CODES.usage, "archive requires the link-manual subcommand");
+      }
+      const articleId = stringFlag(args, "article");
+      const mediaId = stringFlag(args, "media");
+      if (!articleId || !mediaId) {
+        throw new AppError(ERROR_CODES.usage, "archive link-manual requires --article <id> --media <id>");
+      }
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
+      if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
+      const db = openDatabase(config.databasePath);
+      try {
+        const repo = new Repository(db);
+        if (!repo.listArticles().some((article) => article.id === articleId)) {
+          throw new AppError(ERROR_CODES.notFound, `article not found: ${articleId}`);
+        }
+        if (!repo.getMedia(mediaId)) throw new AppError(ERROR_CODES.notFound, `media not found: ${mediaId}`);
+        const existing = repo.listLinks({ kind: "article_post", articleId })
+          .find((link) => link.mediaId === mediaId);
+        // own_publish evidence comes from Meta sync and must never be
+        // downgraded to a manual claim. Keep the repository rule intact (sync
+        // needs it) and guard this human-facing command at the boundary.
+        if (existing?.evidence === "own_publish") {
+          throw new AppError(ERROR_CODES.conflict, "link already has own_publish evidence; manual link refused", {
+            articleId, mediaId, linkId: existing.id,
+          });
+        }
+        if (existing?.manual && existing.status !== "confirmed") {
+          throw new AppError(ERROR_CODES.conflict, `manual link decision ${existing.status} cannot be flipped to confirmed`, {
+            articleId, mediaId, linkId: existing.id,
+          });
+        }
+        const { conflicted } = repo.upsertLink({
+          kind: "article_post",
+          articleId,
+          mediaId,
+          status: "confirmed",
+          evidence: "manual",
+          evidenceLevel: 1,
+          manual: true,
+          provenanceNote: "manual link after offline export",
+        });
+        if (conflicted) {
+          throw new AppError(ERROR_CODES.conflict, "existing manual link decision conflicts with this link", {
+            articleId, mediaId,
+          });
+        }
+        // Verified publication requires own_publish evidence from Meta sync.
+        // A manual link stays distinguishable and never claims verification.
+        const result = { linked: true, evidence: "manual", verifiedPublished: false };
+        process.stdout.write(json ? `${JSON.stringify(result)}\n` : "linked manually; not verified published\n");
+      } finally {
+        db.close();
+      }
       return 0;
     }
     case "version":
