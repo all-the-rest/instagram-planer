@@ -3,6 +3,33 @@
 All notable changes to this project are documented here. Format based on
 [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
+## [0.1.1] - 2026-12-17
+
+Bugfix release on top of 0.1.0.
+
+### Fixed
+
+- **Embedded UI script**: a nested-quote syntax error in the operator panel
+  line aborted the whole German UI script in real browsers (no draft list, no
+  preview, no interactions). Found by the new screenshot harness; a
+  regression test now compiles the embedded script so the browserless CI
+  catches this class of bug.
+
+### Added
+
+- Real UI screenshots (`docs/assets/`) captured from a fully synthetic fixture
+  world by `scripts/screenshots.ts` (`pnpm screenshots`, `playwright-core`
+  as a dev-only dependency), embedded in the README with alt text.
+- A darwin-only canary test: a probe under the image child's real sandbox
+  profile cannot read a file in `$HOME`, while the unsandboxed control run and
+  a granted-path run under the same profile both succeed (skipped on Linux).
+
+### Hardened
+
+- Image-server rejection tests now send encoded traversal variants
+  (`%2e%2e`, `..%2f`, null bytes, backslash) as raw HTTP paths, because `fetch`
+  normalises dot segments client-side before sending.
+
 ## [0.1.0] - 2026-12-17
 
 First public preview: a local-first Instagram planner for macOS. This release
