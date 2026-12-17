@@ -1,0 +1,539 @@
+/**
+ * Account connection lifecycle (#9): OAuth connect, account selection, token
+ * status, refresh and disconnect. The secret never leaves the TokenStore; the
+ * repository and all return values carry only non-secret metadata.
+ */
+
+import { AppError, ERROR_CODES } from "../core/errors.ts";
+import { newPrefixedId } from "../core/ids.ts";
+import type { Repository } from "../store/repository.ts";
+import {
+  buildAuthorizeUrl,
+  createState,
+  exchangeCode,
+  LOGIN_METHODS,
+  LOGIN_SCOPES,
+  refreshToken,
+  startLoopbackCallback,
+  statesMatch,
+  type ExchangeOptions,
+  type LoginMethod,
+  type LoopbackCallback,
+  type LoopbackCallbackOptions,
+  type TokenExchange,
+} from "./oauth.ts";
+import {
+  KEYCHAIN_SERVICE,
+  MacKeychainTokenStore,
+  tokenMetadataKey,
+  UNSUPPORTED_TOKEN_STORE_MESSAGE,
+  type StoredToken,
+  type TokenMetadata,
+  type TokenStore,
+} from "./token-store.ts";
+
+const DAY_MS = 86_400_000;
+const EXPIRING_SOON_DAYS = 7;
+
+export interface CapabilityMatrix {
+  publish: boolean;
+  insights: boolean;
+  refresh: "ig_refresh_token" | "bisu_management";
+  notes: string[];
+}
+
+export function capabilitiesFor(loginMethod: LoginMethod): CapabilityMatrix {
+  if (loginMethod === "instagram_login") {
+    return {
+      publish: true,
+      insights: false,
+      refresh: "ig_refresh_token",
+      notes: [
+        "Instagram Login: 60-day long-lived token; refresh only when >=24h old, unexpired and scoped.",
+        "Story publishing and collaborations still need the real-account capability check (#1).",
+      ],
+    };
+  }
+  return {
+    publish: true,
+    insights: false,
+    refresh: "bisu_management",
+    notes: [
+      "Unified Login/BISU: token lifetime and refresh belong to the BISU token configuration; this tool never refreshes them itself.",
+      "Real login-path/scope verification is blocked on the operator account check (#1).",
+    ],
+  };
+}
+
+export interface Identity {
+  externalAccountId: string;
+  username: string;
+  accountType: string | null;
+}
+
+/**
+ * Identity lookup through the Graph API with the token in the Authorization
+ * header (never in a URL). Injectable in tests; no network in account tests.
+ */
+export function createGraphIdentityFetcher(options: {
+  loginMethod: LoginMethod;
+  baseUrl?: string;
+  fetchFn?: typeof fetch;
+}): (accessToken: string) => Promise<Identity> {
+  const baseUrl = options.baseUrl ?? "https://graph.facebook.com/v21.0";
+  const fetchFn = options.fetchFn ?? fetch;
+  return async (accessToken: string): Promise<Identity> => {
+    const url = new URL("/me", baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+    const fields = options.loginMethod === "instagram_login"
+      ? "user_id,username,account_type"
+      : "id,username,name";
+    url.searchParams.set("fields", fields);
+    let response: Response;
+    try {
+      response = await fetchFn(url, {
+        headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" },
+        redirect: "error",
+      });
+    } catch {
+      throw new AppError(ERROR_CODES.unavailable, "identity lookup failed: network error");
+    }
+    if (!response.ok) {
+      throw new AppError(ERROR_CODES.unavailable, `identity lookup failed: HTTP ${response.status}`);
+    }
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      throw new AppError(ERROR_CODES.unavailable, "identity lookup failed: invalid JSON");
+    }
+    if (body === null || typeof body !== "object" || Array.isArray(body)) {
+      throw new AppError(ERROR_CODES.unavailable, "identity lookup failed: no JSON object");
+    }
+    const record = body as Record<string, unknown>;
+    const externalId = record["user_id"] ?? record["id"];
+    const username = record["username"] ?? record["name"];
+    if (typeof externalId !== "string" || externalId === "" || typeof username !== "string" || username === "") {
+      throw new AppError(ERROR_CODES.unavailable, "identity lookup failed: missing account id or username");
+    }
+    const accountType = record["account_type"];
+    return {
+      externalAccountId: externalId,
+      username,
+      ...(typeof accountType === "string" && accountType !== "" ? { accountType } : { accountType: null }),
+    };
+  };
+}
+
+export interface OAuthDeps {
+  createState?: () => string;
+  buildAuthorizeUrl?: (options: Parameters<typeof buildAuthorizeUrl>[0]) => string;
+  startLoopbackCallback?: (options: LoopbackCallbackOptions) => Promise<LoopbackCallback>;
+  exchangeCode?: (options: ExchangeOptions) => Promise<TokenExchange>;
+  fetchIdentity: (accessToken: string) => Promise<Identity>;
+  /** Test seam: a pre-completed callback (state must still match); skips HTTP. */
+  callbackResult?: { code: string; state: string };
+  /** Called with the authorize URL before waiting for the browser callback. */
+  onAuthorizeUrl?: (url: string) => void;
+  port?: number;
+  path?: string;
+  timeoutMs?: number;
+  /** Dedicated isolated tunnel URL; requires `allowNonLoopbackRedirect`. */
+  redirectUri?: string;
+  allowNonLoopbackRedirect?: boolean;
+  fetchFn?: typeof fetch;
+}
+
+export interface ConnectAccountOptions {
+  repo: Repository;
+  tokenStore: TokenStore;
+  loginMethod: LoginMethod;
+  appId: string;
+  appSecret: string;
+  oauthDeps: OAuthDeps;
+  now?: () => Date;
+}
+
+/** Non-secret account projection; never contains a token or secret. */
+export interface AccountView {
+  id: string;
+  username: string;
+  loginMethod: LoginMethod;
+  externalAccountId: string;
+  igUserId: string;
+  accountType: string | null;
+  expiresAt: string | null;
+  status: string;
+  active: boolean;
+  capabilities: CapabilityMatrix;
+}
+
+function accountView(repo: Repository, accountId: string, activeId: string | null): AccountView {
+  const account = repo.getAccount(accountId);
+  const metadata = repo.getSetting<TokenMetadata | null>(tokenMetadataKey(accountId), null);
+  return {
+    id: account.id,
+    username: account.username,
+    loginMethod: account.loginMethod as LoginMethod,
+    externalAccountId: account.externalAccountId,
+    igUserId: account.externalAccountId,
+    accountType: metadata?.accountType ?? null,
+    expiresAt: account.tokenExpiresAt ?? metadata?.expiresAt ?? null,
+    status: account.status,
+    active: activeId === account.id,
+    capabilities: capabilitiesFor(account.loginMethod as LoginMethod),
+  };
+}
+
+/**
+ * Run one official OAuth flow and link the resulting account. The token is
+ * written to the secure store before any DB row; a DB failure removes it again.
+ */
+export async function connectAccount(options: ConnectAccountOptions): Promise<AccountView> {
+  const deps = options.oauthDeps;
+  if (!LOGIN_METHODS.includes(options.loginMethod)) {
+    throw new AppError(ERROR_CODES.validation, `unknown login method: ${String(options.loginMethod)}`);
+  }
+  const state = (deps.createState ?? createState)();
+
+  let callback: LoopbackCallback | undefined;
+  // With a pre-completed callback there is no live listener to derive the
+  // redirect from; tests may pass their own, otherwise use a loopback default.
+  let redirectUri = deps.redirectUri
+    ?? (deps.callbackResult === undefined ? undefined : "http://127.0.0.1/callback");
+  if (deps.callbackResult === undefined) {
+    callback = await (deps.startLoopbackCallback ?? startLoopbackCallback)({
+      state,
+      ...(deps.port === undefined ? {} : { port: deps.port }),
+      ...(deps.path === undefined ? {} : { path: deps.path }),
+      ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
+    });
+    redirectUri = redirectUri ?? callback.redirectUri;
+  }
+  if (redirectUri === undefined || redirectUri === "") {
+    throw new AppError(ERROR_CODES.validation, "redirectUri is required");
+  }
+
+  const authorizeUrl = (deps.buildAuthorizeUrl ?? buildAuthorizeUrl)({
+    appId: options.appId,
+    redirectUri,
+    state,
+    scopes: [...LOGIN_SCOPES[options.loginMethod]],
+    loginMethod: options.loginMethod,
+    ...(deps.allowNonLoopbackRedirect === undefined
+      ? {}
+      : { allowNonLoopbackRedirect: deps.allowNonLoopbackRedirect }),
+  });
+  deps.onAuthorizeUrl?.(authorizeUrl);
+
+  let codeResult = deps.callbackResult;
+  if (codeResult === undefined) {
+    const activeCallback = callback;
+    if (activeCallback === undefined) throw new AppError(ERROR_CODES.internal, "oauth callback not started");
+    try {
+      codeResult = await activeCallback.waitForCode();
+    } finally {
+      activeCallback.close();
+    }
+  }
+  if (!statesMatch(codeResult.state, state)) {
+    throw new AppError(ERROR_CODES.validation, "oauth state mismatch");
+  }
+
+  const exchanged = await (deps.exchangeCode ?? exchangeCode)({
+    code: codeResult.code,
+    appSecret: options.appSecret,
+    appId: options.appId,
+    redirectUri,
+    loginMethod: options.loginMethod,
+    ...(deps.fetchFn === undefined ? {} : { fetchFn: deps.fetchFn }),
+  });
+  const identity = await deps.fetchIdentity(exchanged.accessToken);
+  const timestamp = (options.now ?? (() => new Date()))().toISOString();
+  const expiresAt = exchanged.expiresInSeconds === null
+    ? null
+    : new Date(Date.parse(timestamp) + exchanged.expiresInSeconds * 1000).toISOString();
+  const token: StoredToken = {
+    accessToken: exchanged.accessToken,
+    expiresAt,
+    issuedAt: timestamp,
+    scopes: [...LOGIN_SCOPES[options.loginMethod]],
+    tokenType: exchanged.tokenType,
+    refreshedAt: null,
+  };
+
+  const existing = options.repo.findAccountByExternalId(identity.externalAccountId);
+  if (existing !== null && existing.loginMethod !== options.loginMethod) {
+    // Never store one login path's token on another path's account.
+    throw new AppError(ERROR_CODES.conflict,
+      "account is already connected with a different login method; tokens must not be mixed");
+  }
+  const accountId = existing?.id ?? newPrefixedId("ac");
+  const tokenRef = options.tokenStore instanceof MacKeychainTokenStore
+    ? `keychain:${KEYCHAIN_SERVICE}/${accountId}`
+    : "memory";
+  const metadata: TokenMetadata = {
+    accountId,
+    username: identity.username,
+    igUserId: identity.externalAccountId,
+    loginMethod: options.loginMethod,
+    accountType: identity.accountType,
+    expiresAt,
+    issuedAt: timestamp,
+    refreshedAt: null,
+    scopes: [...token.scopes],
+    tokenType: token.tokenType,
+    revoked: false,
+    tokenRef,
+  };
+
+  await options.tokenStore.set(accountId, token);
+  try {
+    options.repo.transaction(() => {
+      options.repo.upsertAccount({
+        id: accountId,
+        loginMethod: options.loginMethod,
+        externalAccountId: identity.externalAccountId,
+        username: identity.username,
+        capabilitiesJson: JSON.stringify(capabilitiesFor(options.loginMethod)),
+        tokenRef,
+        tokenExpiresAt: expiresAt,
+        scopesJson: JSON.stringify(token.scopes),
+        status: "active",
+      });
+      options.repo.setSetting(tokenMetadataKey(accountId), metadata);
+      if (options.repo.getSetting<string | null>("accounts.active", null) === null) {
+        options.repo.setSetting("accounts.active", accountId);
+      }
+    });
+  } catch (error) {
+    await options.tokenStore.delete(accountId).catch(() => undefined);
+    throw error;
+  }
+  return accountView(options.repo, accountId, options.repo.getSetting<string | null>("accounts.active", null));
+}
+
+export type TokenState = "ok" | "expiring_soon" | "expired" | "revoked" | "locked" | "missing";
+
+export interface AccountStatus extends AccountView {
+  expiresAt: string | null;
+  daysLeft: number | null;
+  state: TokenState;
+  reason: string | null;
+}
+
+export interface AccountStatusReport {
+  activeAccountId: string | null;
+  storeStatus: "available" | "locked" | "unsupported";
+  accounts: AccountStatus[];
+}
+
+function daysUntil(expiresAt: string | null, now: Date): number | null {
+  if (expiresAt === null) return null;
+  const expiry = Date.parse(expiresAt);
+  if (!Number.isFinite(expiry)) return null;
+  return Math.ceil((expiry - now.getTime()) / DAY_MS);
+}
+
+/** Per-account token state for the CLI/operator view; never returns tokens. */
+export async function listAccountsWithStatus(
+  repo: Repository,
+  tokenStore: TokenStore,
+  now: Date = new Date(),
+): Promise<AccountStatusReport> {
+  const storeStatus = await tokenStore.status();
+  if (storeStatus === "unsupported") {
+    throw new AppError(ERROR_CODES.unavailable, UNSUPPORTED_TOKEN_STORE_MESSAGE);
+  }
+  const accounts = repo.listAccountsDetailed();
+  const activeAccountId = repo.getSetting<string | null>("accounts.active", null);
+  const rows: AccountStatus[] = [];
+
+  for (const account of accounts) {
+    const metadata = repo.getSetting<TokenMetadata | null>(tokenMetadataKey(account.id), null);
+    let token: StoredToken | null = null;
+    let readLocked = false;
+    if (storeStatus === "available") {
+      try {
+        token = await tokenStore.get(account.id);
+      } catch (error) {
+        if (error instanceof AppError && /locked/iu.test(error.message)) readLocked = true;
+        else throw error;
+      }
+    }
+    const expiresAt = token?.expiresAt ?? metadata?.expiresAt ?? account.tokenExpiresAt;
+    const daysLeft = daysUntil(expiresAt, now);
+    let state: TokenState;
+    let reason: string | null = null;
+    if (storeStatus === "locked" || readLocked) {
+      state = "locked";
+      reason = "keychain locked: unlock or reconnect";
+    } else if (metadata?.revoked === true) {
+      state = "revoked";
+      reason = "token revoked by Meta; reconnect required";
+    } else if (account.status === "disconnected" || token === null || metadata === null) {
+      state = "missing";
+      reason = "no stored token; reconnect required";
+    } else if (daysLeft !== null && daysLeft <= 0) {
+      state = "expired";
+      reason = "token expired; reconnect required";
+    } else if (daysLeft !== null && daysLeft < EXPIRING_SOON_DAYS) {
+      state = "expiring_soon";
+    } else {
+      state = "ok";
+    }
+    rows.push({
+      ...accountView(repo, account.id, activeAccountId),
+      expiresAt,
+      daysLeft,
+      state,
+      reason,
+    });
+  }
+  return { activeAccountId, storeStatus, accounts: rows };
+}
+
+export function switchAccount(repo: Repository, id: string): { activeAccountId: string; username: string } {
+  const account = repo.getAccount(id);
+  if (account.status === "disconnected") {
+    throw new AppError(ERROR_CODES.conflict, "account is disconnected; reconnect before switching");
+  }
+  repo.setSetting("accounts.active", id);
+  return { activeAccountId: id, username: account.username };
+}
+
+/** Removes the secret and its metadata; drafts/jobs keep their account_id. */
+export async function disconnectAccount(
+  repo: Repository,
+  tokenStore: TokenStore,
+  id: string,
+): Promise<{ accountId: string; disconnected: true }> {
+  const account = repo.getAccount(id);
+  await tokenStore.delete(id);
+  repo.transaction(() => {
+    repo.deleteSetting(tokenMetadataKey(id));
+    repo.setAccountStatus(id, "disconnected");
+    if (repo.getSetting<string | null>("accounts.active", null) === id) {
+      const next = repo.listAccountsDetailed().find((row) => row.id !== id && row.status !== "disconnected");
+      repo.setSetting("accounts.active", next === undefined ? null : next.id);
+    }
+  });
+  return { accountId: account.id, disconnected: true };
+}
+
+export type RefreshState = "refreshed" | "ok" | "deferred" | "revoked" | "expired" | "locked" | "missing" | "failed";
+
+export interface RefreshAccountResult {
+  accountId: string;
+  state: RefreshState;
+  reason: string;
+  expiresAt?: string | null;
+}
+
+export interface RefreshAccountOptions {
+  repo: Repository;
+  tokenStore: TokenStore;
+  accountId: string;
+  now?: () => Date;
+  fetchFn?: typeof fetch;
+  /** Refresh even when the token is not near expiry (login-path rules still apply). */
+  force?: boolean;
+}
+
+export async function refreshAccount(options: RefreshAccountOptions): Promise<RefreshAccountResult> {
+  const { repo, tokenStore, accountId } = options;
+  const account = repo.getAccount(accountId);
+  const storeStatus = await tokenStore.status();
+  if (storeStatus === "unsupported") throw new AppError(ERROR_CODES.unavailable, UNSUPPORTED_TOKEN_STORE_MESSAGE);
+  if (storeStatus === "locked") {
+    return { accountId, state: "locked", reason: "keychain locked: unlock or reconnect" };
+  }
+  const metadata = repo.getSetting<TokenMetadata | null>(tokenMetadataKey(accountId), null);
+  let token: StoredToken | null;
+  try {
+    token = await tokenStore.get(accountId);
+  } catch (error) {
+    if (error instanceof AppError && /locked/iu.test(error.message)) {
+      return { accountId, state: "locked", reason: "keychain locked: unlock or reconnect" };
+    }
+    throw error;
+  }
+  if (token === null || metadata === null || account.status === "disconnected") {
+    return { accountId, state: "missing", reason: "no stored token; reconnect required" };
+  }
+  if (metadata.revoked) {
+    return { accountId, state: "revoked", reason: "token already marked revoked; reconnect required" };
+  }
+
+  const clock = options.now ?? (() => new Date());
+  const current = clock();
+  const expiresAt = token.expiresAt ?? metadata.expiresAt;
+  const daysLeft = daysUntil(expiresAt, current);
+  if (options.force !== true && (daysLeft === null || daysLeft >= EXPIRING_SOON_DAYS)) {
+    return { accountId, state: "ok", reason: "token is not near expiry; no refresh performed" };
+  }
+
+  const outcome = await refreshToken({
+    token,
+    loginMethod: account.loginMethod as LoginMethod,
+    ...(options.fetchFn === undefined ? {} : { fetchFn: options.fetchFn }),
+    now: clock,
+  });
+  if (!outcome.refreshed) {
+    if (outcome.code === "revoked" || outcome.code === "expired") {
+      repo.setSetting(tokenMetadataKey(accountId), { ...metadata, revoked: true });
+      return {
+        accountId,
+        state: outcome.code === "revoked" ? "revoked" : "expired",
+        reason: outcome.reason,
+      };
+    }
+    const state: RefreshState = outcome.code === "unsupported_login" || outcome.code === "too_young"
+      ? "deferred"
+      : "failed";
+    return { accountId, state, reason: outcome.reason };
+  }
+
+  const timestamp = current.toISOString();
+  const updated: StoredToken = {
+    ...token,
+    accessToken: outcome.accessToken,
+    expiresAt: outcome.expiresAt,
+    issuedAt: timestamp,
+    refreshedAt: outcome.refreshedAt,
+  };
+  await tokenStore.set(accountId, updated);
+  repo.transaction(() => {
+    repo.updateAccountToken(accountId, {
+      tokenExpiresAt: outcome.expiresAt,
+      scopesJson: JSON.stringify(updated.scopes),
+    });
+    repo.setSetting(tokenMetadataKey(accountId), {
+      ...metadata,
+      expiresAt: outcome.expiresAt,
+      issuedAt: timestamp,
+      refreshedAt: outcome.refreshedAt,
+      revoked: false,
+    });
+  });
+  return { accountId, state: "refreshed", reason: outcome.reason, ...(outcome.expiresAt === null ? {} : { expiresAt: outcome.expiresAt }) };
+}
+
+/**
+ * Guard used by callers that publish for a specific account. Deliberately not
+ * wired into the existing pipeline (#20) so legacy unassigned drafts keep
+ * working; assign account ids before relying on this check.
+ */
+export function assertAccountMatches(
+  draftAccountId: string | null | undefined,
+  activeAccountId: string | null | undefined,
+): void {
+  if (activeAccountId === null || activeAccountId === undefined || activeAccountId === "") {
+    throw new AppError(ERROR_CODES.policy, "no active account: connect and switch an account first");
+  }
+  if (draftAccountId !== null && draftAccountId !== undefined && draftAccountId !== activeAccountId) {
+    throw new AppError(ERROR_CODES.policy, "draft belongs to a different account", {
+      draftAccountId,
+      activeAccountId,
+    });
+  }
+}

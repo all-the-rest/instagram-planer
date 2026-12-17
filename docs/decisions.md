@@ -42,8 +42,12 @@
 - **React + Vite + Lingui** if React materially simplifies the preview
   (`react-i18n`: German UI, English code/docs, compiled catalog, extract/
   compile gate); otherwise embedded HTML/JS. Decided in the scaffold issue.
-- **macOS Keychain via `security`** (avoid archived `keytar`; no secrets in
-  arguments; avoid `-A`).
+- **macOS Keychain via `security`** (avoid archived `keytar`; avoid `-A`).
+  Implementation note (#9): headless `security` has no reliable stdin password
+  mode, so `add-generic-password -w <secret>` briefly exposes the value in the
+  process list. We use `execFile` with argument arrays, never log arguments and
+  never use `-A`; the residual argv exposure is documented in
+  docs/security-model.md and is not claimed as solved.
 - **`launchd`** as the single reliable scheduler trigger on macOS; optional
   `.app` launcher per `macos-launcher`.
 - **Tests per stack** (backend/logic and UI E2E), canonically gated with

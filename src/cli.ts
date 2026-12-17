@@ -14,6 +14,17 @@ import { openDatabase } from "./store/db.ts";
 import { Repository } from "./store/repository.ts";
 import { ReferenceProtectPlugin } from "./policy/reference-plugin.ts";
 import { grantConsent, listConsent, requireConsent, revokeConsent } from "./policy/consent.ts";
+import {
+  capabilitiesFor,
+  connectAccount,
+  createGraphIdentityFetcher,
+  disconnectAccount,
+  listAccountsWithStatus,
+  refreshAccount,
+  switchAccount,
+} from "./accounts/service.ts";
+import { LOGIN_METHODS, type LoginMethod } from "./accounts/oauth.ts";
+import { createTokenStore, MemoryTokenStore, UNSUPPORTED_TOKEN_STORE_MESSAGE, type TokenStore } from "./accounts/token-store.ts";
 import type { ExportProfile } from "./policy/contract.ts";
 import { ingestFile, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
@@ -46,6 +57,12 @@ Commands
   consent list                   Show the six consent actions and their state
   consent grant <action>         Persist operator consent (host CLI only)
   consent revoke <action>        Remove a stored consent (host CLI only)
+  accounts list                  Show connected accounts and token states
+  accounts status                Show login-path capability matrix and token states
+  accounts connect               Official OAuth loopback connect (consent-gated)
+  accounts switch <id>           Select the active account
+  accounts disconnect <id>       Delete the stored token/metadata, keep drafts/jobs
+  accounts refresh <id>          Refresh a near-expiry token where the login path allows
   stop-all                       Park unsent jobs in the DB; closes image routes
                                   only when run in the same process as the server
                                   (a CLI invocation has no live routes)
@@ -67,6 +84,15 @@ Options
   --draft <id>         Restrict check/export/simulate to one draft
   --json               Machine-readable output
   --yes                Non-interactive operator confirmation (consent-gated actions)
+  accounts flags
+    --login-method <instagram_login|unified_login>
+    --app-id <id>       Meta app id (never the secret)
+    --app-secret-env <NAME>
+                        Read the app secret from this environment variable; never from argv
+    --no-browser        Print the authorize URL and wait on the loopback callback
+    --port <n>           Fixed loopback callback port (default: OS-assigned)
+    --token-store memory
+                        Test-only store; requires IGPLAN_ALLOW_MEMORY_TOKENS=1
 
 serve environment (values are operator secrets, never logged)
   IGPLAN_AGENT_TOKEN       One bearer token with all six agent capabilities
@@ -153,6 +179,19 @@ async function askInteractive(question: string): Promise<boolean> {
   } finally {
     rl.close();
   }
+}
+
+/** Default: darwin Keychain, fail closed elsewhere. Memory is test-only. */
+function cliTokenStore(args: ParsedArgs): TokenStore {
+  const kind = stringFlag(args, "token-store") ?? "auto";
+  if (kind === "memory") {
+    if (process.env["IGPLAN_ALLOW_MEMORY_TOKENS"] !== "1") {
+      throw new AppError(ERROR_CODES.usage, "--token-store memory is test-only (set IGPLAN_ALLOW_MEMORY_TOKENS=1)");
+    }
+    return new MemoryTokenStore();
+  }
+  if (kind !== "auto") throw new AppError(ERROR_CODES.usage, "--token-store must be auto or memory");
+  return createTokenStore("auto");
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -390,6 +429,128 @@ async function main(argv: string[]): Promise<number> {
         db.close();
       }
       return 0;
+    }
+    case "accounts": {
+      const sub = args.positionals[0] ?? "list";
+      if (!["list", "status", "connect", "switch", "disconnect", "refresh"].includes(sub)) {
+        throw new AppError(ERROR_CODES.usage,
+          "accounts requires list, status, connect, switch, disconnect or refresh");
+      }
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
+      const db = openDatabase(config.databasePath);
+      try {
+        const repo = new Repository(db);
+        // Linking a productive account is consequential. Gate before opening a
+        // browser or touching the token store; without a stored grant this
+        // fails with the policy exit code even on hosts without Keychain.
+        if (sub === "connect") {
+          await requireConsent(repo, "link_meta_account", {
+            confirmed: args.flags.get("yes") === true,
+            interactive: process.stdin.isTTY === true,
+            ask: askInteractive,
+          });
+        }
+        const tokenStore = cliTokenStore(args);
+        if (await tokenStore.status() === "unsupported") {
+          throw new AppError(ERROR_CODES.unavailable, UNSUPPORTED_TOKEN_STORE_MESSAGE);
+        }
+
+        if (sub === "list" || sub === "status") {
+          const report = await listAccountsWithStatus(repo, tokenStore, new Date());
+          if (json) {
+            const payload: Record<string, unknown> = { ...report };
+            if (sub === "status") {
+              payload["capabilities"] = LOGIN_METHODS.map((loginMethod) => ({
+                loginMethod, ...capabilitiesFor(loginMethod),
+              }));
+            }
+            process.stdout.write(`${JSON.stringify(payload)}\n`);
+          } else {
+            if (sub === "status") {
+              process.stdout.write(`token store: ${report.storeStatus}; active: ${report.activeAccountId ?? "none"}\n`);
+              for (const loginMethod of LOGIN_METHODS) {
+                const matrix = capabilitiesFor(loginMethod);
+                process.stdout.write(`${loginMethod}  publish=${matrix.publish}  insights=${matrix.insights}  refresh=${matrix.refresh}\n`);
+                for (const note of matrix.notes) process.stdout.write(`  - ${note}\n`);
+              }
+            }
+            for (const account of report.accounts) {
+              process.stdout.write(`${account.id}  ${account.username}  ${account.loginMethod}  ${account.state}  ${account.expiresAt ?? "-"}\n`);
+              if (account.reason !== null) process.stdout.write(`  ${account.reason}\n`);
+            }
+          }
+          return 0;
+        }
+
+        if (sub === "connect") {
+          const loginMethodRaw = stringFlag(args, "login-method") ?? "instagram_login";
+          if (!(LOGIN_METHODS as readonly string[]).includes(loginMethodRaw)) {
+            throw new AppError(ERROR_CODES.usage, `unknown --login-method: ${loginMethodRaw}`);
+          }
+          const appId = stringFlag(args, "app-id");
+          const secretEnv = stringFlag(args, "app-secret-env");
+          if (!appId || !secretEnv) {
+            throw new AppError(ERROR_CODES.usage, "accounts connect requires --app-id and --app-secret-env <NAME>");
+          }
+          const appSecret = process.env[secretEnv];
+          if (!appSecret) {
+            throw new AppError(ERROR_CODES.usage, `no app secret in environment variable ${secretEnv}`);
+          }
+          const portRaw = stringFlag(args, "port");
+          const port = portRaw === undefined ? undefined : Number(portRaw);
+          if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65_535)) {
+            throw new AppError(ERROR_CODES.usage, "--port must be a valid TCP port");
+          }
+          const loginMethod = loginMethodRaw as LoginMethod;
+          const browserOpened = args.flags.get("no-browser") !== true;
+          const account = await connectAccount({
+            repo,
+            tokenStore,
+            appId,
+            appSecret,
+            loginMethod,
+            oauthDeps: {
+              fetchIdentity: createGraphIdentityFetcher({ loginMethod }),
+              ...(port === undefined ? {} : { port }),
+              onAuthorizeUrl: (url) => {
+                if (browserOpened) process.stdout.write("Open this URL in your browser:\n");
+                process.stdout.write(`${url}\n`);
+              },
+            },
+          });
+          // Deliberately no token in this projection.
+          process.stdout.write(`${JSON.stringify({
+            accountId: account.id,
+            username: account.username,
+            igUserId: account.igUserId,
+            expiresAt: account.expiresAt,
+          })}\n`);
+          return 0;
+        }
+
+        const id = args.positionals[1];
+        if (!id) throw new AppError(ERROR_CODES.usage, `accounts ${sub} requires an account id`);
+        if (sub === "switch") {
+          const result = switchAccount(repo, id);
+          process.stdout.write(json
+            ? `${JSON.stringify(result)}\n`
+            : `active ${result.activeAccountId} (${result.username})\n`);
+          return 0;
+        }
+        if (sub === "disconnect") {
+          const result = await disconnectAccount(repo, tokenStore, id);
+          process.stdout.write(json
+            ? `${JSON.stringify(result)}\n`
+            : `disconnected ${result.accountId}; drafts and jobs were kept\n`);
+          return 0;
+        }
+        const result = await refreshAccount({ repo, tokenStore, accountId: id });
+        process.stdout.write(json ? `${JSON.stringify(result)}\n` : `${result.state}: ${result.reason}\n`);
+        return 0;
+      } finally {
+        db.close();
+      }
     }
     case "consent": {
       const sub = args.positionals[0] ?? "list";

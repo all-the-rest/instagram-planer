@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key, but macOS sandbox runtime proof (#3), a Keychain/Secure Enclave user-presence key (#3/#9) and a real Meta/OpenTunnel consent test remain open.
+**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain token storage and login-path refresh (#9) ship against mocks. macOS sandbox runtime proof (#3), a Keychain/Secure Enclave user-presence key (#3/#9), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -134,14 +134,25 @@ GitHub Issues.
 
 ### Token leakage or expiry
 
-- Planned storage: per-account OAuth tokens in macOS Keychain via `security`
-  generic-password items (never in args/logs/frontend/Git; no keychain `-A`).
-  Refresh is proactive according to the actual login path (Instagram Login
-  60-day token refresh vs Unified Login/BISU token management). Locked/revoked/
-  expired tokens give a clear reconnect state; scheduled jobs recheck token
-  validity before due time.
-- A LaunchAgent may face a locked keychain; handle failure explicitly and
-  document a user-chosen unlock path, never silently fail during publish.
+- Implemented (#9, mock-tested): per-account OAuth tokens are generic-password
+  items in the login Keychain under service `com.all-the-rest.instagram-planer`,
+  one item per account id. `src/accounts/token-store.ts` talks to `security`
+  through `execFile` argument arrays (no shell, no `-A`, errors are constant
+  strings). Non-secret metadata lives separately in DB settings under
+  `token.meta.<accountId>`; tokens are never printed, logged or returned by the
+  CLI/API. Refresh is proactive (<7 days left) and login-path specific:
+  Instagram Login uses `ig_refresh_token` only for tokens ≥24h old, unexpired
+  and correctly scoped; Unified Login/BISU tokens are never refreshed by this
+  tool. Locked/revoked/expired/missing tokens give an actionable state.
+- **Documented argv limitation:** headless `security add-generic-password` has
+  no reliable password-from-stdin mode, so the secret is passed as `-w <value>`
+  and is briefly visible in the process list. This is a real residual risk, not
+  a claim of "no secrets in arguments"; a dedicated Keychain API helper or
+  Secure Enclave path is future work. `-A` is never used.
+- A LaunchAgent may face a locked keychain: `status()` queries the default
+  keychain explicitly, and a lock produces a `locked` state with
+  "keychain locked: unlock or reconnect" instead of a silent publish-time
+  failure. The unlock/reconnect remains a user action on the Mac.
 
 ### Stop control
 

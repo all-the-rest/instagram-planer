@@ -228,15 +228,17 @@ version-dependent and must be rechecked in the account-check work package.
   locally, and the profile can be removed explicitly. SDK limits (e.g. queued/
   buffered byte caps and no per-connection flow control) inform timeouts and
   concurrency limits.
-- **macOS token storage idea:** store per-account OAuth tokens as generic
-  passwords in the login Keychain via the `security` CLI (avoid passing secrets
-  in process arguments, avoid `-A`), with a dedicated service name and
-  per-account entries. Refresh proactively before expiry and handle revoked/
-  locked/expired tokens with a clear "reconnect" state. A LaunchAgent may run
-  without an unlocked keychain in some setups; the design must handle failed
-  access explicitly (documented limitation, optionally a dedicated unlocked
-  keychain with user consent) rather than silently failing at publish time.
-  `keytar` is archived/unmaintained and should not be the default.
+- **macOS token storage (implemented for mocks in #9):** per-account OAuth
+  tokens are generic passwords in the login Keychain via the `security` CLI,
+  service `com.all-the-rest.instagram-planer`, one item per account id; avoid
+  `-A`. `execFile` argument arrays avoid shell injection, but headless
+  `security` requires `-w <secret>` (briefly visible in the process list) — a
+  documented limitation, see docs/security-model.md. Non-secret metadata lives
+  in DB settings (`token.meta.<accountId>`). Refresh is proactive before
+  expiry, login-path specific and never mixes tokens between paths. A
+  LaunchAgent may run without an unlocked keychain; a lock becomes an explicit
+  `locked` state with a reconnect instruction, never a silent publish failure.
+  `keytar` is archived/unmaintained and is not used.
 
 ## 8. Temporary image server and tunnel
 

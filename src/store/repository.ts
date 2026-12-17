@@ -29,6 +29,22 @@ export const PLANNED_PUBLISH_JOB_STATES = ["approved", "scheduled", "publishing"
 
 const RESUMABLE_STATE_SQL = RESUMABLE_PUBLISH_JOB_STATES.map((state) => `'${state}'`).join(", ");
 
+/** Connected account row. Token secrets never live here: only metadata. */
+export interface Account {
+  id: string;
+  provider: string;
+  loginMethod: string;
+  externalAccountId: string;
+  username: string;
+  capabilitiesJson: string;
+  tokenRef: string | null;
+  tokenExpiresAt: string | null;
+  scopesJson: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type DraftFormat = "feed" | "carousel" | "story" | "reel";
 export type DraftStatus =
   | "draft" | "approved" | "scheduled" | "publishing" | "published"
@@ -306,6 +322,23 @@ function draftFrom(row: Row): Draft {
     approvedAt: optStr(row, "approved_at"),
     approvalRecordId: optStr(row, "approval_record_id"),
     policyState: str(row, "policy_state") as Draft["policyState"],
+    createdAt: str(row, "created_at"),
+    updatedAt: str(row, "updated_at"),
+  };
+}
+
+function accountFrom(row: Row): Account {
+  return {
+    id: str(row, "id"),
+    provider: str(row, "provider"),
+    loginMethod: str(row, "login_method"),
+    externalAccountId: str(row, "external_account_id"),
+    username: str(row, "username"),
+    capabilitiesJson: str(row, "capabilities_json"),
+    tokenRef: optStr(row, "token_ref"),
+    tokenExpiresAt: optStr(row, "token_expires_at"),
+    scopesJson: str(row, "scopes_json"),
+    status: str(row, "status"),
     createdAt: str(row, "created_at"),
     updatedAt: str(row, "updated_at"),
   };
@@ -1452,6 +1485,83 @@ export class Repository {
     }));
   }
 
+  /** Non-secret account rows for the account/status views. */
+  listAccountsDetailed(): Account[] {
+    const rows = this.db.prepare("SELECT * FROM accounts ORDER BY created_at ASC").all() as Row[];
+    return rows.map(accountFrom);
+  }
+
+  findAccountByExternalId(externalAccountId: string): Account | null {
+    const row = this.db.prepare("SELECT * FROM accounts WHERE external_account_id = ?").get(externalAccountId);
+    return row ? accountFrom(row as Row) : null;
+  }
+
+  getAccount(id: string): Account {
+    const row = this.db.prepare("SELECT * FROM accounts WHERE id = ?").get(id);
+    if (!row) throw new AppError(ERROR_CODES.notFound, `account not found: ${id}`);
+    return accountFrom(row as Row);
+  }
+
+  /**
+   * Insert or refresh a connected account. Keyed by the stable external id so a
+   * re-connect updates the same row instead of creating a duplicate.
+   */
+  upsertAccount(input: {
+    id: string;
+    loginMethod: string;
+    externalAccountId: string;
+    username: string;
+    capabilitiesJson?: string;
+    tokenRef?: string | null;
+    tokenExpiresAt?: string | null;
+    scopesJson?: string;
+    status?: string;
+  }): Account {
+    if (input.id.trim() === "" || input.externalAccountId.trim() === "" || input.username.trim() === "") {
+      throw new AppError(ERROR_CODES.validation, "account id, external id and username are required");
+    }
+    if (!["instagram_login", "unified_login"].includes(input.loginMethod)) {
+      throw new AppError(ERROR_CODES.validation, `unknown login method: ${input.loginMethod}`);
+    }
+    const timestamp = now();
+    this.db
+      .prepare(
+        `INSERT INTO accounts (id, provider, login_method, external_account_id, username, capabilities_json,
+           token_ref, token_expires_at, scopes_json, status, created_at, updated_at)
+         VALUES (?, 'instagram', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(external_account_id) DO UPDATE SET
+           username = excluded.username, capabilities_json = excluded.capabilities_json,
+           token_ref = excluded.token_ref, token_expires_at = excluded.token_expires_at,
+           scopes_json = excluded.scopes_json, status = excluded.status, updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.id,
+        input.loginMethod,
+        input.externalAccountId,
+        input.username,
+        input.capabilitiesJson ?? "{}",
+        input.tokenRef ?? null,
+        input.tokenExpiresAt ?? null,
+        input.scopesJson ?? "[]",
+        input.status ?? "active",
+        timestamp,
+        timestamp,
+      );
+    return this.findAccountByExternalId(input.externalAccountId) ?? this.getAccount(input.id);
+  }
+
+  setAccountStatus(id: string, status: string): void {
+    const result = this.db.prepare("UPDATE accounts SET status = ?, updated_at = ? WHERE id = ?").run(status, now(), id);
+    if (Number(result.changes) !== 1) throw new AppError(ERROR_CODES.notFound, `account not found: ${id}`);
+  }
+
+  updateAccountToken(id: string, patch: { tokenExpiresAt: string | null; scopesJson: string; tokenRef?: string | null }): void {
+    const result = this.db
+      .prepare("UPDATE accounts SET token_expires_at = ?, scopes_json = ?, token_ref = ?, updated_at = ? WHERE id = ?")
+      .run(patch.tokenExpiresAt, patch.scopesJson, patch.tokenRef ?? null, now(), id);
+    if (Number(result.changes) !== 1) throw new AppError(ERROR_CODES.notFound, `account not found: ${id}`);
+  }
+
   // ----------------------------------------------------------- publish jobs
 
   createJob(input: {
@@ -1693,6 +1803,14 @@ export class Repository {
     return rows.map((row) => this.getJob(str(row, "id")));
   }
 
+  /** Jobs created for one account; kept as records after a disconnect. */
+  listJobsByAccount(accountId: string): PublishJob[] {
+    const rows = this.db
+      .prepare("SELECT id FROM publish_jobs WHERE account_id = ? ORDER BY created_at ASC")
+      .all(accountId) as Row[];
+    return rows.map((row) => this.getJob(str(row, "id")));
+  }
+
   // --------------------------------------------------- format availability
 
   setFormatAvailability(
@@ -1719,6 +1837,14 @@ export class Repository {
       untilDate: optStr(row, "until_date"),
       note: optStr(row, "note"),
     }));
+  }
+
+  /** Drafts bound to one account; disconnect never deletes or reassigns them. */
+  listDraftsByAccount(accountId: string): Draft[] {
+    const rows = this.db
+      .prepare("SELECT * FROM drafts WHERE account_id = ? ORDER BY created_at ASC")
+      .all(accountId) as Row[];
+    return rows.map(draftFrom);
   }
 
   listDraftsBySourceRef(sourceRef: string): Draft[] {
@@ -1788,5 +1914,9 @@ export class Repository {
         "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
       )
       .run(key, JSON.stringify(value), now());
+  }
+
+  deleteSetting(key: string): void {
+    this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
   }
 }
