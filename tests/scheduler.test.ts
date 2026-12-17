@@ -29,7 +29,11 @@ function writeOwner(lockDir: string, startedAt: string, token = "foreign-token")
 
 async function workerExit(worker: string, dataDir: string, log: string): Promise<number> {
   try {
-    await runFile(process.execPath, [worker, dataDir, log]);
+    // Hold the lock long enough that a concurrently spawned contender always
+    // arrives inside the window (child startup alone can take >100 ms).
+    await runFile(process.execPath, [worker, dataDir, log], {
+      env: { ...process.env, IGPLAN_LOCK_HOLD_MS: "1500" },
+    });
     return 0;
   } catch (error) {
     return (error as { code?: number }).code ?? 1;

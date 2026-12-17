@@ -1,8 +1,9 @@
 /**
  * Child-process helper for the real-concurrency lock test.
  * Usage: node tests/helpers/scheduler-lock-worker.ts <dataDir> <logPath>
- * The owner logs a start/end pair around a 250 ms hold; a losing contender
- * exits 5 (the CLI's conflict code) without writing to the log.
+ * The owner logs a start/end pair around a hold (IGPLAN_LOCK_HOLD_MS, default
+ * 250 ms); a losing contender exits 5 (the CLI's conflict code) without
+ * writing to the log.
  */
 
 import { appendFileSync } from "node:fs";
@@ -14,10 +15,12 @@ if (dataDir === undefined || logPath === undefined) {
   process.exit(2);
 }
 
+const holdMs = Number(process.env["IGPLAN_LOCK_HOLD_MS"] ?? "250");
+
 try {
   const release = acquireSchedulerLock(dataDir);
   appendFileSync(logPath, `start ${process.pid}\n`);
-  await new Promise<void>((resolveHold) => setTimeout(resolveHold, 250));
+  await new Promise<void>((resolveHold) => setTimeout(resolveHold, Number.isFinite(holdMs) ? holdMs : 250));
   appendFileSync(logPath, `end ${process.pid}\n`);
   release();
 } catch (error) {
