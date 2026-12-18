@@ -2,7 +2,7 @@
   "version": 1,
   "rules": {
     "file-max-lines": {
-      "value": 12
+      "value": 11
     },
     "gates-untouched": {
       "value": 0
