@@ -372,7 +372,8 @@ public entry point for this callback.
   fixed-order canonical payload and signs it through the platform-neutral
   boundary `src/approval/signer.ts` (selected by
   `src/approval/signer-factory.ts`); `src/approval/keystore.ts` is the file-key
-  implementation (local Ed25519). The pipeline verifies signature and binding
+  implementation (local Ed25519) and `src/approval/signer-archive.ts` owns the
+  retained public keys and labels under `keys/`. The pipeline verifies signature and binding
   with the public key only, before any lease or network call. Approval, private preview, export and stop-all are CLI-only
   host-terminal commands; the loopback HTTP API has only the read-only
   `GET /api/v1/operator` overview. The UI session token is not an approval

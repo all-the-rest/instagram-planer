@@ -19,7 +19,6 @@ import { archiveSignerPublicKey, recordCurrentSigner } from "./signer-archive.ts
 
 const KEYS_DIR = "keys";
 const PRIVATE_FILE = "approval.key.pem";
-const PUBLIC_FILE = "approval.pub.pem";
 
 export class FileKeyStore implements ApprovalSigner {
   readonly kind: SignerKind = "local-key";
@@ -47,7 +46,6 @@ export class FileKeyStore implements ApprovalSigner {
       mkdirSync(keysDir, { recursive: true, mode: 0o700 });
       chmodSync(keysDir, 0o700);
       const privatePath = join(keysDir, PRIVATE_FILE);
-      const publicPath = join(keysDir, PUBLIC_FILE);
 
       let privatePem: string;
       if (existsSync(privatePath)) {
@@ -59,16 +57,11 @@ export class FileKeyStore implements ApprovalSigner {
         writeFileSync(privatePath, privatePem, { encoding: "utf8", mode: 0o600 });
       }
       const privateKey = createPrivateKey(privatePem);
-      // Derive the public half from the private key; a stale or edited public
-      // file is replaced so verification can never disagree with signing.
+      // The public half is derived from the private key and written by the
+      // archive module (one owner for every keys/ path), so verification can
+      // never disagree with signing.
       const derived = createPublicKey(privateKey).export({ type: "spki", format: "pem" }).toString();
-      if (!existsSync(publicPath) || readFileSync(publicPath, "utf8") !== derived) {
-        writeFileSync(publicPath, derived, { encoding: "utf8", mode: 0o644 });
-      }
-      chmodSync(publicPath, 0o644);
       const store = new FileKeyStore(privateKey, derived);
-      // Archive by fingerprint: a later signer switch keeps old approvals
-      // verifiable and never overwrites another signer's public half.
       recordCurrentSigner(dataDir, store);
       archiveSignerPublicKey(dataDir, store);
       return store;

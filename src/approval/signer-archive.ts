@@ -56,8 +56,13 @@ export function archiveSignerPublicKey(dataDir: string, signer: SignerMetadata):
   });
 }
 
-/** Record which signer wrote the current public key. */
+/**
+ * Record which signer wrote the current public key. This module owns every
+ * `keys/` path: the file backend does not write the current key itself.
+ */
 export function recordCurrentSigner(dataDir: string, signer: SignerMetadata): void {
+  mkdirSync(keysDir(dataDir), { recursive: true, mode: 0o700 });
+  writeFileSync(join(keysDir(dataDir), PUBLIC_FILE), signer.publicKeyPem, { encoding: "utf8", mode: 0o644 });
   writeFileSync(join(keysDir(dataDir), LABEL_FILE), signer.label, { encoding: "utf8", mode: 0o644 });
 }
 
@@ -84,6 +89,15 @@ export function signerLabelForFingerprint(dataDir: string, fingerprint: string):
  * only source on legacy installs).
  */
 export function loadApprovalPublicKey(dataDir: string, storedLabel: string): SignerMetadata {
+  try {
+    return loadUnsanitized(dataDir, storedLabel);
+  } catch {
+    // Never leak a path, PEM fragment or OS error detail.
+    throw new AppError(ERROR_CODES.unavailable, "approval verification key is unavailable");
+  }
+}
+
+function loadUnsanitized(dataDir: string, storedLabel: string): SignerMetadata {
   const storedFingerprint = storedLabel.includes(":") ? storedLabel.slice(storedLabel.indexOf(":") + 1) : "";
   const candidates = [
     ...(FINGERPRINT_PATTERN.test(storedFingerprint)

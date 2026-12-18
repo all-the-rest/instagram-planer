@@ -200,12 +200,13 @@
   additive prefix; an unknown prefix never verifies (fail closed). An
   OS-backed signer is a NEW key: Secure Enclave keys are generated inside the
   store and never equal the file key, so old approvals are not re-signed and
-  new approvals carry the new label. Every signer's public half is written to
-  `keys/approval.pub.pem` together with its label (`keys/approval.signer`) and
-  archived per fingerprint (`keys/<fingerprint>.pub.pem`/`.signer`, never
-  overwritten), so a signer switch keeps old approvals verifiable and
-  publish-time verification never needs the private key or user presence;
-  only the private key lives in the OS store.
+  new approvals carry the new label. Every signer archives its public half
+  and label per fingerprint (`keys/<fingerprint>.pub.pem`/`.signer`, never
+  overwritten) and records the current pair (`keys/approval.pub.pem`/
+  `approval.signer`) through `src/approval/signer-archive.ts`, so a signer
+  switch keeps old approvals verifiable and publish-time verification never
+  needs the private key or user presence; only the private key lives in the
+  OS store.
 - **Algorithm agility moved to increment 2:** the canonical payload and the
   Ed25519 signature scheme do not change here. Secure Enclave keys are P-256,
   so the OS backend increment must add key-type/algorithm support to the
