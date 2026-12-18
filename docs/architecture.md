@@ -263,8 +263,8 @@ created or published. No token, secret or full OAuth URL is recorded here.
 | Login path | confirmed | Unified Login / Facebook Login for Business (`config_id`); system user `igplan System User` (id `122101089981585154`) with exactly one assigned Instagram account `reisinger.pictures` (`17841405677319202`). |
 | Granted permissions | confirmed | `/me/permissions`: `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments`, `instagram_manage_messages`, `public_profile`. No `pages_*`, `business_management` or `instagram_manage_insights`. |
 | Posting quota | confirmed | `/{ig-id}/content_publishing_limit`: `quota_usage: 0`, `quota_total: 100` per `86400` s. Read it at runtime, never hardcode it. |
-| Feed photo / carousel | documented, unverified for publishing | Meta documents both for the unified path; the account's media list contains `IMAGE`/`FEED` items. A successful login or existing media is not proof that this app can publish. |
-| Story publishing | documented, unverified | Meta documents `media_type=STORIES` on the unified path; no non-publishing probe reports per-account story support. Must be confirmed with a consented test post, never assumed. |
+| Feed photo / carousel | confirmed for container creation, publish untested | On 2026-12-18 a consented, uncritical test image was served over the real OpenTunnel and Meta created an `IMAGE` container that reached `FINISHED` (image downloaded and processed). No `media_publish` was called. |
+| Story publishing | confirmed for container creation, publish untested | Same run: a `media_type=STORIES` container was accepted and went to `IN_PROGRESS`. Publishing a story remains untested and needs its own consent. |
 | Collaborations | documented, unverified | Up to three collaborators on supported feed/carousel/reel formats, not stories. Needs a real publish to confirm. |
 | User tags / mentions | documented, unverified | `user_tags` with x/y on images; mention support in stories. Same confirmation limit. |
 | Alt text | documented, unverified | `alt_text` on images (per current docs not stories/reels). |

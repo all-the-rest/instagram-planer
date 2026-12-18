@@ -168,7 +168,11 @@ Deviation: <none, or list with rationale>
   mixed), a published `image_url` reachable through the tunnel and a live post
   check. Perform once, manually, outside development; record media ID,
   permalink, warnings and quota in the report. **No production post during
-  development.**
+  development.** *Partially done 2026-12-18 with consent: a generated,
+  uncritical 1080×1080 JPEG was served through the real OpenTunnel, Meta
+  created and finished an `IMAGE` container (and accepted a `STORIES`
+  container), and the session was torn down without `media_publish`. The live
+  post check remains the operator's first posting attempt.*
 - **Mac sandbox canary (#3).** Verified on macOS 27 (2026-12-17): the canary
   cannot read a `$HOME` file and the child serves loopback. The stronger
   confinement beyond deprecated `sandbox-exec` is #30.
