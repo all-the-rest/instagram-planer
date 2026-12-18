@@ -270,6 +270,12 @@ async function shoot(page: Page, name: string): Promise<void> {
       "sheetIssues: document.querySelectorAll('#sheet-content .sheet-issues li').length," +
       "sheetAlts: document.querySelectorAll('#sheet-content .sheet-alt').length," +
       "reasonDe: (document.querySelector('#series-grid')?.textContent || '').includes('Kein Treffer im geprüften Bereich') ? 1 : 0," +
+      "accountChip: text('#account-chip .chip-name')," +
+      "chipStatus: text('#account-chip .chip-status')," +
+      "accountTags: document.querySelectorAll('.account-tag').length," +
+      "agentPanel: document.querySelector('#agent-sheet').classList.contains('hidden') ? 0 : 1," +
+      "emptyState: document.querySelectorAll('.gallery-empty strong').length," +
+      "globalHint: document.querySelector('#global-hint').classList.contains('hidden') ? 0 : 1," +
       "}; })()",
   );
   process.stdout.write(`captured ${name} ${JSON.stringify(summary)}\n`);
@@ -280,10 +286,26 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.goto(baseUrl);
   // Full-page capture draws sticky elements at the viewport seam. The live UI
   // keeps them sticky; review artifacts show the natural document flow instead.
-  await page.addStyleTag({ content: ".topbar, .decision-panel, .operator-panel, .action-bar { position: static !important; }" +
-    " .decision-panel { max-height: none !important; overflow: visible !important; }" });
+  await page.addStyleTag({ content: ".topbar, .account-panel, .global-hint, .decision-panel, .operator-panel, .action-bar { position: static !important; }" +
+    " .decision-panel, .account-panel { max-height: none !important; overflow: visible !important; }" });
+  await page.waitForFunction("document.querySelector('#account-chip .chip-status')?.textContent?.includes('Verbunden')");
+  const chipText = await page.locator("#account-chip").innerText();
+  assert.match(chipText, /@atelier_beispiel/u, "chip must show the connected account");
+  assert.match(chipText, /Verbunden/u, "chip status needs text, not color alone");
+  process.stdout.write("account chip verified\n");
+
   await page.locator("#draft-gallery .gallery-card").first().waitFor();
   await shoot(page, "01-galerie.png");
+  assert.match(await page.locator("#draft-gallery .gallery-card .account-tag").first().innerText(), /@/u, "gallery card shows target account");
+
+  await page.locator("#account-chip").click();
+  await page.locator("#account-panel:not(.hidden) .account-detail").first().waitFor();
+  const accountDetails = await page.locator("#account-panel").innerText();
+  assert.match(accountDetails, /igplan accounts refresh/u);
+  assert.match(accountDetails, /igplan accounts disconnect/u);
+  assert.match(accountDetails, /Login:/u);
+  process.stdout.write("account detail verified\n");
+  await page.locator("#account-chip").click();
 
   await page.locator('[data-draft="dr_carousel"]').click();
   await page.locator("#draft-title").waitFor();
@@ -291,6 +313,7 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.locator('#lighttable .lt-tile[data-asset="as_000000000002"]').click();
   await page.evaluate("window.scrollTo(0, 0)");
   await shoot(page, "02-leuchttisch.png");
+  assert.match(await page.locator("#draft-editor .editor-top .account-tag").innerText(), /@/u, "image stage shows target account");
 
   await page.locator("#mode-post").click();
   await page.locator(".review-panel .phone.feed").waitFor();
@@ -375,6 +398,7 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.locator("#sheet-open").click();
   await page.locator("#sheet-content .sheet-issues li").first().waitFor();
   await shoot(page, "11-freigabeabzug.png");
+  assert.match(await page.locator("#sheet-content .sheet-account .account-tag").innerText(), /@/u, "release sheet shows target account prominently");
   assert.match(await page.locator("#sheet-content .sheet-tile.yellow .sheet-alt").innerText(), /drei Personen im Bild/u, "yellow alt text must be fully visible");
   assert.equal(await page.locator("#sheet-content button").count(), 1, "sheet has only a close control, no release button");
   process.stdout.write("release sheet alt texts verified\n");
@@ -387,6 +411,34 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.locator("#sheet-content .sheet-caption").waitFor();
   assert.equal(await page.locator("#sheet-content .sheet-issues").count(), 0);
   process.stdout.write("release sheet path verified\n");
+  await page.locator("#sheet-close").click();
+
+  // Everywhere-reachable agent panel: setup text is complete, examples are
+  // executable with the agent's real capabilities (no draft creation).
+  await page.locator("#agent-toggle").click();
+  await page.locator("#agent-content .prompt-card").first().waitFor();
+  await shoot(page, "12-konto-agent.png");
+  assert.equal(await page.locator("#agent-content [data-copy-prompt]").count(), 4);
+  const agentText = await page.locator("#agent-content").innerText();
+  assert.match(agentText, /Installationsanleitung kopieren/u);
+  assert.match(agentText, /SKILL\.md/u);
+  assert.match(agentText, /IGPLAN_AGENT_TOKEN/u);
+  assert.ok(!/Entwurf anlegen/u.test(agentText), "agent examples must not promise draft creation");
+  await page.locator("#agent-close").click();
+  process.stdout.write("agent panel verified\n");
+}
+
+/** Minimal world: one connected account, no drafts at all. */
+function seedEmpty(): Fixture {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-shots-empty-"));
+  const config = resolveConfig({ dataDir: join(dir, "data") });
+  mkdirSync(config.mediaDir, { recursive: true });
+  const db = openDatabase(config.databasePath);
+  const repo = new Repository(db);
+  repo.upsertAccount({
+    id: "acc_main", loginMethod: "instagram_login", externalAccountId: "ig-424242", username: "atelier_beispiel",
+  });
+  return { repo, config, close: () => { db.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
 async function main(browser: Browser): Promise<void> {
@@ -402,6 +454,32 @@ async function main(browser: Browser): Promise<void> {
   } finally {
     await server.close();
     fixture.close();
+  }
+
+  const emptyFixture = seedEmpty();
+  const emptyServer = await startAppServer({ config: emptyFixture.config, repo: emptyFixture.repo, sessionToken: SESSION });
+  try {
+    await page.goto(emptyServer.url);
+    await page.addStyleTag({ content: ".topbar, .account-panel, .global-hint, .decision-panel, .operator-panel, .action-bar { position: static !important; }" });
+    await page.locator("#draft-gallery .gallery-empty strong").waitFor();
+    await shoot(page, "13-leere-galerie.png");
+    assert.match(await page.locator("#draft-gallery .gallery-empty").innerText(), /Noch keine Entwürfe/u);
+    assert.equal(await page.locator("#draft-gallery .gallery-card").count(), 0);
+    assert.match(await page.locator("#account-chip .chip-status").innerText(), /Verbunden/u, "empty gallery still shows connected chip");
+    process.stdout.write("empty gallery verified\n");
+
+    // Server unreachable must be a global hint with retry, never a fake logout.
+    await page.route("**/api/v1/operator", (route) => route.abort());
+    await page.reload();
+    await page.locator("#account-chip.unknown").waitFor();
+    await page.locator("#global-hint:not(.hidden)").waitFor();
+    assert.match(await page.locator("#account-chip").innerText(), /Kontostatus unbekannt/u);
+    assert.match(await page.locator("#global-hint").innerText(), /Erneut versuchen/u);
+    process.stdout.write("server unreachable state verified\n");
+    await page.unroute("**/api/v1/operator");
+  } finally {
+    await emptyServer.close();
+    emptyFixture.close();
   }
 }
 

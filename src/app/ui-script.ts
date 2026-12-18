@@ -7,7 +7,8 @@ import { CORE } from "./ui-script-core.ts";
 import { RENDER } from "./ui-script-render.ts";
 import { DECISIONS } from "./ui-script-decisions.ts";
 import { ARCHIVE } from "./ui-script-archive.ts";
+import { INFRA } from "./ui-script-infra.ts";
 import { VIEWS } from "./ui-script-views.ts";
 import { EVENTS } from "./ui-script-events.ts";
 
-export const CLIENT_SCRIPT = [CORE, RENDER, DECISIONS, ARCHIVE, VIEWS, EVENTS].join("\n");
+export const CLIENT_SCRIPT = [CORE, RENDER, DECISIONS, ARCHIVE, INFRA, VIEWS, EVENTS].join("\n");

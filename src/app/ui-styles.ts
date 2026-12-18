@@ -55,6 +55,42 @@ export const STYLES = `
   .account-row { padding: .3rem 0; border-bottom: 1px solid var(--line); }
   .attention-table tbody tr { background: var(--red-soft); }
 
+  /* persistent account chip, agent panel and retry hint */
+  .account-chip { display: flex; align-items: center; gap: .4rem; border: 1px solid var(--line); border-radius: 999px;
+    background: var(--card); padding: .25rem .55rem .25rem .3rem; font-size: .8rem; cursor: pointer; color: inherit; }
+  .account-chip:hover { border-color: var(--accent); }
+  .chip-avatar { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--muted); color: #fff; font-size: .7rem; font-weight: 700; }
+  .account-chip.ok .chip-avatar { background: #2e7d52; }
+  .chip-name { font-weight: 600; }
+  .chip-status { color: var(--muted); }
+  .account-chip.ok .chip-status { color: #2e7d52; }
+  .chip-caret { color: var(--muted); }
+  .info-panel { position: sticky; top: 58px; z-index: 19; background: var(--card);
+    border-bottom: 1px solid var(--line); padding: .8rem 1.4rem; max-height: 46vh; overflow: auto; }
+  .account-head { display: flex; gap: .8rem; align-items: baseline; flex-wrap: wrap; }
+  .account-detail { border: 1px solid var(--line); border-radius: 10px; padding: .5rem .6rem; margin: .4rem 0; }
+  .cmd-row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: .25rem 0; }
+  .cmd-row code { background: var(--paper); border: 1px solid var(--line); border-radius: 6px;
+    padding: .2rem .4rem; font-size: .76rem; overflow-wrap: anywhere; }
+  .global-hint { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; background: var(--yellow-soft);
+    border-bottom: 1px solid var(--yellow); padding: .5rem 1.4rem; font-size: .85rem; }
+  .hint-symbol { font-weight: 700; }
+  .agent-sheet { width: min(900px, 96vw); max-height: 86vh; overflow: auto; background: var(--card);
+    border-radius: 14px; padding: 1.1rem 1.3rem; box-shadow: 0 18px 50px #0005; }
+  .agent-sheet h4 { margin: .9rem 0 .3rem; }
+  .prompt-card { display: flex; gap: .6rem; align-items: center; justify-content: space-between;
+    border: 1px solid var(--line); border-radius: 8px; padding: .4rem .6rem; margin: .3rem 0; }
+  .prompt-card code { font-size: .8rem; overflow-wrap: anywhere; }
+  .account-tag { display: inline-block; border: 1px solid var(--accent); color: var(--accent);
+    border-radius: 999px; padding: .05rem .45rem; font-size: .78rem; background: var(--accent-soft); }
+  .account-tag.unknown { border-color: var(--line); color: var(--muted); background: none; font-size: .7rem; }
+  .account-tag.prominent { font-size: .95rem; font-weight: 600; padding: .2rem .6rem; }
+  .sheet-account { display: flex; gap: .6rem; align-items: center; background: var(--accent-soft);
+    border: 1px solid var(--accent); border-radius: 8px; padding: .4rem .6rem; margin: .5rem 0; }
+  .gallery-empty { display: grid; gap: .5rem; justify-items: start; padding: 1.2rem; border: 1px dashed var(--line); border-radius: 12px; }
+  .gallery-empty p { margin: 0; max-width: 46rem; }
+
   /* shared decision inbox across all drafts */
   .decision-panel { position: sticky; top: 58px; z-index: 18; background: var(--card);
     border-bottom: 1px solid var(--line); padding: .85rem 1.4rem; max-height: 48vh; overflow: auto; }

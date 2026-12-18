@@ -120,9 +120,8 @@ export const VIEWS = `
   }
 
   function accountName() {
-    const accounts = state.operator ? state.operator.accounts : [];
-    const active = accounts.find((account) => state.draft && account.id === state.draft.accountId);
-    return active ? active.username : "dein_konto";
+    const account = state.draft ? accountById(state.draft.accountId) : null;
+    return account ? account.username : (state.draft && state.draft.accountId ? state.draft.accountId : "Konto unbekannt");
   }
 
   function renderActionBar() {
@@ -152,6 +151,8 @@ export const VIEWS = `
     host.innerHTML = '<div class="sheet-top"><div><h2>Freigabeabzug</h2>' +
       '<p class="muted small">Read-only Zusammenfassung der exakten Fassung – keine Freigabe über diese Oberfläche.</p></div>' +
       '<button class="btn" id="sheet-close">Schließen</button></div>' +
+      '<div class="sheet-account"><span class="muted small">Zielkonto dieses Entwurfs</span>' +
+      accountTag(draft, "prominent") + '</div>' +
       (issues.length ? '<div class="sheet-issues"><strong>Offene Punkte (' + issues.length + ')</strong><ul>' +
         issues.map((point) => '<li>' + esc(point.text) + '</li>').join("") + '</ul></div>' : '') +
       '<div class="sheet-grid">' +

@@ -11,7 +11,7 @@ export const EVENTS = `
     state.drafts = await Promise.all(data.drafts.map(async (draft) => {
       try {
         const full = await api("/api/v1/drafts/" + encodeURIComponent(draft.id));
-        return { ...draft, images: full.images, policy: full.policy };
+        return { ...draft, images: full.images, policy: full.policy, accountId: full.accountId };
       } catch { return { ...draft, images: [] }; }
     }));
     renderGallery();
@@ -156,7 +156,7 @@ export const EVENTS = `
     state.sheetOpen = true;
     $("#approval-sheet").classList.remove("hidden");
     renderSheet();
-    if (!state.operatorLoaded) {
+    if (!state.operatorLoaded && !state.operatorError) {
       api("/api/v1/operator").then((data) => {
         state.operator = data;
         state.operatorLoaded = true;
@@ -178,9 +178,23 @@ export const EVENTS = `
     if (state.operatorLoaded) return;
     try {
       state.operator = await api("/api/v1/operator");
+      const recovered = state.operatorError;
       state.operatorLoaded = true;
+      state.operatorError = false;
+      // A successful load clears the outage hint it caused; a drafts failure keeps it.
+      if (recovered) state.globalError = false;
       renderOperator();
-    } catch (error) { setStatus(error.message, true); }
+      renderAccountChip();
+      renderAccountPanel();
+      if (recovered) renderGlobalHint();
+    } catch (error) {
+      state.operatorError = true;
+      state.globalError = true;
+      renderAccountChip();
+      renderAccountPanel();
+      renderGlobalHint();
+      setStatus(error.message, true);
+    }
   }
 
   async function postComment(kind) {
@@ -263,6 +277,7 @@ export const EVENTS = `
     const el = event.target;
     if (!el || typeof el.closest !== "function") return;
     const button = el.closest("button");
+    if (handleInfraClick(el, button)) return;
     const view = button && button.dataset.view;
     if (view) { switchView(view); return; }
     if (button && button.id === "sheet-open") { openSheet(); return; }
@@ -297,6 +312,8 @@ export const EVENTS = `
       if (open) {
         $("#decision-panel").classList.add("hidden");
         $("#decision-toggle").setAttribute("aria-expanded", "false");
+        closeAccountPanel();
+        closeAgent();
         void loadOperator();
       }
       return;
@@ -308,6 +325,8 @@ export const EVENTS = `
       if (open) {
         $("#operator-panel").classList.add("hidden");
         $("#operator-toggle").setAttribute("aria-expanded", "false");
+        closeAccountPanel();
+        closeAgent();
         void loadDecisions();
       }
       return;
@@ -526,6 +545,13 @@ export const EVENTS = `
     dragAssetId = null;
   });
 
-  void loadDrafts().catch((error) => setStatus(error.message, true));
+  renderAccountChip();
+  renderGlobalHint();
+  void loadOperator();
+  void loadDrafts().catch((error) => {
+    state.globalError = true;
+    renderGlobalHint();
+    setStatus(error.message, true);
+  });
 })();
 `;

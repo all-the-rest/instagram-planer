@@ -27,11 +27,15 @@ ${STYLES}
     <button id="tab-archive" data-view="archive">Archiv</button>
   </nav>
   <div class="topbar-end">
+    <button id="account-chip" class="account-chip pending" aria-expanded="false" aria-controls="account-panel" aria-label="Kontostatus und Kontodetails"></button>
+    <button id="agent-toggle" class="btn ghost" aria-expanded="false" aria-controls="agent-sheet">Agent</button>
     <button id="decision-toggle" class="btn ghost" aria-expanded="false" aria-controls="decision-panel">Entscheidungen <span id="decision-badge" class="badge attention hidden"></span></button>
     <button id="operator-toggle" class="btn ghost" aria-expanded="false" aria-controls="operator-panel">Betrieb <span id="operator-badge" class="badge attention hidden"></span></button>
     <span id="status" class="muted" role="status" aria-live="polite"></span>
   </div>
 </header>
+<div id="global-hint" class="global-hint hidden" role="status" aria-live="polite"></div>
+<section id="account-panel" class="info-panel hidden" aria-label="Kontodetails"><div id="account-panel-content"></div></section>
 <section id="decision-panel" class="decision-panel hidden" aria-label="Entscheidungen über alle Entwürfe">
   <div class="decision-head"><h2>Entscheidungen</h2><span class="muted small">Alle Entwürfe · Vorschläge, Sichtprüfungen, Personen, Konflikte</span></div>
   <div class="decision-filters">
@@ -102,6 +106,7 @@ ${STYLES}
 </main>
 <footer id="action-bar" class="action-bar hidden"><div id="action-content" class="action-content"></div></footer>
 <div id="approval-sheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Freigabeabzug"><div id="sheet-content" class="approval-sheet"></div></div>
+<div id="agent-sheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Mit einem Agenten steuern"><div id="agent-content" class="agent-sheet"></div></div>
 <script>
 ${CLIENT_SCRIPT}
 </script>

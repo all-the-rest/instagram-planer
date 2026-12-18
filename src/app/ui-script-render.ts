@@ -6,8 +6,13 @@ export const RENDER = `
   function renderGallery() {
     const host = $("#draft-gallery");
     if (!host) return;
+    const count = $("#gallery-count");
+    if (count) count.textContent = state.drafts.length + (state.drafts.length === 1 ? " Entwurf" : " Entwürfe");
     if (!state.drafts.length) {
-      host.innerHTML = '<div class="gallery-empty muted">Noch kein Entwurf. Über die CLI oder den OpenCode-Skill anlegen.</div>';
+      host.innerHTML = '<div class="gallery-empty"><strong>Noch keine Entwürfe</strong>' +
+        '<p class="muted">Die Anlage ist derzeit nicht Teil dieser Oberfläche (Ticket #35); es gibt auch keine API-Route dafür.</p>' +
+        '<div class="row"><button class="btn" data-view="archive">Archiv durchsuchen</button>' +
+        '<button class="btn" id="agent-toggle-empty">Mit einem Agenten steuern</button></div></div>';
       return;
     }
     host.innerHTML = state.drafts.map((draft) => {
@@ -22,6 +27,7 @@ export const RENDER = `
         '<span class="gallery-card-body">' +
           '<strong>' + esc(draftTitle(draft)) + '</strong>' +
           '<span class="muted">' + esc(label(LABELS.format, draft.format)) + ' · Rev. ' + esc(draft.revision) + '</span>' +
+          '<span class="muted small">Zielkonto ' + accountTag(draft) + '</span>' +
           '<span class="decision' + (decision.indexOf("offen") >= 0 || decision.indexOf("Blockiert") >= 0 ? ' attention' : '') + '">' + esc(decision) + '</span>' +
         '</span></button>';
     }).join("");
@@ -206,7 +212,8 @@ export const RENDER = `
       '<div class="editor-top"><div><h2 id="draft-title">' + esc(draftTitle(draft)) + '</h2>' +
       '<div class="muted small">' + esc(label(LABELS.format, draft.format)) + ' · Rev. ' + esc(draft.revision) +
       ' · ' + esc(label(LABELS.draftStatus, draft.status)) + ' · aktualisiert ' + esc(ago(draft.updatedAt)) +
-      ' · <span class="tech">#' + esc(draft.id.slice(-8)) + '</span></div></div>' +
+      ' · <span class="tech">#' + esc(draft.id.slice(-8)) + '</span></div>' +
+      '<div class="muted small">Zielkonto ' + accountTag(draft, "prominent") + '</div></div>' +
       '<div class="mode-switch"><span class="muted small">Prüfmodus</span>' +
       modes.map(([key, text]) => '<button class="btn' + (state.reviewMode === key ? ' primary' : '') + '" data-mode="' + key + '" id="mode-' + key + '">' + text + '</button>').join("") +
       (state.reviewMode ? '<button class="btn" id="mode-close">Schließen</button>' : '') + '</div>' +
