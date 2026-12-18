@@ -32,23 +32,41 @@ export interface GraphClient {
 
 export class HttpGraphClient implements GraphClient {
   private readonly baseUrl: string;
-  private readonly accessToken: string;
+  readonly #accessToken: string;
   private readonly fetchFn: typeof fetch;
 
   constructor(baseUrl: string, accessToken: string, fetchFn: typeof fetch = fetch) {
     this.baseUrl = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
-    this.accessToken = accessToken;
+    this.#accessToken = accessToken;
     this.fetchFn = fetchFn;
   }
 
-  async get(path: string, params: Record<string, string> = {}): Promise<GraphPage> {
+  /**
+   * Relative API path to URL. An absolute path (or a protocol-relative one)
+   * would resolve to another host and carry the bearer token there, so only
+   * `/...` paths are accepted.
+   */
+  private urlFor(path: string): URL {
+    if (!path.startsWith("/") || path.startsWith("//")) {
+      throw new AppError(ERROR_CODES.validation, "graph path must be a relative API path");
+    }
     const url = new URL(path.replace(/^\/+/, ""), this.baseUrl);
+    // WHATWG URL normalizes tabs and backslashes, so a crafted path component
+    // can still escape to another host: pin the origin after parsing.
+    if (url.origin !== new URL(this.baseUrl).origin) {
+      throw new AppError(ERROR_CODES.validation, "graph path must stay on the Graph host");
+    }
+    return url;
+  }
+
+  async get(path: string, params: Record<string, string> = {}): Promise<GraphPage> {
+    const url = this.urlFor(path);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
     let response: Response;
     try {
       // No redirects: a redirect could move the token-carrying request elsewhere.
       response = await this.fetchFn(url, {
-        headers: { authorization: `Bearer ${this.accessToken}`, accept: "application/json" },
+        headers: { authorization: `Bearer ${this.#accessToken}`, accept: "application/json" },
         redirect: "error",
       });
     } catch {
@@ -65,14 +83,14 @@ export class HttpGraphClient implements GraphClient {
   async post(path: string, form: Record<string, string>): Promise<Record<string, unknown>> {
     // Deliberately no query params: neither the token nor any form value is
     // ever copied into the URL (URLs can end up in logs and redirect targets).
-    const url = new URL(path.replace(/^\/+/, ""), this.baseUrl);
+    const url = this.urlFor(path);
     const body = new URLSearchParams(form).toString();
     let response: Response;
     try {
       response = await this.fetchFn(url, {
         method: "POST",
         headers: {
-          authorization: `Bearer ${this.accessToken}`,
+          authorization: `Bearer ${this.#accessToken}`,
           accept: "application/json",
           "content-type": "application/x-www-form-urlencoded",
         },

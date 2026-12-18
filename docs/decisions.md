@@ -59,12 +59,13 @@
 - **Delivery ledger (decided target architecture, staged):** `publish_targets`
   is decided to be the authoritative record for delivery (one row per
   destination and approved revision: Instagram and/or Facebook Page).
-  Increment 1 (this model) adds only the store, the emergency-stop coverage and
-  the operator view – there is no job↔target link yet and no production code
-  creates targets. Increment 2 introduces the link when it moves execution
-  onto target rows, one execution per target; from then on `publish_jobs` is
-  legacy/derived. Until then, a delivery decision is never stored as two
-  independent truths because targets are not yet written in production.
+  Increment 1 added the store, the emergency-stop coverage and the operator
+  view. Increment 2 moves execution onto target rows (one execution per
+  target) while the job path still exists: the scheduler enforces one delivery
+  authority per draft (see below), so a delivery decision is never executed
+  twice. The full job↔target link – `publish_jobs` derived from targets – is a
+  later slice; until then jobs and targets stay separate rows with the
+  scheduler precedence rule as the bridge.
 - **State mapping** (target ↔ job): `planned` = prepared, not yet approved
   (never in the due list),
   `approved` ≈ `scheduled`/approved, `publishing` ≈ `publishing`,
@@ -93,15 +94,19 @@
   binds a cited approval to draft, revision, account and media hashes, but the
   approval gate itself (signature and active-approval check) is enforced by
   the pipeline before leasing, exactly as `verifyApproval` does for jobs.
-  State changes are not lease-gated at the store layer (same as `updateJob`);
-  the increment-2 executor must hold the lease. A `needs_reconcile` target is
-  resolved by a human setting it back to `approved` (retry) or `published`
-  (outcome confirmed); a dedicated reconcile routine is increment-2 work.
+  `setPublishTargetState` accepts an optional lease fence: the executor
+  always passes it, while human actions (retry/confirm) do not. A
+  `needs_reconcile` target is resolved by a human confirming it as
+  `published`; setting it back to `approved` never clears its guards, so it
+  can only proceed when no publish was attempted (otherwise a fresh approval
+  is needed). A dedicated reconcile routine is increment-2 work.
 - Only the draft's current `approved_revision` is due or leasable: older
   target revisions stay as history but can never execute again. The same
   guard applies to lease renewal.
 - Stop-all parks `planned`/`approved`/`publishing` targets only. A `failed`
-  target stays parked for a human retry decision, exactly like a failed job.
+  target stays parked for a human retry decision, exactly like a failed job,
+  and appears in the operator overview's attention list beside `missed` and
+  `needs_reconcile`.
 - A terminal target (published/cancelled/missed) is never revived; retrying
   the same destination and revision needs a new draft revision/approval.
   Rebinding an approval on the same row is increment-2 work.
@@ -115,6 +120,62 @@
   photo, feed carousel and story with realistic preview overlays; media
   delivery for both targets goes through the short-lived tunnel URL (one code
   path).
+
+- **Target pipeline contract (#29 increment 2):** `runPublishTarget` verifies
+  the signed approval and its binding (draft, revision, account, media hashes)
+  BEFORE any lease or Graph call, then claims the lease with the store CAS.
+  It re-evaluates export hashes, the policy gate and rights at run time, and
+  persists an intent (attempt flag) before every publish POST; container ids
+  are persisted after their creation POST (a crash can leave an orphan
+  container, never an unrecorded publish). A clear pre-publish failure becomes
+  `failed`; an ambiguous outcome becomes `needs_reconcile` and is never
+  retried automatically. Collected warnings are kept in
+  `steps_json.warnings`; `container_id` stays unused because `steps_json` is
+  the complete container record (drop it in a later migration), and archive
+  feedback for target publishes is a later increment. Parking a target from
+  outside its lease (`failed`/`missed`) is lease-aware (`parkPublishTarget`)
+  and only touches not-yet-sent rows (`planned`/`approved`/`failed`): a
+  concurrent publisher is never overwritten, and an in-flight or uncertain
+  outcome is never hidden behind a terminal state. A human setting a
+  `failed` target back to `approved` (with no active lease) clears the attempt
+  guards and containers only when nothing was published; with published
+  evidence (e.g. a story page) the guards stay and the run resumes. A
+  `needs_reconcile` retry never re-arms: uncertainty is resolved by
+  confirming the post or by a fresh approval.
+- **Platform scope of increment 2:** Instagram supports feed, carousel and
+  story through the shared container phase (the same double-publish guards as
+  jobs). Facebook Page supports single-photo feed posts; other formats fail
+  closed with an explicit message until they are implemented.
+- **One delivery authority per draft (increment 2, first slice):** while both
+  paths exist, the scheduler enforces that a draft with a live publish target
+  never delivers through its job. Live means: not `cancelled`, not `planned`
+  (a planned target has no delivery path yet), and approved for the draft's
+  current revision. A pending job is parked as `stopped` (never an in-flight
+  one), and a target is not run while any of the draft's jobs is
+  `publishing`/`status_unknown` (lease or not) or holds recorded published
+  evidence; an Instagram target is also not run when the job already
+  published the same revision. The authority is draft-wide while delivery is
+  platform-scoped, so a Facebook-only target also suppresses an Instagram
+  job; that is intentional for the transition slice. The store lease CAS
+  refuses an in-flight job's draft as a backstop, but the rule itself lives
+  in the scheduler, so direct library callers of both pipelines are not
+  covered. The full job↔target link (jobs derived from targets) remains a
+  later slice.
+- The destination external id is operator-set and not cross-checked against
+  the account's `external_account_id`; the approval binds the internal
+  account. A cross-check belongs to the multi-account slice.
+- The scheduler lock is heartbeated (`touch`) at every processed item, so a
+  pass that runs longer than the staleness window keeps its lock while a
+  crashed pass stops renewing and becomes stale. A single item that polls
+  longer than the window can still let a second pass start; the per-target
+  lease (not the lock) is what prevents double publishing.
+- **Caption overrides fail closed:** an override that differs from the draft
+  caption is refused at publish time, because the signed approval covers the
+  draft caption only. Overrides need their own approval binding in a later
+  increment; until then the draft caption is approved again instead.
+- **One social rights use case:** the rights model has `instagram` as its only
+  social use case, so Facebook Page targets are evaluated under it until a
+  separate use case exists.
 
 ## Open points to resolve during implementation (tracked in issues)
 

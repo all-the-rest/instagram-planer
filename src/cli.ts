@@ -23,6 +23,7 @@ import {
   disconnectAccount,
   listAccountsWithStatus,
   refreshAccount,
+  resolvePageToken,
   switchAccount,
 } from "./accounts/service.ts";
 import {
@@ -39,7 +40,8 @@ import { ingestFile, revalidateAsset, type IngestOutcome } from "./ingest/ingest
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
 import { checkDraftOffline, exportDraft, simulateDraft } from "./export/offline.ts";
 import { openOAuthTunnel, OpenTunnelProvider, type OAuthTunnel } from "./transport/tunnel.ts";
-import { nextDue, runDueJobs } from "./scheduler/run-due.ts";
+import { runPublishTarget } from "./publish/target-pipeline.ts";
+import { nextDue, nextDueTarget, runDueJobs } from "./scheduler/run-due.ts";
 
 const USAGE = `Usage: igplan <command> [options]
 
@@ -89,12 +91,14 @@ Commands
                                   only when run in the same process as the server
                                   (a CLI invocation has no live routes)
   run-due [--json] [--tolerance-minutes <n>] [--once]
-                                   Publish due approved jobs, mark late runs as
-                                   missed (one pass; --once is the default —
-                                   continuous triggering is launchd's job)
-  next-due [--json]              Show the earliest approved/scheduled job
+                                   Publish due approved jobs and publish targets,
+                                   mark late runs as missed (one pass; --once is
+                                   the default — continuous triggering is
+                                   launchd's job)
+  next-due [--json]              Show the earliest approved/scheduled job and target
   status                         Print the operator overview as JSON
-                                   (includes attention, nextDue, scheduleWarnings)
+                                   (includes attention, nextDue, nextDueTarget,
+                                   scheduleWarnings)
   archive link-manual --article <id> --media <id>
                                  Link a manual post in the archive (never verified published)
   tunnel remove-profile           Remove this tool's dedicated OpenTunnel profile (never foreign)
@@ -131,7 +135,8 @@ serve environment (values are operator secrets, never logged)
   IGPLAN_AGENT_TOKENS      JSON object mapping bearer tokens to capability arrays;
                            takes precedence over IGPLAN_AGENT_TOKEN
   IGPLAN_IG_USER_ID        Meta IG user id; enable sync with the next variable
-  IGPLAN_META_ACCESS_TOKEN Meta Graph access token (requires IGPLAN_IG_USER_ID)
+  IGPLAN_META_ACCESS_TOKEN Meta Graph access token (jobs also need
+                           IGPLAN_IG_USER_ID; Page targets do not)
   IGPLAN_ACCOUNT_ID        Account id for sync (default "default")
 `;
 
@@ -864,7 +869,7 @@ async function main(argv: string[]): Promise<number> {
         const result = await stopAll(new Repository(db));
         process.stdout.write(json
           ? `${JSON.stringify(result)}\n`
-          : `stopped ${result.jobsStopped} job(s), ${result.sessionsStopped} image session(s) in this process\n`);
+          : `stopped ${result.jobsStopped} job(s), ${result.targetsStopped} target(s), ${result.sessionsStopped} image session(s) in this process\n`);
       } finally {
         db.close();
       }
@@ -890,14 +895,16 @@ async function main(argv: string[]): Promise<number> {
       // reports warnings, but skips due jobs.
       const igUserId = process.env["IGPLAN_IG_USER_ID"];
       const metaToken = process.env["IGPLAN_META_ACCESS_TOKEN"];
-      const hasCredentials = igUserId !== undefined && metaToken !== undefined;
+      const hasToken = metaToken !== undefined;
       const db = openDatabase(config.databasePath);
       try {
         const repo = new Repository(db);
         // Tunnel + first external transfer are consequential. Gate before
         // constructing any graph client: only the scheduler library stays
         // non-interactive, this CLI boundary requires both grants (sticky).
-        if (hasCredentials && igUserId !== undefined && metaToken !== undefined) {
+        // A token alone does no work when no job can run and no target is due.
+        const dueTargets = repo.listDuePublishTargets(new Date().toISOString()).length;
+        if (hasToken && (igUserId !== undefined || dueTargets > 0)) {
           const consentOptions = {
             confirmed: args.flags.get("yes") === true,
             interactive: process.stdin.isTTY === true,
@@ -906,14 +913,48 @@ async function main(argv: string[]): Promise<number> {
           await requireConsent(repo, "start_tunnel", consentOptions);
           await requireConsent(repo, "first_external_transfer", consentOptions);
         }
-        const graph = hasCredentials && metaToken !== undefined
-          ? new HttpGraphClient(GRAPH_API_BASE, metaToken)
-          : undefined;
+        const graph = metaToken === undefined ? undefined : new HttpGraphClient(GRAPH_API_BASE, metaToken);
+        const tunnelProvider = graph === undefined ? undefined : new OpenTunnelProvider();
+        // One Page-token lookup per Page per pass; the token stays in memory
+        // and is never printed, logged or persisted.
+        const pageClients = new Map<string, HttpGraphClient>();
+        const graphFor = async (target: { platform: string; targetExternalId: string }): Promise<HttpGraphClient> => {
+          if (target.platform === "instagram") {
+            if (graph === undefined) throw new AppError(ERROR_CODES.unavailable, "no Meta credentials");
+            return graph;
+          }
+          // Fail closed: a third platform must not silently get a Page token.
+          if (target.platform !== "facebook_page") {
+            throw new AppError(ERROR_CODES.validation, `unsupported target platform: ${target.platform}`);
+          }
+          const cached = pageClients.get(target.targetExternalId);
+          if (cached !== undefined) return cached;
+          if (metaToken === undefined) throw new AppError(ERROR_CODES.unavailable, "no Meta credentials");
+          const pageToken = await resolvePageToken(metaToken, target.targetExternalId);
+          if (pageToken === null) {
+            throw new AppError(
+              ERROR_CODES.notFound,
+              `no Page token for ${target.targetExternalId}: assign the Page asset to the system user (issue #29)`,
+            );
+          }
+          const client = new HttpGraphClient(GRAPH_API_BASE, pageToken);
+          pageClients.set(target.targetExternalId, client);
+          return client;
+        };
         const result = await runDueJobs({
           repo,
           config,
           ...(graph === undefined || igUserId === undefined ? {} : { graph, igUserId }),
-          ...(graph === undefined ? {} : { tunnelProvider: new OpenTunnelProvider() }),
+          ...(tunnelProvider === undefined ? {} : { tunnelProvider }),
+          ...(graph === undefined || tunnelProvider === undefined ? {} : {
+            runTarget: (targetId: string, owner: string) => runPublishTarget(targetId, {
+              repo,
+              config,
+              graphFor,
+              tunnelProvider,
+              leaseOwner: owner,
+            }),
+          }),
           accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",
           ...(toleranceMs === undefined ? {} : { toleranceMs }),
         });
@@ -921,11 +962,14 @@ async function main(argv: string[]): Promise<number> {
           process.stdout.write(`${JSON.stringify(result)}\n`);
         } else {
           process.stdout.write(
-            `run-due ${result.startedAt}: ran ${result.ran.length}, missed ${result.missed.length}, skipped ${result.skipped.length}\n`,
+            `run-due ${result.startedAt}: ran ${result.ran.length}, missed ${result.missed.length}, skipped ${result.skipped.length}; targets ran ${result.targets.ran.length}, missed ${result.targets.missed.length}, skipped ${result.targets.skipped.length}\n`,
           );
           for (const entry of result.ran) process.stdout.write(`ran ${entry.jobId} ${entry.outcome}\n`);
           for (const entry of result.missed) process.stdout.write(`missed ${entry.jobId} ${entry.action}\n`);
           for (const entry of result.skipped) process.stdout.write(`skipped ${entry.jobId} ${entry.reason}\n`);
+          for (const entry of result.targets.ran) process.stdout.write(`target ran ${entry.targetId} ${entry.outcome}\n`);
+          for (const entry of result.targets.missed) process.stdout.write(`target missed ${entry.targetId} ${entry.action}\n`);
+          for (const entry of result.targets.skipped) process.stdout.write(`target skipped ${entry.targetId} ${entry.reason}\n`);
           for (const entry of result.scheduleWarnings) process.stdout.write(`warning ${entry.jobId} ${entry.warning}\n`);
         }
       } finally {
@@ -939,10 +983,16 @@ async function main(argv: string[]): Promise<number> {
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);
       try {
-        const due = nextDue(new Repository(db), new Date());
-        if (json) process.stdout.write(`${JSON.stringify(due)}\n`);
-        else if (due === null) process.stdout.write("no scheduled jobs\n");
-        else process.stdout.write(`${due.jobId} ${due.scheduledUtc ?? "now"} in ${Math.round(due.inMs / 1000)}s\n`);
+        const repo = new Repository(db);
+        const due = nextDue(repo, new Date());
+        const dueTarget = nextDueTarget(repo, new Date());
+        if (json) process.stdout.write(`${JSON.stringify({ job: due, target: dueTarget })}\n`);
+        else {
+          if (due === null) process.stdout.write("no scheduled jobs\n");
+          else process.stdout.write(`${due.jobId} ${due.scheduledUtc ?? "now"} in ${Math.round(due.inMs / 1000)}s\n`);
+          if (dueTarget === null) process.stdout.write("no scheduled targets\n");
+          else process.stdout.write(`target ${dueTarget.targetId} ${dueTarget.platform} ${dueTarget.dueAt ?? "now"} in ${Math.round(dueTarget.inMs / 1000)}s\n`);
+        }
       } finally {
         db.close();
       }
@@ -965,6 +1015,7 @@ async function main(argv: string[]): Promise<number> {
         process.stdout.write(`${JSON.stringify({
           ...operatorOverview(repo),
           nextDue: nextDue(repo, new Date()),
+          nextDueTarget: nextDueTarget(repo, new Date()),
           scheduleWarnings: scheduleWarningsForJobs,
         })}\n`);
       } finally {

@@ -8,6 +8,7 @@
  */
 
 import {
+  PUBLISH_TARGET_ATTENTION_STATES,
   PUBLISH_TARGET_STOPPABLE_STATES,
   type Repository,
 } from "../store/repository.ts";
@@ -23,8 +24,8 @@ const STOPPABLE_JOB_STATES = ["approved", "scheduled", "publishing", "status_unk
 const OPEN_JOB_STATES = [...STOPPABLE_JOB_STATES, "manual_finish"];
 /** Terminal/unresolved states that require a human decision (never auto-resumed). */
 const ATTENTION_JOB_STATES = ["missed", "status_unknown"];
-/** Target counterparts: an uncertain outcome or a missed run needs a human. */
-const ATTENTION_TARGET_STATES: readonly string[] = ["missed", "needs_reconcile"];
+/** Target counterparts: an uncertain outcome, a failed attempt or a missed run needs a human. */
+const ATTENTION_TARGET_STATES: readonly string[] = PUBLISH_TARGET_ATTENTION_STATES;
 
 export interface StopAllResult {
   jobsStopped: number;
@@ -60,7 +61,7 @@ export interface OperatorOverview {
   targets: {
     id: string; draftId: string; platform: string; state: string; dueAt: string | null;
   }[];
-  /** Uncertain targets awaiting a human reconcile, like attention jobs. */
+  /** Targets awaiting a human (uncertain, failed or missed), like attention jobs. */
   targetAttention: {
     id: string; draftId: string; platform: string; state: string;
     error: string | null; updatedAt: string;

@@ -79,11 +79,11 @@ $ pnpm cli export --draft dr_demo001 --data-dir <DEMO_DIR>/data
 exported 1 file(s) to <DEMO_DIR>/data/exports/dr_demo001-r1
 
 $ pnpm cli run-due --data-dir <DEMO_DIR>/data
-run-due 2026-12-17T12:21:01.716Z: ran 0, missed 0, skipped 1
+run-due 2026-12-17T12:21:01.716Z: ran 0, missed 0, skipped 1; targets ran 0, missed 0, skipped 0
 skipped pj_d82306a0-a2d8-4bbf-8825-ba38aaba2c2a no Meta credentials (issue #9)
 
 $ pnpm cli stop-all --data-dir <DEMO_DIR>/data
-stopped 1 job(s), 0 image session(s) in this process
+stopped 1 job(s), 0 target(s), 0 image session(s) in this process
 ```
 
 The red file was blocked before any metadata read, so it never enters the

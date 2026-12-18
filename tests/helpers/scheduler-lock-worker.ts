@@ -18,7 +18,7 @@ if (dataDir === undefined || logPath === undefined) {
 const holdMs = Number(process.env["IGPLAN_LOCK_HOLD_MS"] ?? "250");
 
 try {
-  const release = acquireSchedulerLock(dataDir);
+  const { release } = acquireSchedulerLock(dataDir);
   appendFileSync(logPath, `start ${process.pid}\n`);
   await new Promise<void>((resolveHold) => setTimeout(resolveHold, Number.isFinite(holdMs) ? holdMs : 250));
   appendFileSync(logPath, `end ${process.pid}\n`);

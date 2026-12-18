@@ -1,5 +1,6 @@
 import { newId, newPrefixedId } from "../core/ids.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
+import { emptySteps, hasPublishedEvidence, loadStepsFromJson } from "./publish-steps.ts";
 import type { ExternalProcessing, RightsStatus, RightsView } from "../policy/rights.ts";
 import { PUBLISH_TARGET_PLATFORMS, PUBLISH_TARGET_STATES } from "./schema.ts";
 import type { Database } from "./db.ts";
@@ -169,6 +170,14 @@ export const PUBLISH_TARGET_RESUMABLE_STATES = [
   "approved", "publishing", "failed",
 ] as const satisfies readonly PublishTargetState[];
 /**
+ * Targets needing a human: an uncertain outcome, a failed attempt or a missed
+ * run. This is the operator-overview vocabulary; `run-due` additionally
+ * reports `publishing` leftovers for parity with jobs (a live pass is not
+ * "attention"). The partition test asserts this exact set.
+ */
+export const PUBLISH_TARGET_ATTENTION_STATES = ["missed", "needs_reconcile", "failed"] as const;
+
+/**
  * States stop-all locks. Explicit, never derived: `needs_reconcile` must stay
  * reconcilable and `failed` is left for a human retry decision, exactly like
  * failed jobs. The partition test asserts this exact set.
@@ -202,6 +211,11 @@ export interface PublishTarget {
   needsReconcile: boolean;
   leaseOwner: string | null;
   leaseUntil: string | null;
+  /**
+   * Publish progress (PublishSteps JSON); written under the lease, plus the
+   * explicit human retry re-arm (`failed -> approved` with no evidence).
+   */
+  stepsJson: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -454,6 +468,7 @@ function publishTargetFrom(row: Row): PublishTarget {
     needsReconcile: num(row, "needs_reconcile") === 1,
     leaseOwner: optStr(row, "lease_owner"),
     leaseUntil: optStr(row, "lease_until"),
+    stepsJson: str(row, "steps_json"),
     createdAt: str(row, "created_at"),
     updatedAt: str(row, "updated_at"),
   };
@@ -1789,6 +1804,26 @@ export class Repository {
   }
 
   /**
+   * Stop a still-pending job (scheduler precedence). Unlike stopJob it never
+   * touches an in-flight one: a job that just started publishing keeps its
+   * lease and its possible post, so a target must wait for it instead.
+   */
+  stopPendingJob(id: string): PublishJob {
+    return this.transaction(() => {
+      const job = this.getJob(id);
+      if (job.state !== "approved" && job.state !== "scheduled") return job;
+      const result = this.db
+        .prepare(
+          `UPDATE publish_jobs SET state = 'stopped', lease_owner = NULL, lease_until = NULL, updated_at = ?
+           WHERE id = ? AND state IN ('approved','scheduled')`,
+        )
+        .run(now(), id);
+      if (Number(result.changes) === 1) this.addEvent(job.draftId, "job.stopped", { jobId: id }, null);
+      return this.getJob(id);
+    });
+  }
+
+  /**
    * Terminal state for a scheduled run that was detected too late. Only a
    * still-due job can become `missed` (anything else is a conflict); the lease
    * is cleared, the reason is recorded and the old approval is DETACHED in one
@@ -1834,6 +1869,7 @@ export class Repository {
       error: string | null;
       attempts: number;
     }>,
+    options: { leaseOwner?: string } = {},
   ): PublishJob {
     const columns: string[] = [];
     const values: (string | number | null)[] = [];
@@ -1856,9 +1892,13 @@ export class Repository {
       }
     }
     if (columns.length > 0) {
-      this.db
-        .prepare(`UPDATE publish_jobs SET ${columns.join(", ")}, updated_at = ? WHERE id = ?`)
-        .run(...values, now(), id);
+      const fence = options.leaseOwner;
+      const result = this.db
+        .prepare(`UPDATE publish_jobs SET ${columns.join(", ")}, updated_at = ? WHERE id = ?${fence === undefined ? "" : " AND lease_owner = ?"}`)
+        .run(...values, now(), id, ...(fence === undefined ? [] : [fence]));
+      if (fence !== undefined && Number(result.changes) !== 1) {
+        throw new AppError(ERROR_CODES.conflict, "publish job lease was lost; state not written", { jobId: id });
+      }
     }
     return this.getJob(id);
   }
@@ -1869,7 +1909,7 @@ export class Repository {
    * supported). Returns true only for the caller that set the flag first;
    * the pipeline owns the meaning of each flag (e.g. publish attempts).
    */
-  claimStepFlag(jobId: string, flagPath: string): boolean {
+  claimStepFlag(jobId: string, flagPath: string, owner: string): boolean {
     const segments = flagPathSegments(flagPath);
     return this.transaction(() => {
       const row = this.db.prepare("SELECT steps_json FROM publish_jobs WHERE id = ?").get(jobId);
@@ -1883,11 +1923,23 @@ export class Repository {
       if (!isJsonObject(parsed)) throw new AppError(ERROR_CODES.internal, "job steps are not an object");
       if (readStepFlag(parsed, segments)) return false;
       writeStepFlag(parsed, segments);
-      this.db
-        .prepare("UPDATE publish_jobs SET steps_json = ?, updated_at = ? WHERE id = ?")
-        .run(JSON.stringify(parsed), now(), jobId);
-      return true;
+      const result = this.db
+        .prepare("UPDATE publish_jobs SET steps_json = ?, updated_at = ? WHERE id = ? AND lease_owner = ?")
+        .run(JSON.stringify(parsed), now(), jobId, owner);
+      return Number(result.changes) === 1;
     });
+  }
+
+  /**
+   * Persist job publish steps only while this owner holds the lease. Lost
+   * ownership is reported, never overwritten (the target path does the same
+   * through updatePublishTargetProgress).
+   */
+  updateJobProgress(jobId: string, owner: string, stepsJson: string): boolean {
+    const result = this.db
+      .prepare("UPDATE publish_jobs SET steps_json = ?, updated_at = ? WHERE id = ? AND lease_owner = ?")
+      .run(stepsJson, now(), jobId, owner);
+    return Number(result.changes) === 1;
   }
 
   listDueJobs(nowUtc: string): PublishJob[] {
@@ -2077,7 +2129,9 @@ export class Repository {
       lastError?: string | null;
       needsReconcile?: boolean;
       attempts?: number;
+      stepsJson?: string;
     } = {},
+    options: { leaseOwner?: string } = {},
   ): PublishTarget {
     if (!PUBLISH_TARGET_STATES.includes(state)) {
       throw new AppError(ERROR_CODES.validation, `unknown publish target state: ${String(state)}`);
@@ -2093,6 +2147,7 @@ export class Repository {
     }
     return this.transaction(() => {
       const current = this.getPublishTarget(id);
+      const timestamp = now();
       if (
         (PUBLISH_TARGET_TERMINAL_STATES as readonly string[]).includes(current.state) &&
         state !== current.state
@@ -2106,7 +2161,7 @@ export class Repository {
       if (current.state === "needs_reconcile" && !["needs_reconcile", "approved", "published"].includes(state)) {
         throw new AppError(
           ERROR_CODES.validation,
-          `publish target ${id} is needs_reconcile; resolve it to approved (retry) or published (confirmed)`,
+          `publish target ${id} is needs_reconcile; confirm it as published or create a fresh approval (a retry keeps its guards)`,
         );
       }
       // A published row always carries its publication time.
@@ -2120,6 +2175,7 @@ export class Repository {
         publishedAt: "published_at",
         lastError: "last_error",
         attempts: "attempts",
+        stepsJson: "steps_json",
       };
       const columns = ["state = ?"];
       const values: (string | number | null)[] = [state];
@@ -2136,11 +2192,30 @@ export class Repository {
         columns.push("lease_owner = NULL", "lease_until = NULL");
       }
       columns.push("updated_at = ?");
-      values.push(now(), id);
+      values.push(timestamp, id);
+      const fence = options.leaseOwner;
       const result = this.db
-        .prepare(`UPDATE publish_targets SET ${columns.join(", ")} WHERE id = ?`)
-        .run(...values);
-      if (Number(result.changes) !== 1) throw new AppError(ERROR_CODES.notFound, `publish target not found: ${id}`);
+        .prepare(`UPDATE publish_targets SET ${columns.join(", ")} WHERE id = ?${fence === undefined ? "" : " AND lease_owner = ?"}`)
+        .run(...values, ...(fence === undefined ? [] : [fence]));
+      if (Number(result.changes) !== 1) {
+        if (fence !== undefined) {
+          // The fencing token no longer matches: a newer owner is in charge.
+          throw new AppError(ERROR_CODES.conflict, "publish target lease was lost; state not written", { targetId: id });
+        }
+        throw new AppError(ERROR_CODES.notFound, `publish target not found: ${id}`);
+      }
+      const activeLease = current.leaseOwner !== null &&
+        (current.leaseUntil === null || current.leaseUntil >= timestamp);
+      if (state === "approved" && current.state === "failed" && !activeLease &&
+          current.postId === null && !hasPublishedEvidence(current.stepsJson)) {
+        // A retry starts fresh only when nothing was attempted or published;
+        // the predicate and the shape come from the shared contract module.
+        const steps = loadStepsFromJson(current.stepsJson);
+        steps.publishAttempts = {};
+        steps.publishedMediaIds = [];
+        steps.containers = emptySteps().containers;
+        this.db.prepare("UPDATE publish_targets SET steps_json = ? WHERE id = ?").run(JSON.stringify(steps), id);
+      }
       return this.getPublishTarget(id);
     });
   }
@@ -2160,9 +2235,15 @@ export class Repository {
              SELECT 1 FROM drafts d
              WHERE d.id = publish_targets.draft_id AND d.approved_revision = publish_targets.approved_revision
            )
+           AND NOT EXISTS (
+             SELECT 1 FROM publish_jobs j
+             WHERE j.draft_id = publish_targets.draft_id
+               AND (j.state IN ('publishing','status_unknown')
+                 OR (j.lease_owner IS NOT NULL AND j.lease_until IS NOT NULL AND j.lease_until >= ?))
+           )
            AND (lease_until IS NULL OR lease_until < ? OR lease_owner = ?)`,
       )
-      .run(owner, until, timestamp.toISOString(), id, timestamp.toISOString(), owner);
+      .run(owner, until, timestamp.toISOString(), id, timestamp.toISOString(), timestamp.toISOString(), owner);
     return Number(result.changes) === 1;
   }
 
@@ -2171,7 +2252,7 @@ export class Repository {
    * unpublished and the draft's approved revision has not moved on.
    */
   renewPublishTargetLease(id: string, owner: string, leaseMs: number): boolean {
-    const until = new Date(Date.now() + leaseMs).toISOString();
+    const until = new Date(Date.parse(now()) + leaseMs).toISOString();
     const result = this.db
       .prepare(
         `UPDATE publish_targets SET lease_until = ?
@@ -2185,12 +2266,97 @@ export class Repository {
     return Number(result.changes) === 1;
   }
 
+  /**
+   * Persist publish progress only while this owner holds the lease and the
+   * target is still resumable. Lost ownership is reported, never overwritten.
+   */
+  updatePublishTargetProgress(id: string, owner: string, stepsJson: string): boolean {
+    const result = this.db
+      .prepare(
+        `UPDATE publish_targets SET steps_json = ?, updated_at = ?
+         WHERE id = ? AND lease_owner = ? AND state IN (${RESUMABLE_TARGET_STATE_SQL}) AND published_at IS NULL`,
+      )
+      .run(stepsJson, now(), id, owner);
+    return Number(result.changes) === 1;
+  }
+
   /** Release a lease this owner holds (no-op when it already expired or moved). */
   releasePublishTargetLease(id: string, owner: string): boolean {
     const result = this.db
       .prepare("UPDATE publish_targets SET lease_owner = NULL, lease_until = NULL WHERE id = ? AND lease_owner = ?")
       .run(id, owner);
     return Number(result.changes) === 1;
+  }
+
+  /**
+   * Park a target as `failed` or `missed` only when no other owner holds an
+   * active lease: a concurrent publisher's state is never overwritten, and a
+   * possible post can never become blindly leasable. Only not-yet-sent rows
+   * are parked: an in-flight `publishing` row or an uncertain
+   * `needs_reconcile` outcome is resolved by its owner or a human, never
+   * hidden behind a terminal state. Returns null when nothing was parked.
+   */
+  parkPublishTarget(id: string, state: "failed" | "missed", lastError: string, owner = ""): PublishTarget | null {
+    return this.transaction(() => {
+      const before = this.getPublishTarget(id);
+      const timestamp = now();
+      const result = this.db
+        .prepare(
+          `UPDATE publish_targets SET state = ?, needs_reconcile = 0, last_error = ?,
+             lease_owner = NULL, lease_until = NULL, updated_at = ?
+           WHERE id = ? AND state IN ('planned','approved','failed')
+             AND (lease_owner IS NULL OR lease_owner = ? OR (lease_until IS NOT NULL AND lease_until < ?))`,
+        )
+        .run(state, lastError, timestamp, id, owner, timestamp);
+      if (Number(result.changes) !== 1) return null;
+      this.addEvent(before.draftId, "target.parked", { targetId: id, state, previousState: before.state }, null);
+      return this.getPublishTarget(id);
+    });
+  }
+
+  /**
+   * Earliest approved target of a draft's current approved revision, for the
+   * operator overview. A NULL due time means "due immediately", or at the
+   * approval's schedule instant when the approval has one.
+   */
+  firstPendingPublishTarget(): PublishTarget | null {
+    const row = this.db
+      .prepare(
+        `SELECT t.id FROM publish_targets t
+         JOIN drafts d ON d.id = t.draft_id
+         LEFT JOIN approvals a ON a.id = t.approval_id
+         WHERE t.state = 'approved' AND t.published_at IS NULL
+           AND t.approved_revision = d.approved_revision
+           AND (t.due_at IS NULL OR a.schedule_utc IS NULL OR t.due_at >= a.schedule_utc)
+         ORDER BY COALESCE(t.due_at, a.schedule_utc) IS NOT NULL,
+           COALESCE(t.due_at, a.schedule_utc) ASC, t.rowid ASC LIMIT 1`,
+      )
+      .get();
+    return row ? this.getPublishTarget(str(row as Row, "id")) : null;
+  }
+
+  /**
+   * Claim one publish-attempt flag for a target: read, check and write happen
+   * in one transaction under the lease CAS, so a crash-restart can never
+   * observe a half-claimed flag.
+   */
+  claimPublishTargetAttempt(id: string, owner: string, flag: string): boolean {
+    if (flag === "" || ["__proto__", "constructor", "prototype"].includes(flag)) {
+      throw new AppError(ERROR_CODES.validation, "invalid publish attempt key");
+    }
+    return this.transaction(() => {
+      const steps = loadStepsFromJson(this.getPublishTarget(id).stepsJson);
+      const attempts = steps.publishAttempts;
+      if (attempts[flag] === true) return false;
+      attempts[flag] = true;
+      const result = this.db
+        .prepare(
+          `UPDATE publish_targets SET steps_json = ?, updated_at = ?
+           WHERE id = ? AND lease_owner = ? AND state IN (${RESUMABLE_TARGET_STATE_SQL}) AND published_at IS NULL`,
+        )
+        .run(JSON.stringify(steps), now(), id, owner);
+      return Number(result.changes) === 1;
+    });
   }
 
   /**
@@ -2220,18 +2386,23 @@ export class Repository {
 
   /**
    * Approved targets whose due time has passed, soonest first. A NULL due time
-   * means "due immediately", matching the job semantics (`scheduled_utc`).
+   * means "due immediately", matching the job semantics (`scheduled_utc`); an
+   * approved schedule is always an additional lower bound.
    */
   listDuePublishTargets(nowUtc: string): PublishTarget[] {
     const rows = this.db
       .prepare(
-        `SELECT t.id FROM publish_targets t JOIN drafts d ON d.id = t.draft_id
+        `SELECT t.id FROM publish_targets t
+         JOIN drafts d ON d.id = t.draft_id
+         LEFT JOIN approvals a ON a.id = t.approval_id
          WHERE t.state = 'approved' AND t.published_at IS NULL
            AND (t.due_at IS NULL OR t.due_at <= ?)
+           AND (a.schedule_utc IS NULL OR a.schedule_utc <= ?)
            AND t.approved_revision = d.approved_revision
-         ORDER BY t.due_at ASC, t.rowid ASC`,
+           AND (t.due_at IS NULL OR a.schedule_utc IS NULL OR t.due_at >= a.schedule_utc)
+         ORDER BY COALESCE(t.due_at, a.schedule_utc) ASC, t.rowid ASC`,
       )
-      .all(nowUtc) as Row[];
+      .all(nowUtc, nowUtc) as Row[];
     return rows.map((row) => this.getPublishTarget(str(row, "id")));
   }
 

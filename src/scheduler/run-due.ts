@@ -1,5 +1,6 @@
 /**
- * Local due-job runner: one process, one sequential pass over due jobs.
+ * Local due runner: one process, one sequential pass over due jobs and
+ * publish targets.
  *
  * There is exactly one trigger (launchd, once a minute). The runner never
  * waits: it lists jobs that are due now, verifies their signed approval before
@@ -29,8 +30,10 @@ import type { AppConfig } from "../core/config.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { newPrefixedId } from "../core/ids.ts";
 import { DEFAULT_TIMEZONE, scheduleWarnings } from "../core/time.ts";
+import { deliveryBlock, targetAuthorityDrafts } from "./delivery-authority.ts";
 import { runPublishJob } from "../publish/pipeline.ts";
-import type { PublishJob, Repository } from "../store/repository.ts";
+import { PUBLISH_TARGET_ATTENTION_STATES } from "../store/repository.ts";
+import type { PublishJob, PublishTarget, Repository } from "../store/repository.ts";
 import type { TunnelProvider } from "../transport/tunnel.ts";
 
 const DEFAULT_TOLERANCE_MS = 2 * 60 * 60 * 1000;
@@ -40,6 +43,13 @@ const DEFAULT_LEASE_MS = 5 * 60 * 1000;
 const ATTENTION_STATES = new Set([
   "publishing", "failed", "status_unknown", "missed", "stopped", "manual_finish",
 ]);
+
+/**
+ * Time-due targets in these states need attention but are never retried here.
+ * `publishing` leftovers are reported too (parity with jobs); a live pass is
+ * not "attention" in the operator overview.
+ */
+const TARGET_ATTENTION_STATES = new Set<string>([...PUBLISH_TARGET_ATTENTION_STATES, "publishing"]);
 
 export interface SchedulerDeps {
   repo: Repository;
@@ -51,6 +61,11 @@ export interface SchedulerDeps {
   now?: (() => Date) | undefined;
   /** Test seam: replaces the real pipeline call. */
   runJob?: ((jobId: string) => Promise<PublishJob>) | undefined;
+  /**
+   * Run one due publish target. Omitted without Meta credentials; the owner
+   * lets the target pipeline renew the same lease.
+   */
+  runTarget?: ((targetId: string, owner: string) => Promise<PublishTarget>) | undefined;
   toleranceMs?: number | undefined;
   leaseMs?: number | undefined;
   owner?: string | undefined;
@@ -68,6 +83,11 @@ export interface RunDueResult {
     action: "needs_human" | "skipped_stopped";
   }[];
   skipped: { jobId: string; reason: string }[];
+  targets: {
+    ran: { targetId: string; draftId: string; platform: string; outcome: string }[];
+    missed: { targetId: string; dueAt: string; latenessMs: number; action: "needs_human" | "skipped_parked" }[];
+    skipped: { targetId: string; reason: string }[];
+  };
   scheduleWarnings: { jobId: string; warning: string }[];
   startedAt: string;
 }
@@ -162,12 +182,15 @@ function removeStaleLock(dir: string): void {
  * Cross-process single-instance guard. `mkdir` is atomic on a local volume;
  * the token in `owner.json` proves ownership so release never removes a
  * foreign lock. A stale lock is renamed away before removal, closing the
- * check/remove race. Network filesystems and clock skew are out of scope.
+ * check/remove race. `touch` renews the owner timestamp: a pass that runs
+ * longer than `staleMs` (many due items, long polls) keeps its lock, while a
+ * crashed pass stops renewing and becomes stale. Network filesystems and
+ * clock skew are out of scope.
  */
 export function acquireSchedulerLock(
   dataDir: string,
   options: { now?: (() => Date) | undefined; staleMs?: number | undefined } = {},
-): () => void {
+): { release: () => void; touch: () => void } {
   const nowFn = options.now ?? (() => new Date());
   const staleMs = options.staleMs ?? DEFAULT_LEASE_MS * 2;
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -188,16 +211,44 @@ export function acquireSchedulerLock(
       // Best effort: a stale lock is self-healing on the next pass.
     }
   };
+  const touch = (): void => {
+    try {
+      const current = JSON.parse(readFileSync(join(dir, "owner.json"), "utf8")) as {
+        token?: unknown;
+      };
+      if (current.token !== owner.token) return; // never renew a foreign lock
+      const temporary = join(dir, `owner.${owner.token}.tmp`);
+      writeFileSync(temporary, JSON.stringify({ ...owner, startedAt: nowFn().toISOString() }));
+      renameSync(temporary, join(dir, "owner.json"));
+    } catch {
+      // A heartbeat failure never fails the work; the next pass re-checks.
+    }
+  };
 
-  if (tryCreateLock(dir, owner)) return release;
+  if (tryCreateLock(dir, owner)) return { release, touch };
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!isStaleLock(dir, nowFn().getTime(), staleMs)) {
       throw new AppError(ERROR_CODES.conflict, "scheduler already running", { lockPath: dir });
     }
     removeStaleLock(dir);
-    if (tryCreateLock(dir, owner)) return release;
+    if (tryCreateLock(dir, owner)) return { release, touch };
   }
   throw new AppError(ERROR_CODES.conflict, "scheduler already running", { lockPath: dir });
+}
+
+/** A target outcome is only claimed for states that really are one. */
+function targetOutcomeOf(state: string): string {
+  switch (state) {
+    case "published":
+    case "failed":
+    case "needs_reconcile":
+    case "missed":
+    case "cancelled":
+      return state;
+    default:
+      // Halfway states (publishing) are not a result claim.
+      return "conflict";
+  }
 }
 
 function outcomeOf(state: string): Outcome {
@@ -220,9 +271,13 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
   const leaseMs = deps.leaseMs ?? DEFAULT_LEASE_MS;
   const owner = deps.owner ?? newPrefixedId("sched");
   const startedAt = nowFn().toISOString();
-  const result: RunDueResult = { ran: [], missed: [], skipped: [], scheduleWarnings: [], startedAt };
+  const result: RunDueResult = {
+    ran: [], missed: [], skipped: [],
+    targets: { ran: [], missed: [], skipped: [] },
+    scheduleWarnings: [], startedAt,
+  };
 
-  const release = acquireSchedulerLock(deps.config.dataDir, {
+  const lock = acquireSchedulerLock(deps.config.dataDir, {
     now: nowFn,
     staleMs: leaseMs * 2,
   });
@@ -237,8 +292,16 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
       if (warning !== null) result.scheduleWarnings.push({ jobId: job.id, warning });
     }
 
+    // One delivery authority per draft: when a live target exists, jobs are
+    // legacy and never deliver. A cancelled or stale-revision target is not an
+    // authority (the operator cancelled that delivery). Pending jobs are
+    // parked; in-flight ones only block.
+    const targetDrafts = targetAuthorityDrafts(deps.repo);
     const processed = new Set<string>();
     for (const listed of deps.repo.listDueJobs(startedAt)) {
+      // A long pass keeps its lock even while it is only skipping or polling;
+      // a crashed pass stops renewing and becomes stale.
+      lock.touch();
       processed.add(listed.id);
       // Re-check the clock before every job: a pass may have been delayed.
       const tick = nowFn();
@@ -252,6 +315,17 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
         // Covers crash/restart leftovers (`publishing` with an expired lease),
         // failed jobs and terminal states: never retried automatically here.
         result.skipped.push({ jobId: job.id, reason: `not in due states (${job.state})` });
+        continue;
+      }
+      if (targetDrafts.has(job.draftId)) {
+        // Targets are the authoritative delivery record for this draft.
+        try {
+          deps.repo.stopPendingJob(job.id);
+          result.skipped.push({ jobId: job.id, reason: "superseded by publish target (job stopped)" });
+        } catch (error) {
+          if (!(error instanceof AppError && error.code === ERROR_CODES.conflict)) throw error;
+          result.skipped.push({ jobId: job.id, reason: "superseded by publish target (state changed)" });
+        }
         continue;
       }
 
@@ -335,12 +409,13 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
         // exception is only a success if the job itself records published
         // evidence, otherwise it stays `failed` (never a success claim).
         const conflict = error instanceof AppError && error.code === ERROR_CODES.conflict;
-        let state: string | null = null;
+        let fresh: PublishJob | null = null;
         try {
-          state = deps.repo.getJob(job.id).state;
+          fresh = deps.repo.getJob(job.id);
         } catch {
           // Job vanished between listing and error handling: nothing to read.
         }
+        const state = fresh?.state ?? null;
         const observable: Outcome = state !== null &&
           ["published", "published_with_warnings", "failed", "status_unknown"].includes(state)
           ? outcomeOf(state)
@@ -351,6 +426,74 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
           outcome: conflict ? "conflict" : observable,
         });
       }
+    }
+
+    // ---------------------------------------------------------------- targets
+    // Same contract as jobs: never a silent catch-up publish. Approval
+    // verification, the lease and the double-publish guards live in
+    // runPublishTarget; this pass only decides what is due and reports.
+    const processedTargets = new Set<string>();
+    for (const listed of deps.repo.listDuePublishTargets(startedAt)) {
+      lock.touch(); // also renew while a target only polls or is skipped
+      processedTargets.add(listed.id);
+      const tick = nowFn();
+      if (deps.killSwitch?.() === true) {
+        result.targets.skipped.push({ targetId: listed.id, reason: "killed" });
+        break;
+      }
+      const target = deps.repo.getPublishTarget(listed.id);
+      if (target.state !== "approved") {
+        result.targets.skipped.push({ targetId: target.id, reason: `not in due states (${target.state})` });
+        continue;
+      }
+      const effectiveDue = effectiveDueAt(deps.repo, target);
+      const parsed = effectiveDue === null ? tick.getTime() : Date.parse(effectiveDue);
+      const dueMs = Number.isFinite(parsed) ? parsed : tick.getTime();
+      const latenessMs = Math.max(0, tick.getTime() - dueMs);
+      if (latenessMs > toleranceMs) {
+        const due = effectiveDue ?? tick.toISOString();
+        const message = `missed run: due ${due}, late by ${Math.round(latenessMs / 60_000)} min; needs fresh human decision`;
+        const parked = deps.repo.parkPublishTarget(target.id, "missed", message);
+        result.targets.missed.push({
+          targetId: target.id, dueAt: due, latenessMs,
+          action: parked === null ? "skipped_parked" : "needs_human",
+        });
+        continue;
+      }
+      // Read the authority fresh from the store: an overlapping pass may have
+      // started a job in the meantime.
+      const blocked = deliveryBlock(deps.repo, target.draftId, target.platform);
+      if (blocked !== null) {
+        result.targets.skipped.push({ targetId: target.id, reason: blocked });
+        continue;
+      }
+      if (deps.runTarget === undefined) {
+        result.targets.skipped.push({ targetId: target.id, reason: "no Meta credentials (issue #9)" });
+        continue;
+      }
+      try {
+        const done = await deps.runTarget(target.id, owner);
+        result.targets.ran.push({
+          targetId: target.id, draftId: target.draftId, platform: target.platform, outcome: done.state,
+        });
+      } catch (error) {
+        const conflict = error instanceof AppError && error.code === ERROR_CODES.conflict;
+        let state: string | null = null;
+        try {
+          state = deps.repo.getPublishTarget(target.id).state;
+        } catch {
+          // Target vanished between listing and error handling.
+        }
+        result.targets.ran.push({
+          targetId: target.id, draftId: target.draftId, platform: target.platform,
+          outcome: conflict ? "conflict" : targetOutcomeOf(state ?? "failed"),
+        });
+      }
+    }
+    for (const target of deps.repo.listPublishTargets()) {
+      if (processedTargets.has(target.id) || !TARGET_ATTENTION_STATES.has(target.state)) continue;
+      if (target.dueAt !== null && target.dueAt > startedAt) continue;
+      result.targets.skipped.push({ targetId: target.id, reason: `not in due states (${target.state})` });
     }
 
     // Surface interrupted/terminal work whose due time has passed (e.g. a
@@ -364,8 +507,39 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
     }
     return result;
   } finally {
-    release();
+    lock.release();
   }
+}
+
+/**
+ * The instant a target is really due: its own due time, else the approval's
+ * schedule (the same fallback the due queries use).
+ */
+export function effectiveDueAt(repo: Repository, target: PublishTarget): string | null {
+  if (target.dueAt !== null) return target.dueAt;
+  if (target.approvalId === null) return null;
+  try {
+    return repo.getApproval(target.approvalId).scheduleUtc;
+  } catch {
+    return null;
+  }
+}
+
+/** Earliest approved target for the operator overview; null if none. */
+export function nextDueTarget(
+  repo: Repository,
+  now: Date,
+): { targetId: string; platform: string; dueAt: string | null; inMs: number } | null {
+  const first = repo.firstPendingPublishTarget();
+  if (first === null) return null;
+  const dueAt = effectiveDueAt(repo, first);
+  const raw = dueAt === null ? 0 : Date.parse(dueAt) - now.getTime();
+  return {
+    targetId: first.id,
+    platform: first.platform,
+    dueAt,
+    inMs: Number.isFinite(raw) ? Math.max(0, raw) : 0,
+  };
 }
 
 /** Earliest approved/scheduled job for the operator overview; null if none. */

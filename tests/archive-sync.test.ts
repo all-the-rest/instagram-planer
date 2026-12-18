@@ -4,6 +4,7 @@ import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
 import { syncInstagram } from "../src/archive/sync.ts";
 import { HttpGraphClient, type GraphClient, type GraphPage } from "../src/archive/meta-graph.ts";
+import { AppError } from "../src/core/errors.ts";
 
 function freshRepo(): { repo: Repository; close: () => void } {
   const db = openDatabase(":memory:");
@@ -216,4 +217,23 @@ test("http graph client posts form fields with the token in the header only", as
       return true;
     },
   );
+});
+
+test("the graph client never sends its token to another host", async () => {
+  let calls = 0;
+  const fetchFn = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  }) as typeof fetch;
+  const client = new HttpGraphClient("https://graph.example/v1/", "secret-token", fetchFn);
+  for (const path of ["//evil.example/x", "/http://evil.example/x", "/\\\\evil.example/x", "/\t\t//evil.example/y"]) {
+    await assert.rejects(
+      () => client.get(path),
+      (error: unknown) => error instanceof AppError && error.code === "validation",
+      `path ${JSON.stringify(path)} must be refused`,
+    );
+  }
+  assert.equal(calls, 0, "no request is made for an escaping path");
+  await client.get("/123/media");
+  assert.equal(calls, 1, "a normal relative path still works");
 });

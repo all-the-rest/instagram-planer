@@ -44,8 +44,8 @@ archive, or a custom Instagram login for third-party clients.
 | Local app server + HTML/UI | Loopback UI for archive, drafts, phone preview, comments, approval hand-off, setup/status. | Local only, never tunnelled |
 | Local Agent API + skill | Versioned HTTP API and CLI for OpenCode; field-level suggestions, comments, reads. | Restricted agent capability |
 | Publishing gate + approval verifier | Enforces policy decisions and checks that approval matches the exact revision, hashes, account, schedule; records the human approval. | Private host layer |
-| Publishing transport | Per-job isolated image server, OpenTunnel route, Meta container/publish calls, reconciliation. | Private host layer; image listener is public-facing but content-limited |
-| Scheduler | Runs due approved jobs locally (macOS `launchd` first) with timezone/ missed-run handling. | Private host layer |
+| Publishing transport | Per-run isolated image server (job or target), OpenTunnel route, Meta container/publish calls, reconciliation. | Private host layer; image listener is public-facing but content-limited |
+| Scheduler | Runs due approved jobs and publish targets locally (macOS `launchd` first) with timezone/missed-run handling and one delivery authority per draft. | Private host layer |
 
 ## 3. End-to-end flow
 
@@ -92,11 +92,14 @@ archive, or a custom Instagram login for third-party clients.
    The approval is stored as a verifiable record with a stable job ID.
 9. **Schedule and publish.** A single local scheduler (for example `launchd`
    with `Europe/Vienna` plus UTC) waits locally; no tunnel is open while
-   waiting. Shortly before the due time the job validates token/approval/
-   policy, starts the isolated image process and OpenTunnel route, checks public
-   reachability with a harmless test resource, creates Meta containers from the
-   approved JPEGs, polls status, publishes once, saves media ID/permalink/time,
-   reconciles warnings/uncertain outcomes and tears everything down.
+   waiting. Shortly before the due time the job or publish target validates
+   token/approval/policy, starts the isolated image process and OpenTunnel
+   route, checks public reachability with a harmless test resource, creates
+   Meta containers from the approved JPEGs, polls status, publishes once,
+   saves media ID/permalink/time, reconciles warnings/uncertain outcomes and
+   tears everything down. While the job path still exists, the scheduler
+   enforces one delivery authority per draft (a live target stops the job; a
+   job that is in flight or recorded live media blocks the target).
 10. **Feed back into archive.** Successful publication updates the local
     archive with the media ID, links known article/photos, and shows warnings.
     A timeout/ambiguous publish result becomes "status unknown" and blocks
@@ -180,8 +183,8 @@ SQLite entities:
   timestamp, source revision, reply, edit/status, idempotency key.
 - **Publish target:** one delivery destination of an approved draft (platform,
   external target ID, account, optional caption override, approved revision,
-  per-target state, Graph container/post IDs, lease); the delivery ledger
-  beside the execution record.
+  per-target state, persisted container steps and post ID, lease); the
+  delivery ledger beside the execution record.
 - **Publish job:** stable job ID, approved revision + media hashes, account,
   schedule (local + UTC), state, persisted steps, container/media IDs, warnings,
   result permalink, error/uncertainty reasons, approval record reference.
@@ -230,7 +233,7 @@ version-dependent and must be rechecked in the account-check work package.
   to one local target port (no path routing, route names not persisted, and
   route names are not authentication). The local target sees a loopback peer
   and the visitor's `Host`/forwarding headers, so those cannot prove local
-  access. Two surfaces are routed: the per-job image server (a separate
+  access. Two surfaces are routed: the per-run image server (a separate
   listener/process with its own allowlist) and, only during an interactive
   `accounts connect`, the one-shot OAuth callback (fixed path, exact Host
   allowlist, constant-time state check, closed after the round-trip). The
@@ -279,12 +282,12 @@ pure reads and are safe to repeat.
 The server intentionally uses the smallest possible surface (Node's core
 `http` module, or a comparably minimal implementation):
 
-- only during a due publish job; never while waiting or browsing (the OAuth
+- only during a due publish run (job or target); never while waiting or browsing (the OAuth
   callback tunnel is the one other routed surface, see below);
 - separate local port on `127.0.0.1`, assigned by the OS, routed alone through
   OpenTunnel; the control/preview/API port is never routed;
 - a separate short-lived child process holds only the approved JPEG byte
-  buffers for that job — no filesystem paths, no Meta tokens, no agent tokens
+  buffers for that run — no filesystem paths, no Meta tokens, no agent tokens
   and no general app code;
 - one cryptographically random, per-file identifier (≥32 random bytes) maps to
   exactly one immutable export; path shape `/m/{opaque}.jpg` with no names,
@@ -334,7 +337,7 @@ Meta rejects plain-HTTP loopback redirect URIs for newer apps, so
   flow (a stranger cannot abort it through the tunnel);
 - no app secret, token or full authorize URL is persisted; the redirect URI is
   printed for one-time registration;
-- concurrent per-job image tunnels use random routes on the same profile; the
+- concurrent per-run image tunnels use random routes on the same profile; the
   fixed OAuth route fails closed on a route conflict instead of reopening an
   old route (`onRouteConflict: "fail"`). Graceful and error exits close the
   connection; after a hard crash the relay-side route lifetime is the SDK's,

@@ -7,12 +7,20 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Target publish pipeline**: `runPublishTarget` (approval verified before
+  lease/Graph, CAS lease, persisted intent before every publish POST, ambiguous
+  outcomes parked as `needs_reconcile`) with Instagram feed/carousel/story via
+  the shared container phase and Facebook Page single-photo feed posts; the
+  due-target scheduler pass and CLI wiring run targets beside jobs, with one
+  delivery authority per draft (a draft with targets never delivers through
+  its job; `next-due --json` now prints `{ job, target }`) (#29 increment 2).
 - **Dual-target delivery model**: `publish_targets` (migration V4) with a
   per-target state machine, CAS leases, terminal-state guard and a derived
   `needs_reconcile` mirror; stop-all and the operator overview cover targets
   (#29 increment 1).
-- **tear property tests** for the image capability ids, tunnel route names and
-  the canonical approval payload binding (`@anomaly/tear`, dev-only).
+- **tear property tests** for the image capability ids, tunnel route names,
+  the canonical approval payload binding and the target lifecycle/pipeline
+  boundaries (`@anomaly/tear`, dev-only).
 
 ## [0.1.2] - 2026-12-17
 

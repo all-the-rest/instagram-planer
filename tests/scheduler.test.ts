@@ -11,7 +11,7 @@ import { resolveConfig, type AppConfig } from "../src/core/config.ts";
 import { AppError } from "../src/core/errors.ts";
 import { scheduleWarnings } from "../src/core/time.ts";
 import { runPublishJob, type PublishDeps } from "../src/publish/pipeline.ts";
-import { nextDue, runDueJobs, schedulerLockPath, type SchedulerDeps } from "../src/scheduler/run-due.ts";
+import { acquireSchedulerLock, nextDue, runDueJobs, schedulerLockPath, type SchedulerDeps } from "../src/scheduler/run-due.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
 import { SimulatedTunnelProvider } from "../src/transport/tunnel.ts";
@@ -473,5 +473,23 @@ test("nextDue returns null when no job is planned", () => {
     assert.equal(nextDue(f.repo, FIXED_NOW), null);
   } finally {
     f.close();
+  }
+});
+
+test("the lock heartbeat keeps a long pass from being declared stale", () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-lock-touch-"));
+  try {
+    let clock = new Date("2026-01-10T10:00:00Z");
+    const now = (): Date => new Date(clock);
+    const lock = acquireSchedulerLock(dir, { now, staleMs: 1000 });
+    clock = new Date("2026-01-10T10:00:05Z"); // 5 s later: stale without a heartbeat
+    lock.touch();
+    assert.throws(
+      () => acquireSchedulerLock(dir, { now, staleMs: 1000 }),
+      (error: unknown) => error instanceof AppError && error.code === "conflict",
+    );
+    lock.release();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

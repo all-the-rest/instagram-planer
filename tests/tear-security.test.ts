@@ -7,15 +7,25 @@
  * variant or any other byte outside lowercase hex.
  */
 import assert from "node:assert/strict";
+import { after } from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { propTest } from "@anomaly/tear/pbt/node";
 import { gen, property } from "@anomaly/tear/pbt";
-import { canonicalPayload, type ApprovalPayload } from "../src/approval/approve.ts";
+import { canonicalPayload, createApproval, type ApprovalPayload } from "../src/approval/approve.ts";
+import type { GraphClient, GraphPage } from "../src/archive/meta-graph.ts";
+import { resolveConfig } from "../src/core/config.ts";
+import { AppError } from "../src/core/errors.ts";
+import { runPublishTarget } from "../src/publish/target-pipeline.ts";
 import { isValidImageId } from "../src/transport/image-server.ts";
-import { isValidRouteName, newRouteName, OAUTH_ROUTE } from "../src/transport/tunnel.ts";
+import { isValidRouteName, newRouteName, OAUTH_ROUTE, SimulatedTunnelProvider } from "../src/transport/tunnel.ts";
 import { openDatabase } from "../src/store/db.ts";
 import {
   PUBLISH_TARGET_TERMINAL_STATES, Repository,
 } from "../src/store/repository.ts";
+import { grantRights } from "./harness/fixtures.ts";
+import { jpegFixture } from "./helpers/jpeg.ts";
 
 const ADVERSARIAL_ALPHABET = "0123456789abcdefABCDEF/.\u0000-_: mjpg";
 
@@ -210,4 +220,154 @@ propTest("target lifecycle keeps its safety invariants under arbitrary action se
       db.close();
     }
   });
+});
+
+// --- Publish-target pipeline boundary ------------------------------------------
+
+/** Minimal Graph stand-in: one container, one publish, optional publish failure. */
+class TearGraph implements GraphClient {
+  calls = 0;
+  publishPosts = 0;
+  failPublish = false;
+
+  async get(_path: string, params: Record<string, string> = {}): Promise<GraphPage> {
+    this.calls += 1;
+    if ((params["fields"] ?? "").includes("status_code")) return { data: [{ status_code: "FINISHED" }] };
+    return { data: [{}] };
+  }
+
+  async post(path: string, _form: Record<string, string>): Promise<Record<string, unknown>> {
+    this.calls += 1;
+    if (path.endsWith("/media")) return { id: `cont_${this.calls}` };
+    if (path.endsWith("/media_publish")) {
+      this.publishPosts += 1;
+      if (this.failPublish) throw new Error("network down");
+      return { id: "media_1" };
+    }
+    throw new Error(`unexpected post path ${path}`);
+  }
+}
+
+interface TargetFixture {
+  repo: Repository;
+  config: ReturnType<typeof resolveConfig>;
+  draftId: string;
+  approvalId: string;
+  mediaHashes: string[];
+  close: () => void;
+}
+
+function targetFixture(): TargetFixture {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-tear-target-"));
+  const config = resolveConfig({ dataDir: join(dir, "data"), create: true });
+  const db = openDatabase(":memory:");
+  const repo = new Repository(db);
+  repo.db
+    .prepare("INSERT INTO accounts (id, login_method, external_account_id, username, created_at, updated_at) VALUES ('acc','instagram_login','ext','tester','x','x')")
+    .run();
+  const draft = repo.createDraft({ format: "feed", sourceKind: "folder", caption: "Abend.", accountId: "acc" });
+  const assetId = repo.registerAsset({
+    classification: "green", classificationVersion: "v1", originalName: "x.jpg", contentHash: "h0",
+  });
+  repo.addDraftImage(draft.id, assetId, { altText: "Alt" });
+  mkdirSync(join(config.mediaDir, assetId), { recursive: true });
+  writeFileSync(join(config.mediaDir, assetId, "derivative.jpg"), jpegFixture({ width: 1080, height: 1350 }));
+  grantRights(repo, [assetId]);
+  const created = createApproval(repo, config, draft.id, {
+    accountId: "acc", now: () => new Date("2026-01-10T10:00:00Z"),
+  });
+  return {
+    repo, config, draftId: draft.id, approvalId: created.approvalId,
+    mediaHashes: created.payload.mediaHashes,
+    close: () => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+const APPROVAL_SCENARIOS = ["valid", "missing", "broken", "stale"] as const;
+const LEASE_SCENARIOS = ["none", "foreign", "own"] as const;
+
+let targetCounter = 0;
+
+propTest("a target only publishes through its own lease and a verified approval", () => {
+  const f = targetFixture();
+  after(() => f.close()); // one shared fixture for all generated cases
+  const deps = {
+    repo: f.repo,
+    config: f.config,
+    graphFor: () => new TearGraph(),
+    tunnelProvider: new SimulatedTunnelProvider(),
+    now: () => new Date("2026-01-10T12:00:00Z"),
+    sleep: async () => {},
+    pollIntervalMs: 1,
+    maxPollMs: 1000,
+    leaseOwner: "worker",
+  };
+  return property(
+    gen.record({
+      approval: gen.constantFrom(...APPROVAL_SCENARIOS),
+      lease: gen.constantFrom(...LEASE_SCENARIOS),
+      graphFails: gen.bool(),
+    }),
+    async ({ approval, lease, graphFails }) => {
+      targetCounter += 1;
+      const graph = new TearGraph();
+      graph.failPublish = graphFails;
+      const target = f.repo.createPublishTarget({
+        draftId: f.draftId, platform: "instagram", accountId: "acc",
+        targetExternalId: String(1000 + targetCounter), approvedRevision: 1,
+        approvalId: f.approvalId, state: "approved", mediaHashes: f.mediaHashes,
+      });
+      if (lease !== "none") f.repo.acquirePublishTargetLease(target.id, lease === "own" ? "worker" : "other", 60_000);
+      if (approval === "missing") {
+        f.repo.db.prepare("UPDATE publish_targets SET approval_id = NULL WHERE id = ?").run(target.id);
+      } else if (approval === "broken") {
+        const row = f.repo.db.prepare("SELECT * FROM approvals WHERE id = ?").get(f.approvalId) as Record<string, unknown>;
+        const copy = { ...row, id: `broken-${targetCounter}`, signature: "AAAA" };
+        const columns = Object.keys(copy);
+        f.repo.db.prepare(`INSERT INTO approvals (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`)
+          .run(...Object.values(copy));
+        f.repo.db.prepare("UPDATE publish_targets SET approval_id = ? WHERE id = ?").run(copy["id"], target.id);
+      } else if (approval === "stale") {
+        f.repo.db.prepare("UPDATE publish_targets SET approved_revision = 2 WHERE id = ?").run(target.id);
+      }
+
+      let conflict = false;
+      try {
+        await runPublishTarget(target.id, { ...deps, graphFor: () => graph });
+      } catch (error) {
+        conflict = error instanceof AppError && error.code === "conflict";
+        if (!conflict) throw error;
+      } finally {
+        // no-op when the pipeline already released
+      }
+      const after = f.repo.getPublishTarget(target.id);
+
+      assert.ok(graph.publishPosts <= 1, `at most one publish POST, saw ${graph.publishPosts}`);
+      if (after.state === "published") {
+        assert.equal(graph.publishPosts, 1, "published implies exactly one publish POST");
+        assert.ok(after.postId !== null, "published implies a recorded post id");
+        assert.ok(after.publishedAt !== null, "published implies a publication time");
+        assert.equal(after.leaseOwner, null, "a published target holds no lease");
+      }
+      if (lease === "foreign") {
+        assert.equal(graph.calls, 0, "a foreign lease blocks every graph call");
+        assert.equal(after.state, "approved", "a foreign lease leaves the target untouched");
+        assert.equal(after.leaseOwner, "other");
+      }
+      if (approval !== "valid") {
+        assert.equal(graph.publishPosts, 0, `a ${approval} approval must never publish`);
+        assert.ok(after.state === "failed" || after.state === "approved" || conflict);
+      }
+      if (graphFails && graph.publishPosts === 1) {
+        assert.equal(after.state, "needs_reconcile", "an ambiguous publish is parked as uncertain");
+        assert.equal(after.postId, null, "an uncertain publish records no post id");
+      }
+      if (after.state === "needs_reconcile") {
+        assert.equal(f.repo.acquirePublishTargetLease(after.id, "worker", 1000), false, "uncertain is never leasable");
+      }
+    },
+  );
 });

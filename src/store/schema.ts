@@ -376,6 +376,12 @@ CREATE TABLE publish_targets (
 CREATE INDEX publish_targets_state_due_idx ON publish_targets(state, due_at);
 `;
 
+/**
+ * Target publish progress (the PublishSteps JSON). A column, not a new table:
+ * it belongs to exactly one target row and is written under its lease.
+ */
+const V5 = "ALTER TABLE publish_targets ADD COLUMN steps_json TEXT NOT NULL DEFAULT '{}'";
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
   {
@@ -386,4 +392,10 @@ export const MIGRATIONS: Migration[] = [
   },
   { version: 3, name: "rights_decisions", sql: V3 },
   { version: 4, name: "publish_targets", sql: V4 },
+  {
+    version: 5,
+    name: "publish_target_steps",
+    sql: V5,
+    skipIfColumn: { table: "publish_targets", name: "steps_json" },
+  },
 ];

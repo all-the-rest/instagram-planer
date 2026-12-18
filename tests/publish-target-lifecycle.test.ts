@@ -2,8 +2,10 @@ import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { AppError } from "../src/core/errors.ts";
+import { loadStepsFromJson } from "../src/publish/media.ts";
 import { openDatabase } from "../src/store/db.ts";
 import {
+  PUBLISH_TARGET_ATTENTION_STATES,
   PUBLISH_TARGET_RESUMABLE_STATES, PUBLISH_TARGET_STATES,
   PUBLISH_TARGET_STOPPABLE_STATES, PUBLISH_TARGET_TERMINAL_STATES, Repository,
 } from "../src/store/repository.ts";
@@ -154,9 +156,12 @@ test("the publish-target lifecycle subsets partition the state vocabulary", () =
   }
   // Resumable and stoppable are independent: failed is retryable but parked.
   for (const state of PUBLISH_TARGET_RESUMABLE_STATES) assert.ok(all.has(state), `${state} must be a known state`);
+  // The overview vocabulary is explicit, not derived.
+  assert.deepEqual([...PUBLISH_TARGET_ATTENTION_STATES].sort(), ["failed", "missed", "needs_reconcile"]);
+  for (const state of PUBLISH_TARGET_ATTENTION_STATES) assert.ok(all.has(state), `${state} must be a known state`);
 });
 
-test("the persisted V4 schema is frozen", () => {
+test("the persisted target schema is frozen", () => {
   const { repo, close } = freshRepo();
   try {
     const row = repo.db
@@ -166,9 +171,11 @@ test("the persisted V4 schema is frozen", () => {
     // An applied migration is immutable. Editing V4 in place would leave
     // already-migrated databases on the old schema while reporting version 4,
     // so any change to the vocabularies or constraints needs a NEW migration.
+    // The hash includes the V5 ALTER (steps_json); it moves only with a new
+    // migration, never with a code edit alone.
     assert.equal(
       createHash("sha256").update(row.sql).digest("hex"),
-      "205215ae5d40e8db1a0fe8b4bfbb7a0fb1d7d2a06d353d61b72adbe030ea14b6",
+      "7da978dfeab108fdcc2f51940c06899d2e8d9fe32ff88690df6ac9f5a04604c4",
     );
   } finally {
     close();
@@ -518,4 +525,19 @@ test("a NULL due time sorts before dated targets", () => {
   } finally {
     close();
   }
+});
+
+test("corrupted nested progress resumes safely instead of throwing", () => {
+  const steps = loadStepsFromJson(JSON.stringify({
+    containers: "x",
+    publishAttempts: 3,
+    publishedMediaIds: "y",
+    quota: { total: "many" },
+    warnings: [1, "kept"],
+  }));
+  assert.deepEqual(steps.containers, { children: [], parent: null, pages: [] });
+  assert.deepEqual(steps.publishAttempts, {});
+  assert.deepEqual(steps.publishedMediaIds, []);
+  assert.equal(steps.quota, "unavailable");
+  assert.deepEqual(steps.warnings, ["kept"]);
 });

@@ -19,7 +19,7 @@ function freshRepo(): { repo: Repository; close: () => void } {
 test("migrations apply once", () => {
   const db = openDatabase(":memory:");
   const rows = db.prepare("SELECT version FROM schema_migrations").all();
-  assert.deepEqual(rows.map((r) => Number(r["version"])), [1, 2, 3, 4]);
+  assert.deepEqual(rows.map((r) => Number(r["version"])), [1, 2, 3, 4, 5]);
   // V2 adds payload_json to pre-existing approvals; on a fresh DB V1 already
   // has the column and the guarded V2 migration must not duplicate it.
   const columns = db.prepare("PRAGMA table_info('approvals')").all() as { name: string }[];
@@ -32,7 +32,7 @@ test("a legacy V1 approvals table gains the nullable payload column", () => {
   db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)");
   db.exec("CREATE TABLE approvals (id TEXT PRIMARY KEY, draft_id TEXT, revision INTEGER, signature TEXT)");
   db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'initial', 'x')").run();
-  assert.equal(migrate(db), 3); // V2 (approval payload) + V3 (rights) + V4 (publish targets)
+  assert.equal(migrate(db), 4); // V2 (approval payload) + V3 (rights) + V4 (publish targets) + V5 (target steps)
   const columns = db.prepare("PRAGMA table_info('approvals')").all() as { name: string }[];
   assert.equal(columns.filter((column) => column.name === "payload_json").length, 1);
   assert.equal(migrate(db), 0);
@@ -170,16 +170,21 @@ test("step flags are claimed once with dotted object and array paths", () => {
       .run(draft.id);
     const job = repo.createJob({ draftId: draft.id, approvalId: "ap1", approvedRevision: 1, mediaHashes: ["h1"] });
 
-    assert.equal(repo.claimStepFlag(job.id, "publishAttempts.cont_1"), true);
-    assert.equal(repo.claimStepFlag(job.id, "publishAttempts.cont_1"), false);
-    assert.equal(repo.claimStepFlag(job.id, "containers.pages.0.publishAttempted"), true);
+    assert.equal(repo.acquireJobLease(job.id, "worker", 60_000), true);
+    assert.equal(repo.claimStepFlag(job.id, "publishAttempts.cont_1", "other"), false, "the owner is the fence");
+    assert.equal(repo.claimStepFlag(job.id, "publishAttempts.cont_1", "worker"), true);
+    assert.equal(repo.claimStepFlag(job.id, "publishAttempts.cont_1", "worker"), false);
+    assert.equal(repo.claimStepFlag(job.id, "containers.pages.0.publishAttempted", "worker"), true);
     const steps = JSON.parse(repo.getJob(job.id).stepsJson) as {
       publishAttempts: Record<string, boolean>;
       containers: { pages: { publishAttempted?: boolean }[] };
     };
     assert.equal(steps.publishAttempts["cont_1"], true);
     assert.equal(steps.containers.pages[0]?.publishAttempted, true);
-    assert.throws(() => repo.claimStepFlag(job.id, "__proto__.polluted"), /invalid step flag path/);
+    assert.equal(repo.updateJobProgress(job.id, "other", "{}"), false, "lost ownership is never written");
+    assert.equal(repo.updateJobProgress(job.id, "worker", JSON.stringify({ precheck: "ok" })), true);
+    assert.equal(JSON.parse(repo.getJob(job.id).stepsJson).precheck, "ok");
+    assert.throws(() => repo.claimStepFlag(job.id, "__proto__.polluted", "worker"), /invalid step flag path/);
   } finally {
     close();
   }
@@ -266,5 +271,14 @@ test("backup, restore and erase are consistent", () => {
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the store never imports the publish layer", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const dir = new URL("../src/store/", import.meta.url);
+  for (const file of readdirSync(dir).filter((name) => name.endsWith(".ts"))) {
+    const text = readFileSync(new URL(file, dir), "utf8");
+    assert.doesNotMatch(text, /from "\.\.\/publish\//, `${file} must not import from publish/`);
   }
 });

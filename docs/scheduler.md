@@ -14,22 +14,29 @@ simply is not triggered during that time.
 ## What one pass does
 
 1. Acquires the atomic lock directory `<dataDir>/scheduler.lock`, containing
-   `owner.json` with pid, a random token and the start timestamp.
+   `owner.json` with pid, a random token and the last-renewed timestamp.
 2. Reports DST warnings for all approved/scheduled jobs (`Europe/Vienna`).
 3. For each due job (`scheduled_utc` is null or in the past), re-reads the
    clock and the job, verifies the signed approval and the approved version
-   **before** acquiring the per-job lease or calling Meta.
-4. Publishes sequentially. A job late by more than the tolerance (default
+   **before** acquiring the per-unit lease or calling Meta.
+4. Publishes jobs sequentially. A job late by more than the tolerance (default
    two hours) is **never** published: it becomes terminal `missed` with the
    scheduled instant and lateness in its error, and needs a fresh human
    decision. Its old approval is **detached** in the same transaction, so even
    editing the state back to `approved` cannot publish it: a brand-new approval
    (and job) is required.
-5. Releases the lock in `finally`. Work that is still `publishing` after a
-   crash is left to #19 reconciliation — the scheduler does not double-run it.
+5. Runs due publish targets (`due_at` null or in the past, current approved
+   revision) the same way. One delivery authority per draft bridges the two
+   paths: a live target parks a pending job as `stopped`, while a job that is
+   in flight, uncertain or holds recorded live media blocks the draft's
+   targets. Late targets are parked `missed`; uncertain ones stay
+   `needs_reconcile` for a human.
+6. Releases the lock in `finally`. Work that is still `publishing` after a
+   crash is reported for reconciliation (`#19` for jobs) — the scheduler does
+   not double-run it.
 
 No image session, tunnel or Meta container is created while a job is merely
-waiting; those exist only inside the publish pipeline for a job that is due.
+waiting; those exist only inside the publish pipeline for a run that is due.
 
 ## Install (operator Mac)
 
@@ -42,9 +49,11 @@ waiting; those exist only inside the publish pipeline for a job that is due.
    operator's user session via a Keychain-backed env helper or
    `launchctl setenv IGPLAN_META_ACCESS_TOKEN …`. A LaunchAgent may start with
    a locked keychain; handle that failure explicitly instead of silently
-   publishing late. Without `IGPLAN_IG_USER_ID` **and**
-   `IGPLAN_META_ACCESS_TOKEN`, `run-due` still marks missed runs and prints
-   warnings but skips due jobs with `no Meta credentials (issue #9)`.
+   publishing late. Due jobs need `IGPLAN_IG_USER_ID` **and**
+   `IGPLAN_META_ACCESS_TOKEN`; Facebook Page targets need only the token (the
+   Page token is derived per Page). Missing credentials still let `run-due`
+   mark missed runs and print warnings, but due work is skipped with
+   `no Meta credentials (issue #9)`.
 4. Validate and load:
 
    ```sh
@@ -81,13 +90,20 @@ already published posts.
 
 - `scheduler.out.log` / `scheduler.err.log` at the paths from the plist.
 - `igplan run-due --json` prints the full result (`ran`, `missed`, `skipped`,
-  `scheduleWarnings`, `startedAt`); without `--json` it prints compact lines.
+  `targets` with its own `ran`/`missed`/`skipped`, `scheduleWarnings`,
+  `startedAt`); without `--json` it prints compact lines. One pass runs due
+  jobs and due targets; a draft with a live target never delivers through its
+  job, and a target waits while its draft's job is genuinely in flight.
 - `igplan status` keeps the operator overview and adds `attention`
-  (missed/unknown jobs with reason and timestamp), `nextDue` and
-  `scheduleWarnings`. `igplan next-due --json` prints the earliest job.
+  (missed/unknown jobs with reason and timestamp), `nextDue`, `nextDueTarget`
+  and `scheduleWarnings`. `igplan next-due --json` prints `{ job, target }`: the
+  earliest job and the earliest approved target of a current revision.
 - Overlapping passes exit with code 5 (`conflict`, "scheduler already
   running"). A lock older than 2 × lease (default: 10 minutes with the
-  5-minute lease) is renamed aside and replaced once. A legacy lock file from
+  5-minute lease) is renamed aside and replaced once. The owner timestamp is
+  renewed at every processed item, so only one item running longer than the
+  window can overlap a second pass – the per-target lease still prevents
+  double publishing. A legacy lock file from
   an older version is only replaced once its mtime proves that age.
 
 ## Time and DST
@@ -96,16 +112,16 @@ Local wall-clock time is stored in `Europe/Vienna` next to an unambiguous UTC
 instant. At a DST fold (e.g. `2026-10-25T02:30`) both UTC candidates exist;
 the earlier one is the default and `scheduleWarnings` lists both. At a DST gap
 (e.g. `2026-03-29T02:30`) the local time does not exist and approval refuses
-it. Warnings appear in `run-due` and `status`; `next-due` only reports the
-earliest job. Conversion metadata never enters public post fields.
+it. Warnings appear in `run-due` and `status`; `next-due` reports the earliest
+job and target without warnings. Conversion metadata never enters public post fields.
 
 ## Known limitations
 
 - The lock is an atomic `mkdir` directory with a token-checked owner file, not
   `flock`. It reliably guards passes on the same local filesystem; it is not
   safe on network filesystems, and an unreadable/very old lock is renamed aside
-  and recreated. The per-job lease and publish-attempt CAS remain the real
-  double-publish defence.
+  and recreated. The per-unit lease (job or target) and publish-attempt CAS
+  remain the real double-publish defence.
 - `killSwitch` in the scheduler API is a library/test hook only; it is **not**
   wired to the CLI. Production stop is `igplan stop-all` followed by
   `launchctl bootout` (see above).
