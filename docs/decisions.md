@@ -222,9 +222,12 @@
   Login/Facebook Login) and exact scopes; affects token lifetime/refresh, story
   publishing, collaborations and host names. *(Login path decided 2026-12-17:
   Unified Login; see docs/architecture.md §7.)*
-- Facebook Page target (#29): the Page asset must be assigned to the system
-  user and the Page scopes added to the dashboard configuration before a Page
-  token can be derived from `/me/accounts`.
+- Facebook Page target (#29): Page discovery works since 2026-12-18 (Page
+  shared with the app, `pages_show_list` granted, Page token derivable from
+  `/me/accounts`). `pages_manage_posts` is added to the use case but cannot be
+  requested through the login configuration (the OAuth dialog errors with it
+  selected); Page publishing needs that permission with an access level that
+  the configuration accepts.
 - Whether a Meta export contains needed older media and which recognized
   formats are supported.
 - Actual publication evidence for a website article (deploy manifest/manual
