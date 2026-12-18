@@ -368,10 +368,12 @@ public entry point for this callback.
   browser or a plain local endpoint is not sufficient if an automated agent can
   trigger it. Where OS support cannot provide this, the limitation is
   documented and approval requires a separately started private process.
-- Current implementation (#20): `src/approval/approve.ts` builds the fixed-order
-  canonical payload and signs it with `src/approval/keystore.ts` (local Ed25519
-  file key); the pipeline verifies signature and binding before any lease or
-  network call. Approval, private preview, export and stop-all are CLI-only
+- Current implementation (#20/#31): `src/approval/approve.ts` builds the
+  fixed-order canonical payload and signs it through the platform-neutral
+  boundary `src/approval/signer.ts` (selected by
+  `src/approval/signer-factory.ts`); `src/approval/keystore.ts` is the file-key
+  implementation (local Ed25519). The pipeline verifies signature and binding
+  with the public key only, before any lease or network call. Approval, private preview, export and stop-all are CLI-only
   host-terminal commands; the loopback HTTP API has only the read-only
   `GET /api/v1/operator` overview. The UI session token is not an approval
   credential, so no dangerous action is reachable from the browser or an agent

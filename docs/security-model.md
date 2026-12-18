@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain token storage and login-path refresh (#9) ship against mocks. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a Keychain/Secure Enclave user-presence key (#31), a confinement beyond `sandbox-exec` (#30), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open.
+**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain token storage and login-path refresh (#9) ship against mocks. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a multi-OS user-presence signing key (#31: the platform-neutral signer interface ships; the OS backends remain open), a confinement beyond `sandbox-exec` (#30), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -126,8 +126,22 @@ GitHub Issues.
   the private data directory could read the key file and sign. The design
   assumes the agent has no access to private host data or blanket write tools;
   a Keychain/Secure Enclave/Touch-ID-backed key or a separately started private
-  signing process is still pending (#3/#9). Do not claim a strong OS boundary
+  signing process is still pending (#31). Do not claim a strong OS boundary
   until that runtime proof exists.
+- The signing boundary is platform-neutral (`src/approval/signer.ts`): a
+  signer reports its kind, `kind:fingerprint` label and capabilities
+  (`userPresence`, `exportable`). The file signer reports
+  `userPresence: false` and `exportable: true`. A future OS-backed signer must
+  report `userPresence: true` only where the OS proves presence per
+  signature (e.g. Secure Enclave/Touch ID); login-session stores such as
+  Secret Service or DPAPI report `false` because they protect against other
+  users, not against an automated process in the operator's session.
+  Publish-time verification reads only public keys (`keys/<fingerprint>.pub.pem`
+  archive, then `keys/approval.pub.pem`), never the private key, and requires
+  the stored label to equal the label recorded beside the key (legacy installs
+  without that file are treated as `local-key`), so a relabelled row cannot
+  claim an OS boundary and a signer switch keeps old approvals verifiable. Existing
+  `local-key:` approvals remain valid.
 - CLI action wording is explicit: `igplan approve` means "Jetzt veröffentlichen"
   (signed approval plus a due job), `--schedule-local <iso>` means
   "Terminieren für <local>" (a `scheduled` job), and `--export-only` means

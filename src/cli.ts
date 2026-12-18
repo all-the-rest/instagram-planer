@@ -484,6 +484,8 @@ async function main(argv: string[]): Promise<number> {
         process.stdout.write(`${JSON.stringify({
           approvalId: result.approvalId,
           fingerprint: result.fingerprint,
+          signer: result.signer,
+          userPresence: result.userPresence,
           jobId: result.jobId,
           state,
           mediaHashesCount: result.payload.mediaHashes.length,
@@ -491,7 +493,7 @@ async function main(argv: string[]): Promise<number> {
         const action = scheduleLocal === undefined
           ? `Jetzt veröffentlichen: ${result.approvalId}`
           : `Terminieren für ${scheduleLocal}: ${result.approvalId}`;
-        process.stdout.write(`${action} · ${state} · signer local-key:${result.fingerprint}\n`);
+        process.stdout.write(`${action} · ${state} · signer ${result.signer}${result.userPresence ? "" : " (no OS user-presence proof)"}\n`);
       } finally {
         db.close();
       }

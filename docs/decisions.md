@@ -177,6 +177,44 @@
   social use case, so Facebook Page targets are evaluated under it until a
   separate use case exists.
 
+## Approval signing boundary (#31, decided 2026-12-18)
+
+- **Goal:** an OS user-presence proof for the approval key, so a process
+  running as the operator without the operator's presence cannot sign an
+  executable approval. The canonical payload and the publish-time
+  re-verification do not change: publishing verifies with the public key only.
+- **One platform-neutral signer interface** (`src/approval/signer.ts`): kind,
+  fingerprint, public key, capabilities (`userPresence`, `exportable`) and the
+  stored label `kind:fingerprint`. The file key is the first implementation
+  (`local-key`, no user presence, exportable). `userPresence` is true only
+  where the OS proves the operator's presence per signature; a login-session
+  store (Secret Service, DPAPI) reports false and is documented as a weaker
+  boundary.
+- **Delivered in increments:** (1) the interface and the file key on every
+  platform; (2) macOS Secure Enclave/Touch ID, Linux Secret Service and
+  Windows DPAPI backends, each failing closed when its OS store is
+  unavailable. This host only implements increment 1; the OS backends and
+  their runtime proofs are macOS/Linux/Windows work.
+- **Migration:** existing approvals keep the `local-key:<fingerprint>` label
+  and stay verifiable with their retained public key. A new signer kind is an
+  additive prefix; an unknown prefix never verifies (fail closed). An
+  OS-backed signer is a NEW key: Secure Enclave keys are generated inside the
+  store and never equal the file key, so old approvals are not re-signed and
+  new approvals carry the new label. Every signer's public half is written to
+  `keys/approval.pub.pem` together with its label (`keys/approval.signer`) and
+  archived per fingerprint (`keys/<fingerprint>.pub.pem`/`.signer`, never
+  overwritten), so a signer switch keeps old approvals verifiable and
+  publish-time verification never needs the private key or user presence;
+  only the private key lives in the OS store.
+- **Algorithm agility moved to increment 2:** the canonical payload and the
+  Ed25519 signature scheme do not change here. Secure Enclave keys are P-256,
+  so the OS backend increment must add key-type/algorithm support to the
+  signer and verification (or a documented envelope) before it can ship.
+- **Fallback:** if no OS boundary is available, the documented limitation
+  stands (host-file boundary) unless the operator runs a separate private
+  signing process. The CLI never silently downgrades: the signer reports its
+  capabilities and the docs state the implemented boundary.
+
 ## Open points to resolve during implementation (tracked in issues)
 
 - Concrete Meta login path for the real account (Instagram Login vs Unified
@@ -190,8 +228,10 @@
   formats are supported.
 - Actual publication evidence for a website article (deploy manifest/manual
   flag/alias mapping); MDX alone does not prove public reachability.
-- Feasibility of user-presence-protected approval signing (Keychain/Secure
-  Enclave/separate private process) on the target Mac; fallback documented.
+- User-presence-protected approval signing (#31): increment 1 (the
+  platform-neutral signer interface + file key) is implemented; macOS
+  Secure Enclave/Touch ID, Linux Secret Service and Windows DPAPI backends and
+  their runtime proofs remain open. Fallback documented.
 - Best process sandboxing on macOS for the minimal image child without relying
   on deprecated `sandbox-exec`.
 - Whether React is worth its build complexity versus embedded HTML/JS.

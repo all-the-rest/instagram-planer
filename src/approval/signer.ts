@@ -1,0 +1,55 @@
+/**
+ * Platform-neutral approval signing boundary.
+ *
+ * Approval is a private host action. Every signer is loaded through this one
+ * interface so an OS-backed signer can replace the file key without touching
+ * the canonical payload or the publish-time re-verification: publishing only
+ * needs the public key, never the signing secret.
+ *
+ * Increments (see docs/decisions.md):
+ * 1. this interface + the file key (host-file boundary, no user presence);
+ * 2. macOS Secure Enclave / Touch ID, Linux Secret Service, Windows DPAPI
+ *    backends, each failing closed when the OS store is unavailable.
+ */
+/**
+ * Stored signer prefixes. `local-key` is the legacy file-key id: it must keep
+ * verifying existing approvals, so new kinds are additive only. The array is
+ * the single source of truth; the union is derived from it.
+ */
+const SIGNER_KINDS = ["local-key", "keychain-secure-enclave", "secret-service", "dpapi"] as const;
+
+export type SignerKind = (typeof SIGNER_KINDS)[number];
+
+export interface SignerCapabilities {
+  /** The OS proves the operator's presence before every signature. */
+  userPresence: boolean;
+  /** The private key can leave its store (false = non-exportable). */
+  exportable: boolean;
+}
+
+export interface ApprovalSigner {
+  readonly kind: SignerKind;
+  readonly fingerprint: string;
+  readonly publicKeyPem: string;
+  readonly capabilities: SignerCapabilities;
+  /** `kind:fingerprint`, stored verbatim with the approval. */
+  readonly label: string;
+  /** Base64 Ed25519 signature over the exact UTF-8 payload bytes. */
+  sign(payloadJson: string): string;
+  verify(payloadJson: string, signature: string): boolean;
+}
+
+export function signerLabel(kind: SignerKind, fingerprint: string): string {
+  return `${kind}:${fingerprint}`;
+}
+
+/**
+ * A stored signer label matches when its kind is known and its fingerprint is
+ * the verifying key's. An unknown kind never matches (fail closed).
+ */
+export function signerMatches(stored: string, fingerprint: string): boolean {
+  const separator = stored.indexOf(":");
+  if (separator <= 0) return false;
+  const kind = stored.slice(0, separator);
+  return (SIGNER_KINDS as readonly string[]).includes(kind) && stored.slice(separator + 1) === fingerprint;
+}

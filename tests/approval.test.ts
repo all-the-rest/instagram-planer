@@ -1,13 +1,15 @@
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
 import { createHash, createPrivateKey, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import { approvalPayload, createApproval, verifyApproval } from "../src/approval/approve.ts";
 import { FileKeyStore } from "../src/approval/keystore.ts";
+import { loadApprovalSigner } from "../src/approval/signer-factory.ts";
+import { signerMatches } from "../src/approval/signer.ts";
 import { operatorOverview, stopAll } from "../src/approval/stop-all.ts";
 import type { AgentToken } from "../src/app/routes.ts";
 import { startAppServer } from "../src/app/server.ts";
@@ -745,15 +747,18 @@ test("CLI approve signs on a seeded DB and status/stop-all read the overview", a
     assert.equal(approved.code, 0, approved.stderr);
     const [jsonLine, humanLine] = approved.stdout.trim().split("\n");
     const result = JSON.parse(jsonLine as string) as {
-      approvalId: string; fingerprint: string; jobId: string | null;
-      state: string; mediaHashesCount: number;
+      approvalId: string; fingerprint: string; signer: string; userPresence: boolean;
+      jobId: string | null; state: string; mediaHashesCount: number;
     };
     assert.match(result.approvalId, /^ap_/);
     assert.equal(result.jobId !== null, true);
     assert.equal(result.state, "approved");
     assert.equal(result.mediaHashesCount, 1);
     assert.equal(result.fingerprint.length, 16);
+    assert.equal(result.signer, `local-key:${result.fingerprint}`);
+    assert.equal(result.userPresence, false);
     assert.match(humanLine ?? "", /^Jetzt veröffentlichen: ap_/);
+    assert.match(humanLine ?? "", /\(no OS user-presence proof\)$/);
 
     const preview = await cli([
       "approval-preview", "--draft", draftId, "--data-dir", config.dataDir, "--json",
@@ -819,5 +824,118 @@ test("CLI approve signs on a seeded DB and status/stop-all read the overview", a
     assert.match(stopped.stdout, /stopped 2 job\(s\)/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the file signer is one implementation of the platform-neutral boundary", () => {
+  const f = fixture();
+  try {
+    const signer = loadApprovalSigner(f.config);
+    assert.equal(signer.kind, "local-key");
+    assert.equal(signer.label, `local-key:${signer.fingerprint}`);
+    assert.deepEqual(signer.capabilities, { userPresence: false, exportable: true });
+    assert.equal(Object.isFrozen(signer.capabilities), true, "capabilities cannot be altered");
+  } finally {
+    f.close();
+  }
+});
+
+test("a stored signer label matches only a known kind and the verifying fingerprint", () => {
+  const fp = "0123456789abcdef";
+  assert.equal(signerMatches(`local-key:${fp}`, fp), true, "legacy approvals keep verifying");
+  assert.equal(signerMatches(`keychain-secure-enclave:${fp}`, fp), true,
+    "only the explicit-key path accepts a known OS kind; the default path requires the recorded label");
+  assert.equal(signerMatches(`local-key:${fp}`, "fedcba9876543210"), false, "another key never matches");
+  assert.equal(signerMatches(`unknown-kind:${fp}`, fp), false, "an unknown kind fails closed");
+  assert.equal(signerMatches(fp, fp), false, "a bare fingerprint is not a label");
+  assert.equal(signerMatches(`local-key:${fp}:extra`, fp), false, "the whole suffix is the fingerprint");
+});
+
+test("the default verification path never loads or creates the private key", () => {
+  const f = fixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    assert.equal(created.signer, `local-key:${created.fingerprint}`);
+    assert.equal(created.userPresence, false);
+    rmSync(join(f.config.dataDir, "keys", "approval.key.pem"));
+    assert.deepEqual(verifyApproval(f.repo, f.config, created.approvalId), { ok: true, reasons: [] },
+      "the public half is enough to verify");
+    assert.equal(existsSync(join(f.config.dataDir, "keys", "approval.key.pem")), false,
+      "verification never generates a key");
+  } finally {
+    f.close();
+  }
+});
+
+test("a relabelled signer kind is rejected by the default verification path", () => {
+  const f = fixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    f.repo.db
+      .prepare("UPDATE approvals SET signer = ? WHERE id = ?")
+      .run(`dpapi:${created.fingerprint}`, created.approvalId);
+    const result = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(result.ok, false);
+    assert.match(result.reasons[0] ?? "", /signer does not match/);
+    // A legacy install without the recorded label still verifies as local-key.
+    rmSync(join(f.config.dataDir, "keys", "approval.signer"));
+    rmSync(join(f.config.dataDir, "keys", `${created.fingerprint}.signer`));
+    f.repo.db
+      .prepare("UPDATE approvals SET signer = ? WHERE id = ?")
+      .run(`local-key:${created.fingerprint}`, created.approvalId);
+    assert.equal(verifyApproval(f.repo, f.config, created.approvalId).ok, true);
+  } finally {
+    f.close();
+  }
+});
+
+test("the signer interface module imports no implementation", () => {
+  const source = readFileSync(new URL("../src/approval/signer.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /from "\.\//, "signer.ts is the boundary: no implementation imports");
+});
+
+test("a signer switch keeps old approvals verifiable and the label path bound", () => {
+  const f = fixture();
+  const other = mkdtempSync(join(tmpdir(), "igplan-second-signer-"));
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const keysDir = join(f.config.dataDir, "keys");
+    const oldPublicPem = readFileSync(join(keysDir, "approval.pub.pem"), "utf8");
+
+    // A second signer becomes the current key (as a future OS backend would).
+    const second = FileKeyStore.fromDataDir(other);
+    writeFileSync(join(keysDir, "approval.pub.pem"), second.publicKeyPem);
+    writeFileSync(join(keysDir, "approval.signer"), second.label);
+
+    assert.deepEqual(verifyApproval(f.repo, f.config, created.approvalId), { ok: true, reasons: [] },
+      "the archived public key of the old signer is still found");
+    assert.equal(verifyApproval(f.repo, f.config, created.approvalId, oldPublicPem).ok, true,
+      "the explicit-key path accepts the key recorded for its label");
+
+    f.repo.db
+      .prepare("UPDATE approvals SET signer = ? WHERE id = ?")
+      .run(`dpapi:${created.fingerprint}`, created.approvalId);
+    assert.equal(verifyApproval(f.repo, f.config, created.approvalId, oldPublicPem).ok, false,
+      "a relabelled row is rejected on the explicit-key path too");
+  } finally {
+    rmSync(other, { recursive: true, force: true });
+    f.close();
+  }
+});
+
+test("a missing verification key fails closed and never creates one", () => {
+  const f = fixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    const keysDir = join(f.config.dataDir, "keys");
+    rmSync(join(keysDir, "approval.pub.pem"));
+    rmSync(join(keysDir, `${created.fingerprint}.pub.pem`));
+    const result = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(result.ok, false);
+    assert.match(result.reasons[0] ?? "", /verification key is unavailable/);
+    assert.equal(existsSync(join(keysDir, "approval.pub.pem")), false, "no key is written");
+    assert.equal(existsSync(join(keysDir, "approval.key.pem")), true, "the private key is untouched");
+  } finally {
+    f.close();
   }
 });

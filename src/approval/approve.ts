@@ -22,7 +22,11 @@ import {
 } from "../policy/gate.ts";
 import { acknowledgedBlockers } from "../policy/rights.ts";
 import type { Approval, Draft, DraftImage, Repository } from "../store/repository.ts";
-import { FileKeyStore, fingerprintOfPublicKey, verifyWithPublicKey } from "./keystore.ts";
+import {
+  fingerprintOfPublicKey, loadApprovalPublicKey, signerLabelForFingerprint, verifyWithPublicKey,
+} from "./keystore.ts";
+import { loadApprovalSigner } from "./signer-factory.ts";
+import { signerLabel } from "./signer.ts";
 
 export interface ApprovalPerson {
   handle: string;
@@ -117,6 +121,10 @@ export interface CreateApprovalOptions {
 export interface CreateApprovalResult {
   approvalId: string;
   fingerprint: string;
+  /** `kind:fingerprint` of the signer, safe to display. */
+  signer: string;
+  /** Whether the signer proved the operator's presence (false for the file key). */
+  userPresence: boolean;
   jobId: string;
   payload: ApprovalPayload;
 }
@@ -369,7 +377,7 @@ export function createApproval(
     createdAt,
   });
   const payloadJson = JSON.stringify(payload);
-  const key = FileKeyStore.loadOrCreate(config);
+  const key = loadApprovalSigner(config);
   const signature = key.sign(payloadJson);
   const { approval, job } = repo.transaction(() => {
     const record = repo.addApproval({
@@ -380,7 +388,7 @@ export function createApproval(
       mediaHashes,
       payloadJson,
       signature,
-      signer: `local-key:${key.fingerprint}`,
+      signer: key.label,
       policyState,
       scheduleLocal,
       scheduleUtc,
@@ -416,7 +424,14 @@ export function createApproval(
     }
     return { approval: record, job: createdJob };
   });
-  return { approvalId: approval.id, fingerprint: key.fingerprint, jobId: job.id, payload };
+  return {
+    approvalId: approval.id,
+    fingerprint: key.fingerprint,
+    signer: key.label,
+    userPresence: key.capabilities.userPresence,
+    jobId: job.id,
+    payload,
+  };
 }
 
 export interface ApprovalPreview {
@@ -577,20 +592,31 @@ export function verifyApproval(
     if (!verifyWithPublicKey(approval.payloadJson, approval.signature, publicKeyPem)) {
       return { ok: false, reasons: ["approval signature is invalid"] };
     }
+    // Same exact-label rule as the default path: the supplied key may only
+    // back the label recorded for it (legacy keys default to local-key).
+    const recorded = signerLabelForFingerprint(config.dataDir, fingerprint) ??
+      signerLabel("local-key", fingerprint);
+    if (approval.signer !== recorded) {
+      return { ok: false, reasons: ["approval signer does not match the verification key"] };
+    }
   } else {
+    // Public key only: verification never loads the signing secret (an
+    // OS-backed signer may require user presence to do so, #31).
     let key;
     try {
-      key = FileKeyStore.loadOrCreate(config);
+      key = loadApprovalPublicKey(config.dataDir, approval.signer);
     } catch {
-      return { ok: false, reasons: ["local approval signing key is unavailable"] };
+      return { ok: false, reasons: ["local approval verification key is unavailable"] };
     }
-    if (!key.verify(approval.payloadJson, approval.signature)) {
+    if (!verifyWithPublicKey(approval.payloadJson, approval.signature, key.publicKeyPem)) {
       return { ok: false, reasons: ["approval signature is invalid"] };
     }
     fingerprint = key.fingerprint;
-  }
-  if (approval.signer !== `local-key:${fingerprint}`) {
-    return { ok: false, reasons: ["approval signer does not match the signing key"] };
+    // Exact label: the stored kind must be the one recorded beside the key,
+    // so a relabelled row cannot claim an OS user-presence boundary.
+    if (approval.signer !== key.label) {
+      return { ok: false, reasons: ["approval signer does not match the verification key"] };
+    }
   }
 
   const parsed = parsePayload(approval.payloadJson);
