@@ -7,10 +7,11 @@
  * Without IGPLAN_CHROMIUM the installed Google Chrome channel is used (Mac).
  * Ids and timestamps are fixed, images are drawn by the browser itself and
  * there is no private data. One caveat: the ideas panel is computed against
- * the wall clock, so its text in 05-archiv.png changes with the current date.
+ * the wall clock, so its text in the archive capture changes with the date.
  * This capture is a review artifact, not a CI gate.
  */
 
+import { strict as assert } from "node:assert";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -44,6 +45,8 @@ const ASSETS: AssetSpec[] = [
   { id: "as_000000000003", classification: "green", width: 1080, height: 1350, altText: "Detail der Druckplatte", label: "Detail", from: "#d7ecdf", to: "#7fae91", drafts: ["dr_carousel"] },
   { id: "as_000000000004", classification: "green", width: 1080, height: 1920, altText: "Schreibtisch mit Probedruck", label: "Probedruck", from: "#e6ddf2", to: "#9b86bf", drafts: ["dr_story"] },
   { id: "as_000000000005", classification: "green", width: 1080, height: 1350, altText: "Portrait im Seitenlicht", label: "Portrait", from: "#f0dcdc", to: "#bd8a8a", drafts: ["dr_green"] },
+  { id: "as_000000000006", classification: "green", width: 1080, height: 1350, altText: "Portrait im Fensterlicht", label: "Portrait II", from: "#e8e0d5", to: "#b9a184", drafts: ["dr_green"] },
+  { id: "as_000000000007", classification: "green", width: 1080, height: 1350, altText: "Portrait im Schatten", label: "Portrait III", from: "#dfe3ef", to: "#929bb5", drafts: ["dr_green"] },
 ];
 
 interface Fixture {
@@ -211,10 +214,11 @@ async function syntheticJpeg(page: Page, asset: AssetSpec): Promise<Buffer> {
   return page.screenshot({ type: "jpeg", quality: 85 });
 }
 
-async function waitForImage(page: Page): Promise<void> {
+async function waitForImage(page: Page, selector = "#main-image"): Promise<void> {
   // Browser-side expression as a string: the project has no DOM lib types.
   await page.waitForFunction(
-    "(() => { const i = document.querySelector('#main-image'); return !!i && i.complete && i.naturalWidth > 0; })()",
+    "(sel) => { const img = document.querySelector(sel); return !!img && img.complete && img.naturalWidth > 0; }",
+    selector,
   );
 }
 
@@ -223,11 +227,17 @@ async function shoot(page: Page, name: string): Promise<void> {
   // Text evidence of what the pixels show: the capture fails on wrong state.
   const summary = await page.evaluate(
     "(() => { const text = (s) => document.querySelector(s)?.textContent?.trim() ?? ''; return {" +
-      "editor: text('#draft-editor h2')," +
+      "title: text('#draft-title')," +
+      "gallery: document.querySelectorAll('#draft-gallery .gallery-card').length," +
+      "tiles: document.querySelectorAll('#lighttable .lt-tile').length," +
       "warnings: document.querySelectorAll('#draft-editor .warn').length," +
-      "images: document.querySelectorAll('#draft-editor .image-strip .thumb').length," +
-      "people: document.querySelectorAll('#people-list .tag').length," +
-      "comments: document.querySelectorAll('#side-content .comment').length," +
+      "inspector: document.querySelectorAll('#inspector .comment').length," +
+      "people: document.querySelectorAll('#inspector .tag').length," +
+      "review: text('.review-head strong')," +
+      "riskZones: document.querySelectorAll('.risk-zone').length," +
+      "grid: document.querySelectorAll('.grid-3 .grid-cell').length," +
+      "actions: document.querySelectorAll('#action-content .action').length," +
+      "ideas: document.querySelectorAll('#ideas .idea-card').length," +
       "coverage: document.querySelectorAll('#coverage-table tbody tr').length," +
       "}; })()",
   );
@@ -235,30 +245,59 @@ async function shoot(page: Page, name: string): Promise<void> {
 }
 
 async function capture(page: Page, baseUrl: string): Promise<void> {
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.setViewportSize({ width: 1440, height: 960 });
   await page.goto(baseUrl);
-  await page.locator("#draft-list button").first().waitFor();
-  await shoot(page, "01-entwuerfe.png");
+  // Full-page capture draws sticky elements at the viewport seam. The live UI
+  // keeps them sticky; review artifacts show the natural document flow instead.
+  await page.addStyleTag({ content: ".topbar, .operator-panel, .action-bar { position: static !important; }" });
+  await page.locator("#draft-gallery .gallery-card").first().waitFor();
+  await shoot(page, "01-galerie.png");
 
   await page.locator('[data-draft="dr_carousel"]').click();
-  await page.locator("#draft-editor h2").waitFor();
+  await page.locator("#draft-title").waitFor();
   await waitForImage(page);
-  await shoot(page, "02-entwurf-gelb.png");
+  await page.locator('#lighttable .lt-tile[data-asset="as_000000000002"]').click();
+  await page.evaluate("window.scrollTo(0, 0)");
+  await shoot(page, "02-leuchttisch.png");
+
+  await page.locator("#mode-post").click();
+  await page.locator(".review-panel .phone.feed").waitFor();
+  await waitForImage(page, ".media-stage img");
+  await shoot(page, "03-pruefmodus-beitrag.png");
+
+  // Exercise the light table (API reorder + undo) without another screenshot.
+  const orderNow = () => page.evaluate(
+    "Array.from(document.querySelectorAll('#lighttable .lt-tile')).map((tile) => tile.dataset.asset).join(',')",
+  );
+  assert.equal(await orderNow(), "as_000000000001,as_000000000002,as_000000000003");
+  await page.locator('#lighttable .lt-tile[data-asset="as_000000000002"] [data-op="down"]').click();
+  await page.waitForFunction("document.querySelectorAll('#lighttable .lt-tile')[1]?.dataset.asset === 'as_000000000003'");
+  await page.locator("#undo-btn").click();
+  await page.waitForFunction("document.querySelectorAll('#lighttable .lt-tile')[1]?.dataset.asset === 'as_000000000002'");
+  process.stdout.write("reorder + undo verified\n");
 
   await page.locator('[data-draft="dr_story"]').click();
-  await page.locator("#draft-editor h2").waitFor();
+  await page.locator("#mode-post").click();
+  await page.locator(".review-panel .phone.story").waitFor();
   await page.locator("#risk-toggle").check();
-  await waitForImage(page);
-  await shoot(page, "03-story-risikozonen.png");
+  await waitForImage(page, ".story-frame img");
+  await shoot(page, "04-story-risikozonen.png");
 
   await page.locator('[data-draft="dr_green"]').click();
-  await page.locator("#draft-editor h2").waitFor();
-  await waitForImage(page);
-  await shoot(page, "04-entwurf-gruen.png");
+  await page.locator("#mode-image").click();
+  await waitForImage(page, "#zoom-image");
+  await page.locator('.zoom-wrap[data-fit="done"]').waitFor();
+  await shoot(page, "05-bildpruefung.png");
+
+  await page.locator("#mode-profile").click();
+  await page.locator(".grid-3 .grid-cell").first().waitFor();
+  await shoot(page, "06-profilraster.png");
 
   await page.locator("#tab-archive").click();
+  await page.locator("#ideas .idea-card").first().waitFor();
+  await page.locator("#coverage-toggle").click();
   await page.locator("#coverage-table tbody tr").first().waitFor();
-  await shoot(page, "05-archiv.png");
+  await shoot(page, "07-archiv.png");
 }
 
 async function main(browser: Browser): Promise<void> {

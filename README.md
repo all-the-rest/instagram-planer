@@ -19,11 +19,13 @@ No Instagram logos, app graphics or private photos are included.
 
 ### Screenshots
 
-![Draft list with three synthetic drafts (carousel, story, feed)](docs/assets/01-entwuerfe.png)
-![Yellow carousel draft: phone preview, policy warning, blocked people fields, comments and a suggestion](docs/assets/02-entwurf-gelb.png)
-![Story draft with risk zones overlaid on the phone preview](docs/assets/03-story-risikozonen.png)
-![Green feed draft with confirmed mention, collaborator and image tag](docs/assets/04-entwurf-gruen.png)
-![Archive coverage table with four rows](docs/assets/05-archiv.png)
+![Draft gallery with three synthetic drafts (carousel, story, feed) as cover cards](docs/assets/01-galerie.png)
+![Light-table workspace: large image stage, contextual inspector, carousel tiles and the next-step bar](docs/assets/02-leuchttisch.png)
+![Review mode "Beitrag": Instagram-like feed preview of a carousel draft](docs/assets/03-pruefmodus-beitrag.png)
+![Story review with risk zones overlaid on the story preview](docs/assets/04-story-risikozonen.png)
+![Image review with zoom controls and a person marker on the photo](docs/assets/05-bildpruefung.png)
+![Profile grid review: a 3×3 feed layout with image inspector and carousel tiles](docs/assets/06-profilraster.png)
+![Archive: idea cards above the coverage table](docs/assets/07-archiv.png)
 
 Further deterministic evidence: an architecture map, real CLI transcripts
 from synthetic fixtures, and checked-in projection goldens.

@@ -24,6 +24,15 @@ All notable changes to this project are documented here. Format based on
 
 ### Changed
 
+- **Light-table web UI**: the local UI is rebuilt around the draft as a
+  photography workspace – a visual draft gallery with cover thumbnails, a
+  large image stage with a contextual inspector (image, post, suggestions,
+  people), a carousel light table with drag-and-drop and keyboard reordering,
+  an explicit cover choice and undo, a review mode (post / image / profile)
+  that keeps story risk zones, and a next-step bar derived from open items;
+  binding approval stays in the terminal (`igplan approve`). The operations
+  panel moves into a collapsible header, and archive ideas now sit above the
+  toggleable coverage table (see `docs/proposals/ui-redesign-astra.md`).
 - **Instagram-like draft preview**: the phone mock now mirrors Instagram's feed
   and story chrome (avatar ring, header, action icons, caption, story progress,
   reply bar and a legibility scrim), the web UI is German throughout (archive
