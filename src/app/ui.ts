@@ -1,5 +1,7 @@
+import { STYLES } from "./ui-styles.ts";
+
 /**
- * Embedded HTML/CSS/JS. No build step, no development server, no copied
+ * Embedded HTML/JS. No build step, no development server, no copied
  * Instagram assets: the phone preview is composed from neutral shapes.
  * German labels, English code.
  */
@@ -12,68 +14,7 @@ export function renderIndex(options: { sessionToken: string }): string {
 <meta name="session-token" content="${options.sessionToken}">
 <title>Instagram-Planer</title>
 <style>
-  :root { color-scheme: light dark; font-family: system-ui, sans-serif; --border: #8884; --muted: #8889; }
-  * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
-  header { padding: .75rem 1.25rem; border-bottom: 1px solid var(--border); display: flex; gap: 1rem; align-items: center; }
-  header h1 { font-size: 1.1rem; margin: 0; }
-  nav button { background: none; border: 1px solid var(--border); border-radius: 999px; padding: .3rem .8rem; cursor: pointer; color: inherit; }
-  nav button.active { background: #4b7bec; border-color: #4b7bec; color: #fff; }
-  main { flex: 1; display: grid; grid-template-columns: minmax(0,1fr) 400px; }
-  #workspace { padding: 1.25rem; overflow: auto; }
-  aside { border-left: 1px solid var(--border); padding: 1.25rem; overflow: auto; }
-  .muted { color: var(--muted); }
-  .draft-list button, .idea-card { display: block; width: 100%; text-align: left; margin-bottom: .5rem; padding: .6rem .75rem; border: 1px solid var(--border); border-radius: 10px; background: none; color: inherit; cursor: pointer; }
-  .phone { width: 340px; border: 2px solid #8888; border-radius: 30px; padding: 10px; background: #000; color: #fff; }
-  .phone.feed { width: 360px; background: #111; }
-  .ig-head { display: flex; align-items: center; gap: .5rem; padding: .25rem 0 .5rem; }
-  .avatar { width: 28px; height: 28px; border-radius: 50%; background: linear-gradient(45deg,#777,#333); }
-  .ig-name { font-size: .8rem; }
-  .media-stage { position: relative; background: #000; border-radius: 6px; overflow: hidden; user-select: none; }
-  .media-stage img { display: block; width: 100%; height: 420px; object-fit: contain; }
-  .media-stage.story img { height: 560px; }
-  .dots { display: flex; gap: 5px; justify-content: center; padding: .4rem 0; }
-  .dots span { width: 6px; height: 6px; border-radius: 50%; background: #8888; }
-  .dots span.on { background: #4b7bec; }
-  .progress { display: flex; gap: 4px; padding: .35rem 0; }
-  .progress span { flex: 1; height: 3px; background: #fff6; border-radius: 2px; }
-  .progress span.on { background: #fff; }
-  .risk-zone { position: absolute; left: 0; right: 0; background: #e74c3c55; border: 1px dashed #e74c3c; pointer-events: none; }
-  .risk-zone.top { top: 0; }
-  .risk-zone.bottom { bottom: 0; }
-  .caption-box { padding: .5rem 0; font-size: .85rem; white-space: pre-wrap; }
-  .image-strip { display: flex; gap: .5rem; flex-wrap: wrap; margin: .75rem 0; }
-  .thumb { width: 84px; border: 1px solid var(--border); border-radius: 8px; padding: 4px; }
-  .thumb img { width: 100%; height: 60px; object-fit: cover; display: block; border-radius: 4px; background: #000; }
-  .thumb .ops { display: flex; justify-content: space-between; margin-top: 3px; }
-  .thumb button { border: none; background: none; cursor: pointer; color: inherit; padding: 0 3px; }
-  .thumb .cover { font-size: .65rem; color: #4b7bec; text-align: center; }
-  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; width: 340px; margin: .5rem 0; }
-  .grid-3 img { width: 100%; aspect-ratio: 1; object-fit: cover; background: #000; }
-  label { display: block; font-size: .8rem; margin: .6rem 0 .2rem; color: var(--muted); }
-  textarea, input[type=text], input[type=number], select { width: 100%; padding: .45rem; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
-  textarea { min-height: 90px; resize: vertical; }
-  .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-  .btn { border: 1px solid var(--border); background: none; color: inherit; padding: .35rem .7rem; border-radius: 8px; cursor: pointer; }
-  .btn.primary { background: #4b7bec; border-color: #4b7bec; color: #fff; }
-  .btn.danger { border-color: #e74c3c; color: #e74c3c; }
-  .btn:disabled { opacity: .45; cursor: not-allowed; }
-  .comment, .suggestion { border: 1px solid var(--border); border-radius: 8px; padding: .5rem; margin: .4rem 0; font-size: .85rem; }
-  .comment.agent { border-left: 4px solid #4b7bec; }
-  .comment.human { border-left: 4px solid #27ae60; }
-  .badge { font-size: .7rem; padding: 0 .4rem; border-radius: 999px; border: 1px solid var(--border); }
-  .badge.pending { border-color: #e67e22; color: #e67e22; }
-  .tag { display: inline-flex; gap: .3rem; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: .1rem .5rem; margin: .15rem; font-size: .75rem; }
-  .tag button { border: none; background: none; color: inherit; cursor: pointer; }
-  .tag.unconfirmed { border-style: dashed; border-color: #e67e22; }
-  .warn { border: 1px solid #e67e22; background: #e67e2222; border-radius: 8px; padding: .5rem .65rem; margin: .5rem 0; font-size: .85rem; }
-  .warn.red { border-color: #e74c3c; background: #e74c3c22; }
-  .banner { border: 1px solid #e74c3c; background: #e74c3c22; border-radius: 8px; padding: .5rem .65rem; margin: .5rem 0; font-size: .85rem; }
-  .error { color: #e74c3c; }
-  .ok { color: #27ae60; }
-  table { width: 100%; border-collapse: collapse; font-size: .85rem; }
-  th, td { text-align: left; padding: .35rem; border-bottom: 1px solid var(--border); }
-  .hidden { display: none !important; }
+${STYLES}
 </style>
 </head>
 <body>
@@ -89,8 +30,9 @@ export function renderIndex(options: { sessionToken: string }): string {
   <section id="workspace">
     <div id="drafts-view">
       <h2>Entwürfe</h2>
-      <div id="draft-list" class="draft-list muted">Erster Start: <code>igplan serve</code> und einen Entwurf über die CLI anlegen.</div>
+      <div id="draft-list" class="draft-list">Erster Start: <code>igplan serve</code> und einen Entwurf über die CLI anlegen.</div>
       <div id="draft-editor" class="hidden"></div>
+      <p id="editor-hint" class="muted">Wähle oben einen Entwurf, um ihn zu prüfen.</p>
     </div>
     <div id="archive-view" class="hidden">
       <h2>Archiv-Abdeckung</h2>
@@ -121,6 +63,46 @@ export function renderIndex(options: { sessionToken: string }): string {
   const store = {
     get riskZones() { try { const v = JSON.parse(localStorage.getItem("igplan.riskZones")); const clamp = (n, d) => typeof n === "number" && Number.isFinite(n) ? Math.max(0, Math.min(60, n)) : d; return v && typeof v === "object" ? { top: clamp(v.top, 10), bottom: clamp(v.bottom, 18) } : { top: 10, bottom: 18 }; } catch { return { top: 10, bottom: 18 }; } },
     set riskZones(v) { localStorage.setItem("igplan.riskZones", JSON.stringify(v)); },
+  };
+  const ICONS = {
+    heart: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 20.8S4.3 16 2.3 11.5A5.3 5.3 0 0 1 12 6.2a5.3 5.3 0 0 1 9.7 5.3C19.7 16 12 20.8 12 20.8z"/></svg>',
+    comment: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/></svg>',
+    share: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg>',
+    save: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 3h12v18l-6-4-6 4z"/></svg>',
+  };
+  const LABELS = {
+    format: { feed: "Feed", story: "Story", carousel: "Karussell", reel: "Reel" },
+    draftStatus: { draft: "Entwurf", scheduled: "geplant", published: "veröffentlicht", failed: "fehlgeschlagen" },
+    policy: { green: "grün", yellow: "gelb", red: "rot", unknown: "unbekannt" },
+    role: { mention: "Erwähnung", collaborator: "Co-Autor", image_tag: "Bildmarkierung" },
+    commentStatus: { open: "offen", resolved: "erledigt", dismissed: "verworfen" },
+    target: { post: "Beitrag", image: "Bild", field: "Feld" },
+    ideaKind: { new: "neu", anniversary: "Jahrestag", season: "Saison", keyword: "Stichwort" },
+    coverageState: {
+      feed_published: "Feed-Beitrag veröffentlicht",
+      story_reel_or_collab: "nur Story/Reel oder Kooperation",
+      planned: "geplant",
+      draft_exists: "Entwurf vorhanden",
+      check_mapping: "Zuordnung prüfen",
+      no_hit_in_checked_range: "kein Treffer im geprüften Bereich",
+      coverage_unclear: "Abdeckung unklar",
+      postponed_or_excluded: "zurückgestellt oder ausgeschlossen",
+    },
+    dataQuality: { ok: "ok", partial: "teilweise", unclear: "unklar" },
+    login: { instagram_login: "Instagram-Login", unified_login: "Unified Login" },
+  };
+  const label = (map, value) => map[value] ?? String(value ?? "");
+  const fmtDateTime = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? String(iso ?? "") : d.toLocaleString("de-AT", { dateStyle: "medium", timeStyle: "short" }); };
+  const fmtDate = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? String(iso ?? "") : d.toLocaleDateString("de-AT", { day: "2-digit", month: "2-digit", year: "numeric" }); };
+  const ago = (iso) => {
+    const t = new Date(iso).getTime();
+    if (!Number.isFinite(t)) return "";
+    const min = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (min < 60) return Math.max(1, min) + " Min.";
+    const hours = Math.round(min / 60);
+    if (hours < 24) return hours + " Std.";
+    const days = Math.round(hours / 24);
+    return days < 30 ? days + " Tg." : fmtDate(iso);
   };
   const state = {
     draft: null, comments: [], suggestions: [], imageIndex: 0, tagMode: false, showRisk: false,
@@ -160,8 +142,8 @@ export function renderIndex(options: { sessionToken: string }): string {
     const list = $("#draft-list");
     if (!data.drafts.length) { list.textContent = "Noch kein Entwurf. Über die CLI oder den OpenCode-Skill starten."; return; }
     list.innerHTML = data.drafts.map((d) =>
-      '<button data-draft="' + esc(d.id) + '"><strong>' + esc(d.id) + '</strong> · ' + esc(d.format) + ' · ' + esc(d.status) +
-      '<br><span class="muted">Rev. ' + d.revision + " · " + esc(d.caption.slice(0, 60)) + "</span></button>").join("");
+      '<button data-draft="' + esc(d.id) + '"><strong>' + esc(d.id) + '</strong> · ' + esc(label(LABELS.format, d.format)) + ' · ' + esc(label(LABELS.draftStatus, d.status)) +
+      '<br><span class="muted">Rev. ' + d.revision + " · " + esc(d.caption.length > 60 ? d.caption.slice(0, 60) + "…" : d.caption) + "</span></button>").join("");
     list.querySelectorAll("button[data-draft]").forEach((button) => button.addEventListener("click", () => openDraft(button.dataset.draft)));
   }
 
@@ -175,8 +157,15 @@ export function renderIndex(options: { sessionToken: string }): string {
       try {
         const fresh = await api("/api/v1/drafts/" + draftId);
         if (fresh.revision !== state.draft.revision) {
-          state.conflict = fresh.revision;
-          renderConflict();
+          const active = document.activeElement;
+          const editing = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
+          if (!editing) {
+            await openDraft(draftId);
+            setStatus("Entwurf wurde außerhalb dieser Ansicht geändert – neu geladen");
+          } else {
+            state.conflict = fresh.revision;
+            renderConflict();
+          }
         }
       } catch { /* transient poll errors are not user-facing */ }
     }, 5000);
@@ -191,10 +180,17 @@ export function renderIndex(options: { sessionToken: string }): string {
     state.conflict = null;
     state.operator = null;
     $("#draft-editor").classList.remove("hidden");
+    $("#editor-hint").classList.add("hidden");
+    await loadOperator();
     renderDraft();
     renderSide();
-    void loadOperator();
     startPolling();
+  }
+
+  function accountName() {
+    const accounts = state.operator ? state.operator.accounts : [];
+    const active = accounts.find((account) => state.draft && account.id === state.draft.accountId);
+    return active ? active.username : "dein_konto";
   }
 
   function images() { return state.draft ? state.draft.images.filter((image) => image.role === "main") : []; }
@@ -205,7 +201,13 @@ export function renderIndex(options: { sessionToken: string }): string {
     const el = $("#conflict-banner");
     if (!el) return;
     el.classList.toggle("hidden", state.conflict === null);
-    el.textContent = state.conflict === null ? "" : "Dieser Entwurf wurde zwischenzeitlich geändert (Rev. " + state.conflict + "). Neu laden, um nichts zu überschreiben.";
+    if (state.conflict === null) { el.textContent = ""; return; }
+    el.textContent = "Dieser Entwurf wurde zwischenzeitlich geändert (Rev. " + state.conflict + "). ";
+    const button = document.createElement("button");
+    button.className = "btn";
+    button.textContent = "Neu laden";
+    button.onclick = () => openDraft(state.draft.id);
+    el.appendChild(button);
   }
 
   function renderDraft() {
@@ -216,32 +218,44 @@ export function renderIndex(options: { sessionToken: string }): string {
     const policy = draft.policy;
     const media = current
       ? '<img id="main-image" src="' + previewUrl(current.assetId) + '" alt="' + esc(current.altText || "Vorschau") + '">'
-      : '<div style="height:420px;display:grid;place-items:center" class="muted">Kein Bild im Entwurf</div>';
+      : '<div class="media-empty muted">Kein Bild im Entwurf</div>';
     const risk = isStory && state.showRisk && !state.pureImage
       ? '<div class="risk-zone top" style="height:' + state.riskZones.top + '%"></div><div class="risk-zone bottom" style="height:' + state.riskZones.bottom + '%"></div>' : "";
+    const WARN_LABELS = { yellow: "gelb", red: "rot", unknown: "unbekannt" };
     const warnings = policy.warnings.map((w) =>
-      '<div class="warn ' + (w.startsWith("red") ? "red" : "") + '">' + esc(w) + "</div>").join("");
+      '<div class="warn ' + (w.startsWith("red") ? "red" : "") + '">' +
+      esc(w.replace(/^(yellow|red|unknown):/, (_, key) => WARN_LABELS[key] + ":")) + "</div>").join("");
     const captionText = state.captionExpanded ? draft.caption : draft.caption.slice(0, 140);
     const grid = state.showGrid
       ? '<div class="grid-3">' + list.map((image) => '<img src="' + previewUrl(image.assetId) + '" alt="">').join("") + "</div>"
       : "";
+    const account = esc(accountName());
+    const phone = isStory
+      ? '<div class="phone story"><div class="story-frame">' + media + risk +
+          (state.pureImage ? "" :
+            '<div class="story-chrome"><div>' +
+              '<div class="progress">' + list.map((_, i) => '<span class="' + (i === state.imageIndex ? "on" : "") + '"></span>').join("") + "</div>" +
+              '<div class="story-head"><div class="avatar ring"><span></span></div><strong>' + account + '</strong><span class="time">' + esc(ago(draft.updatedAt)) + '</span><span class="story-close">✕</span></div>' +
+            '</div><div class="story-bottom"><div class="story-reply">Antworte auf ' + account + " …</div>" + ICONS.heart + ICONS.share + "</div></div>") +
+        "</div></div>"
+      : '<div class="phone feed">' +
+          '<div class="ig-head"><div class="avatar ring"><span></span></div><div class="ig-name"><strong>' + account + '</strong> · ' + esc(ago(draft.updatedAt)) + '</div><span class="ig-more">⋯</span></div>' +
+          '<div class="media-stage">' + media +
+            (list.length > 1 ? '<div class="dots">' + list.map((_, i) => '<span class="' + (i === state.imageIndex ? "on" : "") + '"></span>').join("") + "</div>" : "") + "</div>" +
+          '<div class="ig-actions">' + ICONS.heart + ICONS.comment + ICONS.share + '<span class="save">' + ICONS.save + "</span></div>" +
+          '<div class="ig-likes"><strong>Gefällt dir</strong></div>' +
+          '<div class="ig-caption"><strong>' + account + "</strong>" + esc(captionText) +
+            (draft.caption.length > 140 ? ' <button id="expand-caption">' + (state.captionExpanded ? "weniger" : "mehr") + "</button>" : "") + "</div>" +
+        "</div>";
 
     $("#draft-editor").innerHTML =
       '<div class="row" style="justify-content:space-between"><h2 style="margin:.2rem 0">' + esc(draft.id) + '</h2>' +
-      '<div class="row"><span class="badge">Rev. ' + draft.revision + '</span><span class="badge">' + esc(draft.format) + '</span>' +
-      '<span class="badge">Policy: ' + esc(draft.policyState) + '</span></div></div>' +
+      '<div class="row"><span class="badge">Rev. ' + draft.revision + '</span><span class="badge">' + esc(label(LABELS.format, draft.format)) + '</span>' +
+      '<span class="badge">Prüfung: ' + esc(label(LABELS.policy, draft.policyState)) + '</span></div></div>' +
       '<div id="conflict-banner" class="banner' + (state.conflict === null ? " hidden" : "") + '"></div>' +
       warnings +
       '<div class="row" style="align-items:flex-start;gap:1rem">' +
-      '<div class="' + (isStory ? "phone story" : "phone feed") + '">' +
-        (isStory && !state.pureImage ? '<div class="progress">' + list.map((_, i) => '<span class="' + (i === state.imageIndex ? "on" : "") + '"></span>').join("") + '</div>' : "") +
-        (!isStory ? '<div class="ig-head"><div class="avatar"></div><div class="ig-name">dein_konto</div></div>' : "") +
-        '<div class="media-stage ' + (isStory ? "story" : "") + '">' + media + risk + "</div>" +
-        (isStory
-          ? (state.pureImage ? "" : '<div class="caption-box muted">Antwortbereich · Link-Sticker manuell</div>')
-          : '<div class="dots">' + list.map((_, i) => '<span class="' + (i === state.imageIndex ? "on" : "") + '"></span>').join("") + "</div>" +
-            '<div class="caption-box">' + esc(captionText) + (draft.caption.length > 140 ? ' <button class="btn" id="expand-caption">' + (state.captionExpanded ? "weniger" : "mehr") + "</button>" : "") + "</div>") +
-      "</div>" +
+      phone +
       '<div style="flex:1;min-width:260px">' +
         '<div id="aspect-warning" class="warn hidden"></div>' +
         '<div class="row" style="margin-top:.25rem">' +
@@ -263,17 +277,17 @@ export function renderIndex(options: { sessionToken: string }): string {
         '<div class="thumb"><img src="' + previewUrl(image.assetId) + '" alt="">' +
         (i === 0 ? '<div class="cover">Cover</div>' : "") +
         '<div class="ops">' +
-        (i > 0 ? '<button data-op="cover" data-i="' + i + '" title="als Cover">★</button>' : "<span></span>") +
-        '<button data-op="up" data-i="' + i + '" title="nach vorne">↑</button>' +
-        '<button data-op="down" data-i="' + i + '" title="nach hinten">↓</button>' +
-        '<button data-op="remove" data-i="' + i + '" title="entfernen">✕</button></div></div>').join("") + "</div>" +
+        (i > 0 ? '<button data-op="cover" data-i="' + i + '" title="als Cover" aria-label="als Cover">★</button>' : "<span></span>") +
+        '<button data-op="up" data-i="' + i + '" title="nach vorne" aria-label="nach vorne">↑</button>' +
+        '<button data-op="down" data-i="' + i + '" title="nach hinten" aria-label="nach hinten">↓</button>' +
+        '<button data-op="remove" data-i="' + i + '" class="remove" title="entfernen" aria-label="entfernen">✕</button></div></div>').join("") + "</div>" +
       '<label for="caption">Caption</label><textarea id="caption">' + esc(draft.caption) + "</textarea>" +
       '<div id="alt-fields">' + list.map((image) =>
         '<label>Alt-Text ' + esc(image.assetId) + '</label>' +
         '<input type="text" data-alt="' + esc(image.assetId) + '" value="' + esc(image.altText) + '">').join("") + "</div>" +
       '<div id="people-list">' + (draft.people || []).map((person) =>
-        '<span class="tag ' + (person.confirmed ? "" : "unconfirmed") + '">' + esc(person.handle) + " · " + esc(person.role) +
-        (person.role === "image_tag" ? " (" + Number(person.x).toFixed(2) + ", " + Number(person.y).toFixed(2) + ")" : "") +
+        '<span class="tag ' + (person.confirmed ? "" : "unconfirmed") + '">' + esc(person.handle) + " · " + esc(label(LABELS.role, person.role)) +
+        (person.role === "image_tag" ? " (Position " + Math.round(Number(person.x) * 100) + " % / " + Math.round(Number(person.y) * 100) + " %)" : "") +
         (person.confirmed ? ' <span class="badge">bestätigt</span>' : ' <button data-confirm="' + esc(person.id) + '" title="Handle bestätigen">✓ bestätigen</button>') +
         (person.role === "mention" ? ' <button data-insert="' + esc(person.handle) + '" title="in Caption einfügen">@ einfügen</button>' : "") +
         ' <button data-person="' + esc(person.id) + '">✕</button></span>').join("") + "</div>";
@@ -333,6 +347,7 @@ export function renderIndex(options: { sessionToken: string }): string {
         const alternativeIds = all.filter((image) => image.role !== "main").map((image) => image.assetId);
         try {
           if (button.dataset.op === "remove") {
+            if (!confirm("Bild aus dem Entwurf entfernen?")) return;
             await api("/api/v1/drafts/" + state.draft.id + "/images/" + mainIds[i], { method: "DELETE" });
           } else {
             let target = button.dataset.op === "cover" ? 0 : button.dataset.op === "up" ? i - 1 : i + 1;
@@ -437,22 +452,22 @@ export function renderIndex(options: { sessionToken: string }): string {
     $("#side-content").innerHTML =
       "<h3>Kommentare</h3>" +
       state.comments.map((c) =>
-        '<div class="comment ' + (c.author === "agent" ? "agent" : "human") + '"><strong>' + esc(c.author) + "</strong> · " + esc(c.targetKind) +
-        (c.assetId ? " · " + esc(c.assetId) : "") + "<br>" + esc(c.body) + '<br><span class="muted">' + esc(c.status) + " · Rev. " + c.sourceRevision + "</span></div>").join("") +
+        '<div class="comment ' + (c.author === "agent" ? "agent" : "human") + '"><strong>' + esc(c.author === "agent" ? "Agent" : "Mensch") + "</strong> · " + esc(label(LABELS.target, c.targetKind)) +
+        (c.assetId ? " · " + esc(c.assetId) : "") + "<br>" + esc(c.body) + '<br><span class="muted">' + esc(label(LABELS.commentStatus, c.status)) + " · Rev. " + c.sourceRevision + "</span></div>").join("") +
       '<textarea id="new-comment" placeholder="Notiz zum Beitrag, Bild oder Feld …"></textarea>' +
       '<div class="row"><select id="comment-target" style="width:auto"><option value="post">Beitrag</option><option value="image">Bild</option><option value="field">Feld</option></select>' +
       '<button class="btn primary" id="send-comment">Kommentar speichern</button></div>' +
       "<h3>Vorschläge</h3>" +
       (state.suggestions.length ? state.suggestions.map((s) =>
-        '<div class="suggestion"><strong>' + esc(s.id) + "</strong> · " + esc(s.status) + " · Basis Rev. " + s.baseRevision +
-        '<pre style="white-space:pre-wrap;font-size:.75rem">' + esc(JSON.stringify(s.changes, null, 1)) + "</pre>" +
+        '<div class="suggestion"><strong>' + esc(s.id) + "</strong> · " + esc({ proposed: "vorgeschlagen", accepted: "übernommen", discarded: "verworfen", stale: "veraltet" }[s.status] ?? s.status) + " · Basis Rev. " + s.baseRevision +
+        '<pre style="white-space:pre-wrap;font-size:.75rem">' + esc(s.changes && typeof s.changes.caption === "string" && Object.keys(s.changes).length === 1 ? "Caption: " + s.changes.caption : JSON.stringify(s.changes, null, 1)) + "</pre>" +
         (s.status === "proposed" ? '<div class="row"><button class="btn primary" data-accept="' + esc(s.id) + '">Übernehmen</button><button class="btn" data-discard="' + esc(s.id) + '">Verwerfen</button></div>' : "") + "</div>").join("")
         : '<p class="muted">Keine Vorschläge.</p>') +
       "<h3>Personen</h3>" +
       (yellow ? '<div class="warn">Gelber Beitrag: keine Erwähnungen, Tags oder Co-Autoren möglich.</div>' : "") +
       '<div class="row"><input type="text" id="mention-handle" placeholder="@handle" style="width:60%" ' + (yellow ? "disabled" : "") + '><button class="btn" id="add-mention" ' + (yellow ? "disabled" : "") + ">Erwähnen</button></div>" +
       '<div class="row"><input type="text" id="collab-handle" placeholder="@collaborator" style="width:60%" ' + (yellow ? "disabled" : "") + '><button class="btn" id="add-collab" ' + (yellow ? "disabled" : "") + ">Co-Autor</button></div>" +
-      '<p class="muted">' + (draft ? "Format " + esc(draft.format) + " · aktualisiert " + esc(draft.updatedAt) : "") + "</p>" +
+      '<p class="muted">' + (draft ? "Format " + esc(label(LABELS.format, draft.format)) + " · aktualisiert " + esc(fmtDateTime(draft.updatedAt)) : "") + "</p>" +
       "<h3>Freigabe & Stopp</h3>" +
       '<p class="muted">Freigabe, Export und Stopp erfolgen im Terminal: igplan approve|approval-preview|export|stop-all</p>' +
       "<h3>Betrieb</h3>" +
@@ -497,9 +512,13 @@ export function renderIndex(options: { sessionToken: string }): string {
     const overview = state.operator;
     if (!panel || !overview) return;
     const rows = (entries, empty) => entries.length ? entries : '<tr><td colspan="4" class="muted">' + empty + "</td></tr>";
-    const accounts = rows(overview.accounts.map((account) =>
-      "<tr><td>" + esc(account.username) + "</td><td>" + esc(account.loginMethod) + "</td><td>" +
-      esc(account.externalAccountId) + "</td><td>" + esc(account.id) + "</td></tr>").join(""), "keine");
+    const accounts = overview.accounts.length
+      ? overview.accounts.map((account) =>
+          '<div class="account-row"><strong>' + esc(account.username) + "</strong>" +
+          (state.draft && state.draft.accountId === account.id ? ' <span class="badge">aktiv</span>' : "") +
+          '<br><span class="muted">' +
+          esc(label(LABELS.login, account.loginMethod)) + " · " + esc(account.externalAccountId) + " · " + esc(account.id) + "</span></div>").join("")
+      : '<p class="muted">keine</p>';
     const approvals = rows(overview.approvals.map((approval) =>
       "<tr><td>" + esc(approval.draftId) + "</td><td>" + esc(approval.revision) + "</td><td>" +
       esc(approval.signer) + "</td><td>" + esc(approval.createdAt) + "</td></tr>").join(""), "keine");
@@ -517,15 +536,14 @@ export function renderIndex(options: { sessionToken: string }): string {
       : '<span class="muted">keine aktiven Bildrouten</span>';
     const sync = overview.lastArchiveSync;
     panel.innerHTML =
-      "<h4>Konten</h4><table><thead><tr><th>Name</th><th>Login</th><th>Externe ID</th><th>ID</th></tr></thead><tbody>" +
-      accounts + "</tbody></table>" +
+      "<h4>Konten</h4>" + accounts +
       "<h4>Aktive Freigaben</h4><table><thead><tr><th>Entwurf</th><th>Rev.</th><th>Signer</th><th>Zeit</th></tr></thead><tbody>" +
       approvals + "</tbody></table>" +
       "<h4>Offene Jobs</h4><table><thead><tr><th>Entwurf</th><th>Status</th><th>Termin (UTC)</th><th>Konto</th></tr></thead><tbody>" +
       jobs + "</tbody></table>" +
       "<h4>Aufmerksamkeit nötig</h4><table><thead><tr><th>Entwurf</th><th>Status</th><th>Termin (UTC)</th><th>Grund · Zeit</th></tr></thead><tbody>" +
       attention + "</tbody></table>" +
-      "<h4>Archiv-Sync</h4><p class='muted'>" + esc(sync ? sync.status + " · " + (sync.lastSuccessAt || "nie") : "keine Aufzeichnung") + "</p>" +
+      "<h4>Archiv-Sync</h4><p class='muted'>" + esc(sync ? ({ success: "erfolgreich", error: "Fehler", running: "läuft", never: "nie" }[sync.status] ?? sync.status) + " · " + (sync.lastSuccessAt ? fmtDateTime(sync.lastSuccessAt) : "nie") : "keine Aufzeichnung") + "</p>" +
       "<h4>Bildrouten</h4><p>" + routes + "</p>";
   }
 
@@ -541,11 +559,11 @@ export function renderIndex(options: { sessionToken: string }): string {
     const definition = $("#coverage-definition").value;
     const data = await api("/api/v1/archive/coverage?definition=" + encodeURIComponent(definition));
     document.querySelector("#coverage-table tbody").innerHTML = data.rows.map((row) =>
-      "<tr><td>" + esc(row.title) + "</td><td>" + esc(row.state) + "</td><td>" + esc(row.dataQuality) + "</td><td>" +
-      esc(row.lastInstagramUse ? row.lastInstagramUse.slice(0, 10) : "–") + "</td><td>" + esc(row.mainAction) + "</td></tr>").join("");
+      "<tr><td>" + esc(row.title) + "</td><td>" + esc(label(LABELS.coverageState, row.state)) + "</td><td>" + esc(label(LABELS.dataQuality, row.dataQuality)) + "</td><td>" +
+      esc(row.lastInstagramUse ? fmtDate(row.lastInstagramUse) : "–") + "</td><td>" + esc(row.mainAction) + "</td></tr>").join("");
     const ideas = await api("/api/v1/archive/ideas?max=6");
     $("#ideas").innerHTML = ideas.ideas.length ? ideas.ideas.map((idea) =>
-      '<div class="idea-card"><strong>' + esc(idea.title) + '</strong> <span class="badge">' + esc(idea.kind) + "</span><br>" +
+      '<div class="idea-card"><strong>' + esc(idea.title) + '</strong> <span class="badge">' + esc(label(LABELS.ideaKind, idea.kind)) + "</span><br>" +
       '<span class="muted">Warum jetzt:</span> ' + esc(idea.whyNow) + "<br>" +
       '<span class="muted">Was gab es schon:</span> ' + esc(idea.whatExisted) + "<br>" +
       '<span class="muted">Was wäre neu:</span> ' + esc(idea.whatIsNew) + "</div>").join("") : '<p class="muted">Keine passenden Ideen.</p>';
@@ -556,7 +574,14 @@ export function renderIndex(options: { sessionToken: string }): string {
       document.querySelectorAll("nav button").forEach((other) => other.classList.toggle("active", other === button));
       $("#drafts-view").classList.toggle("hidden", button.dataset.view !== "drafts");
       $("#archive-view").classList.toggle("hidden", button.dataset.view !== "archive");
-      if (button.dataset.view === "archive") loadArchive().catch((error) => setStatus(error.message, true));
+      if (button.dataset.view === "archive") {
+        stopPolling();
+        $("#side-content").innerHTML = '<p class="muted">Archiv-Ansicht: Abdeckung und Ideen. Kommentare, Personen und Freigaben bearbeitest du in einem Entwurf.</p>';
+        loadArchive().catch((error) => setStatus(error.message, true));
+      } else if (state.draft) {
+        renderSide();
+        startPolling();
+      }
     };
   });
   $("#coverage-definition").onchange = () => loadArchive().catch((error) => setStatus(error.message, true));

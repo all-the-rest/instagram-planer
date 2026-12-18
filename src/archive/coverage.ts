@@ -36,14 +36,14 @@ export interface CoverageRow {
 }
 
 const MAIN_ACTION: Record<CoverageState, string> = {
-  feed_published: "open post or check unused photos",
-  story_reel_or_collab: "decide whether an own feed post is still wanted",
-  planned: "view, change or stop the schedule",
-  draft_exists: "continue the saved draft",
-  check_mapping: "open the comparison",
-  no_hit_in_checked_range: "create a suggestion",
-  coverage_unclear: "complete data or decide consciously",
-  postponed_or_excluded: "only via the matching filter",
+  feed_published: "Beitrag öffnen oder ungenutzte Fotos prüfen",
+  story_reel_or_collab: "entscheiden, ob noch ein eigener Feed-Beitrag gewünscht ist",
+  planned: "Termin ansehen, ändern oder stoppen",
+  draft_exists: "gespeicherten Entwurf fortsetzen",
+  check_mapping: "Vergleich öffnen",
+  no_hit_in_checked_range: "Vorschlag anlegen",
+  coverage_unclear: "Daten vervollständigen oder bewusst entscheiden",
+  postponed_or_excluded: "nur über den passenden Filter",
 };
 
 export function computeCoverage(

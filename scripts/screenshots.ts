@@ -204,9 +204,9 @@ function seed(images: ReadonlyMap<string, Buffer>): Fixture {
 /** Draw a decodable demo JPEG in the browser: no image tooling required. */
 async function syntheticJpeg(page: Page, asset: AssetSpec): Promise<Buffer> {
   await page.setViewportSize({ width: asset.width, height: asset.height });
-  const font = Math.round(asset.width / 10);
+  const font = Math.round(asset.width / 22);
   await page.setContent(
-    `<body style="margin:0"><div style="width:${asset.width}px;height:${asset.height}px;display:grid;place-items:center;background:linear-gradient(160deg,${asset.from},${asset.to});font:600 ${font}px system-ui,sans-serif;color:#fff;text-shadow:0 2px 10px rgba(0,0,0,.35)">${asset.label}</div></body>`,
+    `<body style="margin:0"><div style="width:${asset.width}px;height:${asset.height}px;display:grid;place-items:center;background:linear-gradient(160deg,${asset.from},${asset.to});font:600 ${font}px system-ui,sans-serif;color:#fff"><span style="background:rgba(0,0,0,.4);padding:.2em .5em;border-radius:.3em">${asset.label}</span></div></body>`,
   );
   return page.screenshot({ type: "jpeg", quality: 85 });
 }

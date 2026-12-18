@@ -22,6 +22,16 @@ All notable changes to this project are documented here. Format based on
   the canonical approval payload binding and the target lifecycle/pipeline
   boundaries (`@anomaly/tear`, dev-only).
 
+### Changed
+
+- **Instagram-like draft preview**: the phone mock now mirrors Instagram's feed
+  and story chrome (avatar ring, header, action icons, caption, story progress,
+  reply bar and a legibility scrim), the web UI is German throughout (archive
+  states, idea texts, roles, comment and suggestion metadata), long table values
+  wrap instead of clipping, draft captions truncate with an ellipsis, and an
+  externally changed draft auto-reloads while no field is focused (otherwise a
+  banner offers "Neu laden").
+
 ## [0.1.2] - 2026-12-17
 
 ### Fixed

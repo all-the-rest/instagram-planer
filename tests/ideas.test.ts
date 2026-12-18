@@ -24,9 +24,9 @@ test("anniversary within the window is an idea with explanation", () => {
   const ideas = generateIdeas([article()], { today });
   assert.equal(ideas.length, 1);
   assert.equal(ideas[0]?.kind, "anniversary");
-  assert.match(ideas[0]?.whyNow ?? "", /anniversary/);
-  assert.match(ideas[0]?.whatExisted ?? "", /no confirmed/);
-  assert.match(ideas[0]?.whatIsNew ?? "", /unused/);
+  assert.match(ideas[0]?.whyNow ?? "", /Jahrestag/);
+  assert.match(ideas[0]?.whatExisted ?? "", /kein bestätigter/);
+  assert.match(ideas[0]?.whatIsNew ?? "", /ungenutzte/);
   assert.equal(JSON.stringify(ideas).includes("reach"), false);
 });
 
@@ -39,7 +39,7 @@ test("anniversary outside the window falls back to season or nothing", () => {
 test("season idea appears when the event month matches the current season", () => {
   const ideas = generateIdeas([article({ eventDate: "2025-10-01" })], { today });
   assert.equal(ideas[0]?.kind, "season");
-  assert.match(ideas[0]?.whyNow ?? "", /autumn/);
+  assert.match(ideas[0]?.whyNow ?? "", /Herbst/);
 });
 
 test("default cooldown hides recently used series, special occasion overrides", () => {

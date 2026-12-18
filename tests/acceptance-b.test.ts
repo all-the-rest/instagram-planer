@@ -212,7 +212,7 @@ test("B: an anniversary idea hides a planned duplicate and a blocked series", ()
 
     const ideas = generateIdeas(ideaArticlesFromArchive(repo), { today: new Date("2026-11-10T12:00:00Z") });
     assert.deepEqual(ideas.map((idea) => idea.articleId), ["ar_due"]);
-    assert.match(ideas[0]?.whyNow ?? "", /anniversary/u);
+    assert.match(ideas[0]?.whyNow ?? "", /Jahrestag/u);
   } finally {
     close();
   }

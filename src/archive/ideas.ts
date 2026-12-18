@@ -66,6 +66,13 @@ const SEASONS: Record<string, string[]> = {
   autumn: ["09", "10", "11"],
 };
 
+const SEASON_LABELS: Record<keyof typeof SEASONS, string> = {
+  winter: "Winter",
+  spring: "Frühling",
+  summer: "Sommer",
+  autumn: "Herbst",
+};
+
 function seasonOf(month: number): keyof typeof SEASONS {
   const key = Object.entries(SEASONS).find(([, months]) => months.includes(String(month).padStart(2, "0")))?.[0];
   return (key ?? "winter") as keyof typeof SEASONS;
@@ -73,6 +80,18 @@ function seasonOf(month: number): keyof typeof SEASONS {
 
 function daysBetween(a: Date, b: Date): number {
   return Math.abs(a.getTime() - b.getTime()) / 86_400_000;
+}
+
+/** Local Austrian date, falling back to the raw day part for unparsable input. */
+function germanDate(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime())
+    ? iso.slice(0, 10)
+    : date.toLocaleDateString("de-AT", { day: "2-digit", month: "2-digit", year: "numeric" });
+}
+
+function daysLabel(days: number): string {
+  return days === 1 ? "1 Tag" : `${days} Tagen`;
 }
 
 /** Days until the next anniversary (0 = today), using local calendar date. */
@@ -121,11 +140,11 @@ export function generateIdeas(articles: IdeaArticle[], options: IdeaOptions): Id
     const special = options.specialOccasions?.has(article.articleId) ?? false;
     if (article.lastUsedAt && !special && daysBetween(options.today, new Date(article.lastUsedAt)) < cooldown) continue;
 
-    const lastUsed = article.lastUsedAt ? `last used on ${article.lastUsedAt.slice(0, 10)}` : "no confirmed feed post yet";
+    const lastUsed = article.lastUsedAt ? `zuletzt genutzt am ${germanDate(article.lastUsedAt)}` : "noch kein bestätigter Feed-Beitrag";
     const whatIsNew =
       article.unusedPhotos !== null && article.unusedPhotos > 0
-        ? `${article.unusedPhotos} unused shots still available`
-        : "new angle or occasion; no unused shots recorded";
+        ? `${article.unusedPhotos} ungenutzte Aufnahmen verfügbar`
+        : "neuer Blickwinkel oder Anlass; keine ungenutzten Aufnahmen erfasst";
 
     let idea: Idea | null = null;
 
@@ -138,7 +157,7 @@ export function generateIdeas(articles: IdeaArticle[], options: IdeaOptions): Id
           title: article.title,
           kind: "anniversary",
           score: 100 - anniversaryIn,
-          whyNow: `anniversary of the ${eventYear} event in ${Math.round(anniversaryIn)} day(s)`,
+          whyNow: `Jahrestag des Anlasses ${eventYear} in ${daysLabel(Math.round(anniversaryIn))}`,
           whatExisted: lastUsed,
           whatIsNew,
           lastUsedAt: article.lastUsedAt,
@@ -152,7 +171,7 @@ export function generateIdeas(articles: IdeaArticle[], options: IdeaOptions): Id
             title: article.title,
             kind: "season",
             score: 50,
-            whyNow: `${currentSeason} season fits the event from ${article.eventDate.slice(0, 10)}`,
+            whyNow: `${SEASON_LABELS[currentSeason]} passt zum Anlass vom ${germanDate(article.eventDate)}`,
             whatExisted: lastUsed,
             whatIsNew,
             lastUsedAt: article.lastUsedAt,
@@ -172,7 +191,7 @@ export function generateIdeas(articles: IdeaArticle[], options: IdeaOptions): Id
           title: article.title,
           kind: "keyword",
           score: 40,
-          whyNow: `manual keyword "${hit}" matches the current period`,
+          whyNow: `manuelles Stichwort „${hit}“ passt zum aktuellen Zeitraum`,
           whatExisted: lastUsed,
           whatIsNew,
           lastUsedAt: article.lastUsedAt,
