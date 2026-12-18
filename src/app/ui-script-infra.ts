@@ -4,12 +4,78 @@
  * comes from /api/v1/operator; no invented token states or logout.
  */
 export const INFRA = `
-  const AGENT_PROMPTS = [
-    "Prüfe meine Entwürfe und schlage kürzere Captions vor",
-    "Kommentiere Entwurf <id> mit einer Begründung",
-    "Schlage Alt-Texte für die Bilder von Entwurf <id> vor – Änderungen erst nach meiner Freigabe",
-    "Synchronisiere das Archiv und schlage passende Serien vor",
-  ];
+  const AGENT_ICONS = ["✦", "✎", "▣", "⌕"];
+
+  /** Context tasks: real ids only, never a visible placeholder. */
+  function agentTasks() {
+    const draft = state.draft;
+    const image = draft ? currentImage() : null;
+    const pick = state.archivePicks.length ? state.archivePicks[0] : "";
+    const archive = {
+      icon: 3, title: "Archiv-Abdeckung prüfen",
+      prompt: pick ? "Prüfe die Archiv-Abdeckung für Serie " + pick + " und schlage passende Bild-Links vor"
+        : "Prüfe die Archiv-Abdeckung meiner Serien und schlage passende Bild-Links vor",
+      note: pick ? "Kopiert die ID der vorgemerkten Serie" : "Kopiert den Auftrag für alle Serien",
+    };
+    if (!state.drafts.length) return [archive];
+    return [
+      {
+        icon: 0, title: "Entwürfe prüfen",
+        prompt: draft ? "Prüfe Entwurf " + draft.id + " und schlage eine kürzere Caption vor"
+          : "Prüfe meine Entwürfe und schlage kürzere Captions vor",
+        note: draft ? "Kopiert den Prompt inklusive Entwurfs-ID" : "Kopiert den allgemeinen Auftrag ohne Entwurfs-ID",
+      },
+      {
+        icon: 1, title: "Begründung notieren",
+        prompt: draft ? "Kommentiere Entwurf " + draft.id + " mit einer Begründung, was du geprüft hast"
+          : "Kommentiere meine Entwürfe mit einer Begründung, was du geprüft hast",
+        note: draft ? "Kopiert die Entwurfs-ID" : "Kopiert den Auftrag für alle Entwürfe",
+      },
+      {
+        icon: 2, title: "Alt-Text vorschlagen",
+        prompt: image ? "Schlage einen Alt-Text für Bild " + imageNumber(image.assetId) + " (#" +
+          image.assetId.slice(-6) + ") in Entwurf " + draft.id + " vor – ich entscheide, ob ich ihn übernehme"
+          : "Schlage Alt-Texte für die Bilder meiner Entwürfe vor – ich entscheide, ob ich sie übernehme",
+        note: image ? "Kopiert Bildnummer, Asset-ID und Entwurfs-ID" : "Kopiert den allgemeinen Auftrag",
+      },
+      archive,
+    ];
+  }
+
+  function renderAgentInline() {
+    const tasks = agentTasks();
+    const rows = tasks.map((task, index) => '<div class="agent-task">' +
+      '<span class="agent-task-icon" aria-hidden="true">' + esc(AGENT_ICONS[task.icon]) + '</span>' +
+      '<div class="agent-task-body"><strong>' + esc(task.title) + '</strong>' +
+      '<code class="agent-task-prompt">' + esc(task.prompt) + '</code>' +
+      '<span class="muted small">' + esc(task.note) + '</span></div>' +
+      '<button class="btn small-btn" data-copy-inline="' + index + '" aria-label="Prompt kopieren: ' +
+      esc(task.title) + '">Kopieren</button></div>').join("");
+    const head = (extra) => '<div class="agent-inline-head"><strong>Mit deinem Agenten arbeiten</strong>' +
+      '<span class="muted small">Der Agent schlägt vor – du entscheidest.</span>' + (extra || "") +
+      '<button class="btn small-btn" data-agent-manage>Verwalten …</button></div>';
+    const home = $("#agent-inline");
+    if (home) {
+      const hint = state.drafts.length ? "" :
+        '<p class="muted small">Sobald Entwürfe vorhanden sind, kommen Prüf-, Kommentar- und Alt-Text-Aufgaben hinzu.</p>';
+      home.innerHTML = state.draft ? "" : head("") + '<div class="agent-task-grid">' + rows + '</div>' + hint;
+      home.classList.toggle("hidden", !!state.draft);
+    }
+    const editor = $("#agent-inline-editor");
+    if (editor) {
+      const toggle = '<button class="btn small-btn" data-agent-inline-toggle aria-expanded="' +
+        (state.agentCompactOpen ? "true" : "false") + '">' +
+        (state.agentCompactOpen ? "Aufgaben verbergen" : "Aufgaben anzeigen") + '</button>';
+      editor.classList.add("compact");
+      editor.innerHTML = head(toggle) + (state.agentCompactOpen ? '<div class="agent-task-grid">' + rows + '</div>' : "");
+    }
+  }
+
+  function copyIds(text, note) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => setStatus(note)).catch(() => setStatus(text));
+    } else setStatus(text);
+  }
 
   function accountById(id) {
     const accounts = state.operator ? state.operator.accounts : [];
@@ -39,14 +105,14 @@ export const INFRA = `
     const parts = current.username.replace(/^@/, "").split(/[._-]/).filter(Boolean);
     const initials = (parts[0] ? parts[0][0] : "?") + (parts[1] ? parts[1][0] : "");
     return { initials, name: "@" + current.username, symbol: "✓", avatar: avatarUrl(current),
-      text: accounts.length > 1 ? "Verbunden · " + accounts.length + " Konten" : "Verbunden", tone: "ok" };
+      text: "Verbunden · " + accounts.length + (accounts.length === 1 ? " Konto" : " Konten"), tone: "ok" };
   }
   function renderAccountChip() {
     const chip = $("#account-chip");
     if (!chip) return;
     const s = chipState();
     chip.className = "account-chip " + s.tone;
-    chip.innerHTML = '<span class="chip-avatar">' + esc(s.initials) +
+    chip.innerHTML = '<span class="chip-avatar"><span class="chip-initials" aria-hidden="true">' + esc(s.initials) + '</span>' +
       (s.avatar ? '<img class="chip-avatar-img" src="' + esc(s.avatar) + '" alt="Profilbild von ' + esc(s.name) +
         '" onerror="this.remove()">' : '') + '</span>' +
       '<span class="chip-name">' + esc(s.name) + '</span>' +
@@ -113,8 +179,10 @@ export const INFRA = `
       '<p class="muted small">Der Agent bereitet vor und schlägt vor. Du prüfst und entscheidest – er gibt nie frei und veröffentlicht nie.</p></div>' +
       '<button class="btn" id="agent-close">Schließen</button></div>' +
       '<h4>Im Alltag</h4>' +
-      AGENT_PROMPTS.map((prompt, index) => '<div class="prompt-card"><code>' + esc(prompt) + '</code>' +
-        '<button class="btn small-btn" data-copy-prompt="' + index + '">Kopieren</button></div>').join("") +
+      agentTasks().map((task, index) => '<div class="prompt-card"><strong>' + esc(task.title) + '</strong>' +
+        '<code>' + esc(task.prompt) + '</code>' +
+        '<button class="btn small-btn" data-copy-prompt="' + index + '" aria-label="Prompt kopieren: ' +
+        esc(task.title) + '">Kopieren</button></div>').join("") +
       '<h4>Technische Einrichtung</h4>' +
       '<div class="prompt-card"><code>.opencode/skills/instagram-planer/SKILL.md · ' + esc(location.origin) + '</code>' +
       '<button class="btn small-btn" data-copy-agent>Installationsanleitung kopieren</button></div>' +
@@ -132,9 +200,14 @@ export const INFRA = `
   }
 
   function closeAgent() {
+    if (!state.agentOpen) return;
     state.agentOpen = false;
     $("#agent-sheet").classList.add("hidden");
     setAgentExpanded(false);
+    const trigger = state.agentTrigger && state.agentTrigger.isConnected
+      ? state.agentTrigger : ($("#agent-toggle") || $("#agent-toggle-empty"));
+    if (trigger) trigger.focus({ preventScroll: true });
+    state.agentTrigger = null;
   }
   function setAgentExpanded(open) {
     for (const id of ["agent-toggle", "agent-toggle-empty"]) {
@@ -149,13 +222,16 @@ export const INFRA = `
     if (chip) chip.setAttribute("aria-expanded", "false");
   }
   function openAgent() {
+    if (document.activeElement && document.activeElement !== document.body) state.agentTrigger = document.activeElement;
     state.agentOpen = true;
+    updateDecisionBadge();
     renderAgentPanel();
     $("#agent-sheet").classList.remove("hidden");
     setAgentExpanded(true);
     closeAccountPanel();
     $("#decision-panel").classList.add("hidden");
     $("#operator-panel").classList.add("hidden");
+    $("#agent-close").focus({ preventScroll: true });
   }
   function toggleAccountPanel() {
     const panel = $("#account-panel");
@@ -188,8 +264,22 @@ export const INFRA = `
     if (el && el.id === "agent-sheet") { closeAgent(); return true; }
     if (button && button.hasAttribute("data-retry")) { void retryInfra(); return true; }
     if (button && button.hasAttribute("data-copy-agent")) { copyIds(agentInstructions(), "Installationsanleitung kopiert"); return true; }
+    if (button && button.hasAttribute("data-agent-manage")) { openAgent(); return true; }
+    if (button && button.hasAttribute("data-agent-inline-toggle")) {
+      state.agentCompactOpen = !state.agentCompactOpen;
+      renderAgentInline();
+      const toggle = $("#agent-inline-editor [data-agent-inline-toggle]");
+      if (toggle) toggle.focus({ preventScroll: true });
+      return true;
+    }
+    if (button && button.dataset.copyInline !== undefined) {
+      const inlineTask = agentTasks()[Number(button.dataset.copyInline)];
+      copyIds(inlineTask ? inlineTask.prompt : "", "Prompt kopiert");
+      return true;
+    }
     if (button && button.dataset.copyPrompt !== undefined) {
-      copyIds(AGENT_PROMPTS[Number(button.dataset.copyPrompt)] || "", "Beispielauftrag kopiert");
+      const task = agentTasks()[Number(button.dataset.copyPrompt)];
+      copyIds(task ? task.prompt : "", "Beispielauftrag kopiert");
       return true;
     }
     if (button && button.hasAttribute("data-copy")) { copyIds(button.getAttribute("data-copy"), "Befehl kopiert"); return true; }

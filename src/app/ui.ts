@@ -37,7 +37,7 @@ ${STYLES}
 <div id="global-hint" class="global-hint hidden" role="status" aria-live="polite"></div>
 <section id="account-panel" class="info-panel hidden" aria-label="Kontodetails"><div id="account-panel-content"></div></section>
 <section id="decision-panel" class="decision-panel hidden" aria-label="Entscheidungen über alle Entwürfe">
-  <div class="decision-head"><h2>Entscheidungen</h2><span class="muted small">Alle Entwürfe · Vorschläge, Sichtprüfungen, Personen, Konflikte</span></div>
+  <div class="decision-head"><h2>Was braucht deine Aufmerksamkeit?</h2><span class="muted small">Eine Aufgabe nach der anderen · alle Entwürfe · Hindernisse vor Vorschlägen</span></div>
   <div class="decision-filters">
     <label for="decision-kind">Art</label>
     <select id="decision-kind" class="compact"><option value="all">alle Arten</option><option value="suggestion">Vorschlag</option><option value="sight">Sichtprüfung</option><option value="person">Person</option><option value="conflict">Konflikt</option></select>
@@ -55,8 +55,9 @@ ${STYLES}
 <main>
   <div id="drafts-view">
     <section id="hero" class="hero" aria-label="Einstieg"></section>
+    <section id="agent-inline" class="agent-inline" aria-label="Mit deinem Agenten arbeiten"></section>
     <section id="gallery-section" class="gallery-section" aria-labelledby="gallery-heading">
-      <div class="gallery-head"><h2 id="gallery-heading">Laufende Arbeiten</h2><span id="gallery-count" class="muted"></span></div>
+      <div class="gallery-head"><h2 id="gallery-heading" tabindex="-1">Laufende Arbeiten</h2><span id="gallery-count" class="muted"></span></div>
       <div id="draft-gallery" class="draft-gallery"><div class="gallery-empty muted">Entwürfe werden geladen …</div></div>
     </section>
     <section id="draft-editor" class="editor hidden" aria-label="Geöffneter Entwurf"></section>
@@ -107,7 +108,7 @@ ${STYLES}
 </main>
 <footer id="action-bar" class="action-bar hidden"><div id="action-content" class="action-content"></div></footer>
 <div id="approval-sheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Freigabeabzug"><div id="sheet-content" class="approval-sheet"></div></div>
-<div id="agent-sheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Mit einem Agenten steuern"><div id="agent-content" class="agent-sheet"></div></div>
+<div id="agent-sheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Einrichtung des Agenten"><div id="agent-content" class="agent-sheet"></div></div>
 <script>
 ${CLIENT_SCRIPT}
 </script>

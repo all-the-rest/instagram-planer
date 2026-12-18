@@ -3,7 +3,6 @@
  * Delegated listeners keep the dynamic DOM simple. Ends with the boot calls.
  */
 export const EVENTS = `
-  let captionTimer = null;
   let dragAssetId = null;
 
   async function loadDrafts() {
@@ -36,7 +35,10 @@ export const EVENTS = `
       const draft = state.drafts.find((item) => item.id === entry.id);
       if (draft && entry.full) draft.detail = entry.full;
     }
+    // nextStepFor() reads detail/suggestions, so the home must follow the data.
+    renderGallery();
     renderDecisionPanel();
+    updateDecisionBadge();
   }
 
   async function reloadDraft() {
@@ -73,8 +75,7 @@ export const EVENTS = `
   async function openDraft(id) {
     setStatus("");
     closeSheet();
-    clearTimeout(captionTimer);
-    if (state.draft) await flushPending();
+    if (state.draft) { await flushCaption(); await flushPending(); }
     const [draft, comments, suggestions] = await Promise.all([
       api("/api/v1/drafts/" + encodeURIComponent(id)),
       api("/api/v1/drafts/" + encodeURIComponent(id) + "/comments"),
@@ -95,24 +96,23 @@ export const EVENTS = `
     state.zoom = 100;
     state.fitFor = null;
     if (state.view !== "drafts") switchView("drafts");
-    state.galleryCollapsed = true;
+    $("#hero").classList.add("hidden");
     $("#gallery-section").classList.add("hidden-way");
     $("#draft-editor").classList.remove("hidden");
     await loadOperator();
     renderGallery();
     renderEditor();
+    $("#back-to-gallery").focus({ preventScroll: true });
     void loadDecisions();
     startPolling();
   }
 
   async function backToGallery() {
-    clearTimeout(captionTimer);
-    if (state.draft) await flushPending();
+    if (state.draft) { await flushCaption(); await flushPending(); }
     stopPolling();
     state.draft = null;
     state.reviewMode = "";
     state.sheetOpen = false;
-    state.galleryCollapsed = false;
     $("#approval-sheet").classList.add("hidden");
     $("#draft-editor").classList.add("hidden");
     $("#gallery-section").classList.remove("hidden-way");
@@ -120,6 +120,7 @@ export const EVENTS = `
     renderActionBar();
     renderAccountChip();
     $("#hero").scrollIntoView({ block: "start" });
+    $("#gallery-heading").focus({ preventScroll: true });
   }
 
   async function focusDecision(entry) {
@@ -142,17 +143,24 @@ export const EVENTS = `
       setStatus("Revision im geöffneten Entwurf prüfen");
     }
     $("#draft-editor").scrollIntoView({ block: "start" });
+    const target = $("#inspector input:not(:disabled), #inspector button:not(:disabled), #conflict-banner button:not(:disabled)");
+    if (target) target.focus({ preventScroll: true });
   }
 
   function switchView(view) {
-    setStatus("");
-    state.view = view;
+    setStatus(""); state.view = view;
     $$("nav button").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
     $("#drafts-view").classList.toggle("hidden", view !== "drafts");
     $("#archive-view").classList.toggle("hidden", view !== "archive");
-    if (view === "archive") { stopPolling(); loadArchive().catch((error) => setStatus(error.message, true)); }
-    else if (state.draft) startPolling();
+    if (view === "archive") {
+      $("#decision-panel").classList.add("hidden");
+      $("#decision-toggle").setAttribute("aria-expanded", "false");
+      closeAccountPanel(); closeAgent();
+      stopPolling(); loadArchive().catch((error) => setStatus(error.message, true));
+    } else if (state.draft) startPolling();
     renderActionBar();
+    const nav = $("#tab-" + view);
+    if (nav) nav.focus({ preventScroll: true });
   }
 
   async function loadArchive() {
@@ -172,9 +180,18 @@ export const EVENTS = `
 
   function openSheet() {
     if (!state.draft) return;
+    if (!state.sheetTrigger) {
+      const active = document.activeElement;
+      state.sheetTrigger = active && active !== document.body && active.id ? "#" + active.id : "#sheet-open";
+    }
     state.sheetOpen = true;
+    state.sheetDraft = JSON.parse(JSON.stringify(state.draft));
+    state.sheetIssues = openPoints().filter((point) => point.action !== "approve");
+    state.sheetSuggestions = state.suggestions.slice();
+    state.sheetStale = false;
     $("#approval-sheet").classList.remove("hidden");
     renderSheet();
+    $("#sheet-close").focus({ preventScroll: true });
     if (!state.operatorLoaded && !state.operatorError) {
       api("/api/v1/operator").then((data) => {
         state.operator = data;
@@ -185,12 +202,22 @@ export const EVENTS = `
   }
   function closeSheet() {
     state.sheetOpen = false;
+    state.sheetDraft = null;
+    state.sheetIssues = [];
+    state.sheetSuggestions = [];
+    state.sheetStale = false;
     $("#approval-sheet").classList.add("hidden");
+    const trigger = $(state.sheetTrigger || "#sheet-open") || $("#sheet-open");
+    if (trigger) trigger.focus({ preventScroll: true });
+    state.sheetTrigger = null;
   }
-  function copyIds(text, note) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => setStatus(note)).catch(() => setStatus(text));
-    } else setStatus(text);
+  async function reloadSheet() {
+    const id = state.draft.id;
+    const trigger = state.sheetTrigger;
+    closeSheet();
+    await openDraft(id);
+    state.sheetTrigger = trigger;
+    openSheet();
   }
 
   async function loadOperator() {
@@ -302,6 +329,7 @@ export const EVENTS = `
     if (view) { switchView(view); return; }
     if (button && button.id === "sheet-open") { openSheet(); return; }
     if (button && button.id === "sheet-close") { closeSheet(); return; }
+    if (button && button.id === "sheet-reload") { void reloadSheet(); return; }
     if (el.id === "approval-sheet") { closeSheet(); return; }
     if (button && button.dataset.pick) {
       const id = button.dataset.pick;
@@ -347,6 +375,7 @@ export const EVENTS = `
         $("#operator-toggle").setAttribute("aria-expanded", "false");
         closeAccountPanel();
         closeAgent();
+        if (state.view !== "drafts") switchView("drafts");
         void loadDecisions();
       }
       return;
@@ -368,7 +397,7 @@ export const EVENTS = `
     if (el.id === "main-image" || el.id === "zoom-image") { void tagClick(el, event); return; }
     if (!button || !state.draft) return;
     const mode = button.dataset.mode;
-    if (mode) {
+    if (mode !== undefined) {
       if (mode === "image") { state.fitFor = null; state.zoom = 100; }
       state.reviewMode = mode;
       renderEditor();
@@ -440,25 +469,37 @@ export const EVENTS = `
     if (button.dataset.accept) {
       state.previewSuggestionId = null;
       void api("/api/v1/suggestions/" + encodeURIComponent(button.dataset.accept) + "/accept", { method: "POST" })
-        .then(() => reloadDraft()).then(() => { void loadDecisions(); setStatus("Vorschlag übernommen"); })
+        .then(() => reloadDraft()).then(() => afterDecision("Vorschlag übernommen"))
         .catch((error) => setStatus(error.message, true));
       return;
     }
     if (button.dataset.discard) {
       state.previewSuggestionId = null;
       void api("/api/v1/suggestions/" + encodeURIComponent(button.dataset.discard) + "/discard", { method: "POST" })
-        .then(() => reloadDraft()).then(() => { void loadDecisions(); setStatus("Vorschlag verworfen"); })
+        .then(() => reloadDraft()).then(() => afterDecision("Vorschlag verworfen"))
         .catch((error) => setStatus(error.message, true));
+      return;
+    }
+    if (button.dataset.allow) {
+      const id = button.dataset.allow;
+      state.markAllowed[id] = true;
+      renderInspector();
+      const card = $$("#inspector .person-decision").find((node) => node.dataset.personId === id);
+      const next = card && card.querySelector("button:not(:disabled)");
+      if (next) next.focus({ preventScroll: true });
+      setStatus("Markierung für diese Ansicht zugelassen");
       return;
     }
     if (button.dataset.confirm) {
       void api("/api/v1/people/" + encodeURIComponent(button.dataset.confirm) + "/confirm", { method: "PATCH" })
-        .then(() => reloadDraft()).catch((error) => setStatus(error.message, true));
+        .then(() => reloadDraft()).then(() => afterDecision("Identität bestätigt"))
+        .catch((error) => setStatus(error.message, true));
       return;
     }
     if (button.dataset.person) {
       void api("/api/v1/people/" + encodeURIComponent(button.dataset.person), { method: "DELETE" })
-        .then(() => reloadDraft()).catch((error) => setStatus(error.message, true));
+        .then(() => reloadDraft()).then(() => afterDecision("Markierung entfernt"))
+        .catch((error) => setStatus(error.message, true));
       return;
     }
     if (button.dataset.insert) { void insertMention(button.dataset.insert); return; }
@@ -486,6 +527,7 @@ export const EVENTS = `
         state.reviewed[state.draft.id + ":" + image.assetId] = el.checked;
         renderActionBar();
         renderDecisionPanel();
+        if (el.checked) void afterDecision("Für mich gemerkt", false);
       }
     } else if (el.id === "decision-kind" || el.id === "decision-draft" || el.id === "decision-state") {
       const key = el.id === "decision-kind" ? "kind" : el.id === "decision-draft" ? "draft" : "state";
@@ -505,28 +547,9 @@ export const EVENTS = `
     const el = event.target;
     if (!el || el.id !== "caption" || !state.draft) return;
     clearTimeout(captionTimer);
-    const value = el.value;
-    const draftId = state.draft.id;
-    const revision = state.draft.revision;
-    captionTimer = setTimeout(async () => {
-      // Abort when the draft changed or was reloaded meanwhile: a late PATCH
-      // would otherwise write this caption into another draft or a stale revision.
-      if (!state.draft || state.draft.id !== draftId || state.draft.revision !== revision) return;
-      try {
-        const updated = await api("/api/v1/drafts/" + encodeURIComponent(draftId), {
-          method: "PATCH",
-          headers: { "if-match": '"' + revision + '"' },
-          body: JSON.stringify({ caption: value }),
-        });
-        if (!state.draft || state.draft.id !== draftId) return;
-        state.draft = updated;
-        setStatus("gespeichert");
-        renderActionBar();
-      } catch (error) {
-        setStatus(error.message, true);
-        if (error.status === 409) { state.conflict = state.draft.revision + 1; renderConflict(); renderActionBar(); renderDecisionPanel(); }
-      }
-    }, 500);
+    // Keep the value so an explicit flush can still save it before navigation.
+    pendingCaption = { draftId: state.draft.id, revision: state.draft.revision, value: el.value };
+    captionTimer = setTimeout(() => { void flushCaption(); }, 500);
   });
 
   document.addEventListener("keydown", (event) => {

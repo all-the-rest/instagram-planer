@@ -51,7 +51,7 @@ export const DECISIONS = `
       for (const suggestion of state.decisionSuggestions[draft.id] || []) {
         const stale = isStale(suggestion, revision);
         const done = suggestion.status !== "proposed";
-        result.push({ ...base, id: "sug:" + suggestion.id, kind: "suggestion", status: done ? "done" : "open", stale,
+        result.push({ ...base, id: "sug:" + suggestion.id, kind: "suggestion", status: stale ? "stale" : done ? "done" : "open", stale,
           blocker: false, priority: 3,
           text: done ? "Vorschlag " + label(LABELS.suggestionStatus, suggestion.status) : "Caption-Vorschlag von Agent",
           context: done ? "entschieden · keine Aktion nötig" : stale
@@ -66,19 +66,29 @@ export const DECISIONS = `
         const number = mains.findIndex((image) => image.assetId === assetId) + 1;
         result.push({ ...base, id: "sight:" + key, kind: "sight", status: done ? "done" : "open", assetId,
           blocker: true, priority: 1,
-          text: "Bild " + Math.max(1, number) + (done ? " · Sichtprüfung notiert" : " braucht Sichtprüfung"),
+          text: "Bild " + Math.max(1, number) + (done ? " · für mich gemerkt" : " braucht Sichtprüfung"),
           context: label(LABELS.format, detail.format) + " · manuelle Sichtprüfung" });
       }
       const unconfirmed = (detail.people || []).filter((person) => !person.confirmed).length;
       if (unconfirmed) result.push({ ...base, id: "people:" + draft.id, kind: "person", status: "open",
-        blocker: true, priority: 2, text: unconfirmed + " Person(en) unbestätigt", context: "Handles vor Freigabe bestätigen" });
+        blocker: true, priority: 2, text: plural(unconfirmed, "Person", "Personen") + " unbestätigt", context: "Handles vor Freigabe bestätigen" });
       if (state.draft && state.draft.id === draft.id && state.conflict !== null) {
         result.push({ ...base, id: "conflict:" + draft.id, kind: "conflict", status: "open",
           blocker: true, priority: 0, text: "Änderungskonflikt – Revision " + state.conflict, context: "Entwurf neu laden" });
       }
     }
-    // Real release blockers first; optional agent suggestions last.
-    return result.sort((a, b) => (a.status === "done") - (b.status === "done") || a.priority - b.priority);
+    // Actionable blockers first; decided and stale entries can never be open.
+    return result.sort((a, b) =>
+      (a.status === "done" || a.status === "stale") - (b.status === "done" || b.status === "stale") || a.priority - b.priority);
+  }
+
+  /** One source of truth for the header counter, even behind open dialogs. */
+  function updateDecisionBadge() {
+    const badge = $("#decision-badge");
+    if (!badge) return;
+    const count = state.decisions.filter((entry) => entry.status === "open").length;
+    badge.textContent = count ? String(count) : "";
+    badge.classList.toggle("hidden", count === 0);
   }
 
   function renderDecisionPanel() {
@@ -87,8 +97,7 @@ export const DECISIONS = `
     const all = collectDecisions();
     state.decisions = all;
     const open = all.filter((entry) => entry.status === "open").length;
-    const badge = $("#decision-badge");
-    if (badge) { badge.textContent = open ? String(open) : ""; badge.classList.toggle("hidden", open === 0); }
+    updateDecisionBadge();
     const filters = state.decisionFilters;
     const draftSelect = $("#decision-draft");
     if (draftSelect) {
@@ -112,11 +121,21 @@ export const DECISIONS = `
       (entry.stale ? '<span class="badge stale">veraltet</span>' : '') +
       '<span class="decision-text"><strong>' + esc(entry.text) + '</strong>' +
       '<span class="muted small">' + esc(entry.draftTitle) + ' · ' + esc(entry.context) + '</span></span>' +
-      '<span class="badge">' + esc(entry.status === "open" ? "offen" : "erledigt") + '</span></button>';
+      (entry.status === "stale" ? '' : '<span class="badge">' +
+        esc(entry.status === "open" ? "offen" : "erledigt") + '</span>') + '</button>';
     const blockers = visible.filter((entry) => entry.blocker);
     const optional = visible.filter((entry) => !entry.blocker);
     host.innerHTML = '<div class="muted small">' + visible.length + ' von ' + all.length + ' Einträgen · offen: ' + open + '</div>' +
       (blockers.length ? '<h4 class="decision-priority">Freigabehindernisse zuerst</h4>' + blockers.map(rowHtml).join("") : '') +
       (optional.length ? '<h4 class="decision-priority">Vorschläge – optional</h4>' + optional.map(rowHtml).join("") : '');
+  }
+
+  /** One decision at a time; passive checks only announce, they never steal focus. */
+  async function afterDecision(message, moveFocus = true) {
+    await loadDecisions();
+    const next = state.decisions.find((entry) => entry.status === "open");
+    if (!next) { setStatus(message + " · keine offenen Aufgaben mehr"); return; }
+    if (moveFocus) await focusDecision(next);
+    setStatus(message + " · nächste Aufgabe: " + next.text);
   }
 `;

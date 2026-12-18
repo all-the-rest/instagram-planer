@@ -134,44 +134,66 @@ export const VIEWS = `
       openPoints().map((point) => '<button class="action ' + point.tone + '" data-action="' + point.action + '"' +
         (point.assetId ? ' data-asset="' + esc(point.assetId) + '"' : '') + '>' + esc(point.text) +
         (point.action === "approve" ? '' : ' →') + '</button>').join("") +
-      '</div><span class="action-note muted" id="approval-hint">Freigabe: igplan approve im Terminal · keine Freigabe über diese UI</span>';
+      '</div><span class="action-note muted" id="approval-hint">Für-mich-Merkzettel ist kein Prüfschritt – verbindlich wird die Prüfung mit der Freigabe dokumentiert. Freigabe: igplan approve im Terminal · keine Freigabe über diese UI</span>';
   }
 
-  /** Read-only copy of the exact state; never a release control. */
+  /** Read-only snapshot of one revision; never silently updated, never a release control. */
   function renderSheet() {
     const host = $("#sheet-content");
     if (!host || !state.draft) return;
-    const draft = state.draft;
-    const list = mainImages();
-    const issues = openPoints().filter((point) => point.action !== "approve");
+    const draft = state.sheetDraft || state.draft;
+    const list = (draft.images || []).filter((image) => image.role === "main");
+    const required = state.sheetIssues.filter((point) => point.action !== "approve" && point.action !== "suggestions");
+    const optionalPoints = state.sheetIssues.filter((point) => point.action === "suggestions");
+    const proposals = (state.sheetSuggestions || []).filter((suggestion) => suggestion.status === "proposed");
+    const stale = !!state.sheetStale || !!(state.sheetDraft && draft.revision !== state.draft.revision);
     const jobs = state.operator ? state.operator.jobs.filter((job) => job.draftId === draft.id) : [];
     const targets = jobs.length
       ? jobs.map((job) => esc(job.state) + " · " + esc(job.scheduledUtc || "–")).join(", ")
       : "kein geplanter Job – Ziel wird bei der Terminal-Freigabe gebunden";
+    // The poll re-renders an open modal; keep focus inside it instead of losing it to <body>.
+    const focusId = host.contains(document.activeElement) ? document.activeElement.id : "";
     host.innerHTML = '<div class="sheet-top"><div><h2>Freigabeabzug</h2>' +
       '<p class="muted small">Die Fassung, wie sie veröffentlicht würde – Prüfkopie, keine Freigabe über diese Oberfläche.</p></div>' +
       '<button class="btn" id="sheet-close">Schließen</button></div>' +
+      (stale ? '<div class="sheet-stale" role="alert"><strong>Freigabeabzug veraltet – neu laden</strong>' +
+        '<span class="muted small">Dieser Abzug zeigt Rev. ' + esc(draft.revision) + ', der Entwurf ist jetzt Rev. ' +
+        esc(state.conflict ?? state.draft.revision) + '. Die Fassung wurde nicht still aktualisiert.</span>' +
+        '<button class="btn small-btn" id="sheet-reload">Neu laden</button></div>' : '') +
       '<div class="sheet-account"><span class="muted small">Zielkonto dieses Entwurfs</span>' +
       accountTag(draft, "prominent") + '</div>' +
-      (issues.length ? '<div class="sheet-issues"><strong>Offene Risiken (' + issues.length + ')</strong><ul>' +
-        issues.map((point) => '<li>' + esc(point.text) + '</li>').join("") + '</ul></div>' : '') +
-      '<h4>Bildfolge (' + list.length + ') · Alt-Texte sind öffentlich</h4><div class="sheet-media">' +
+      '<section class="sheet-section"><h3>Vor der Freigabe erforderlich</h3>' +
+      (required.length ? '<div class="sheet-issues"><strong>Offene Risiken (' + required.length + ')</strong><ul>' +
+        required.map((point) => '<li>' + esc(point.text) + '</li>').join("") + '</ul></div>'
+        : '<p class="muted small">Keine offenen Hindernisse in dieser Fassung.</p>') + '</section>' +
+      '<section class="sheet-section"><h3>Optionale Vorschläge</h3>' +
+      ((optionalPoints.length || proposals.length)
+        ? (optionalPoints.length ? '<ul class="sheet-options">' + optionalPoints.map((point) =>
+            '<li>' + esc(point.text) + '</li>').join("") + '</ul>' : '') +
+          proposals.map((suggestion) => '<div class="sheet-option">Agenten-Vorschlag (Basis Rev. ' +
+            esc(suggestion.baseRevision) + '): ' + esc(suggestionCaption(suggestion) || changedFields(suggestion)) + '</div>').join("")
+        : '<p class="muted small">Keine offenen Vorschläge – Hindernisse und Vorschläge sind getrennt.</p>') + '</section>' +
+      '<section class="sheet-section"><h3>Das wird veröffentlicht</h3>' +
+      '<p class="muted small">Öffentlich sind Alt-Texte, Caption und Erwähnungen. Interne Notizen erscheinen hier nicht.</p>' +
+      '<h4>Bildfolge (' + list.length + ') · Alt-Texte <span class="public-label">öffentlich</span></h4><div class="sheet-media">' +
       (list.length ? list.map((image, index) => {
         const yellow = draft.policy && draft.policy.yellowAssetIds.includes(image.assetId);
         return '<div class="sheet-tile' + (yellow ? ' yellow' : '') + '"><img src="' + previewUrl(image.assetId) +
           '" alt="' + esc(image.altText || "") + '"><span class="muted small">' + (index + 1) +
           (index === 0 ? " · Titelbild" : "") + ' · ' + esc(image.assetId.slice(-6)) +
-          (yellow ? ' · gelb' : '') + '</span><span class="sheet-alt"><strong>Alt-Text:</strong> ' +
+          (yellow ? ' · gelb – Sichtprüfung offen' : '') + '</span><span class="sheet-alt"><strong>Alt-Text ' +
+          '<span class="public-label">öffentlich</span>:</strong> ' +
           (image.altText ? esc(image.altText) : 'kein Alt-Text hinterlegt') + '</span></div>';
-      }).join("")
-        : '<p class="muted">Keine Bilder</p>') + '</div>' +
-      '<h4>Öffentlicher Text</h4><div class="sheet-caption">' + esc(draft.caption) + '</div>' +
-      '<h4>Personen / Erwähnungen</h4>' + ((draft.people || []).length
+      }).join("") : '<p class="muted">Keine Bilder</p>') + '</div>' +
+      '<h4>Caption <span class="public-label">öffentlich – wird veröffentlicht</span></h4>' +
+      '<div class="sheet-caption">' + esc(draft.caption) + '</div>' +
+      '<h4>Personen-Markierungen <span class="public-label">öffentlich</span></h4>' + ((draft.people || []).length
         ? '<div class="tag-list">' + draft.people.map((person) => '<span class="tag' + (person.confirmed ? '' : ' unconfirmed') +
           '">' + esc(person.handle) + ' · ' + esc(label(LABELS.role, person.role)) +
-          (person.confirmed ? ' · bestätigt' : ' · unbestätigt') + '</span>').join("") + '</div>'
+          ' · ' + (person.confirmed ? 'bestätigt' : 'unbestätigt') + '</span>').join("") + '</div>'
         : '<p class="muted small">keine</p>') +
-      '<details class="sheet-meta"><summary>Technische Details</summary><div class="sheet-grid">' +
+      '<p class="muted small">Die Markierungs-Erlaubnis wird nicht als Feld gespeichert; für die Freigabe zählt die bestätigte Identität. „Nein, entfernen" löscht die Markierung.</p></section>' +
+      '<details class="sheet-meta"><summary id="sheet-details">Technische Details</summary><div class="sheet-grid">' +
       '<div><span class="muted small">Revision</span><br>' + esc(draft.revision) + ' · ' + esc(label(LABELS.draftStatus, draft.status)) + '</div>' +
       '<div><span class="muted small">Format</span><br>' + esc(label(LABELS.format, draft.format)) + '</div>' +
       '<div><span class="muted small">Zeitpunkt / Planung</span><br>' + esc(draft.scheduleLocal || "kein Termin") +
@@ -179,6 +201,10 @@ export const VIEWS = `
       '<div><span class="muted small">Aktualisiert</span><br>' + esc(fmtDateTime(draft.updatedAt)) + '</div>' +
       '<div><span class="muted small">Ziel(e)</span><br>' + targets + '</div></div></details>' +
       '<div class="sheet-note"><strong>Verbindliche Freigabe ausschließlich im Terminal:</strong> igplan approve · igplan approval-preview · igplan export. Diese Ansicht ist eine Prüfkopie und löst keine Freigabe aus.</div>';
+    if (state.sheetOpen && focusId) {
+      const target = stale && focusId === "sheet-close" ? $("#sheet-reload") : $("#" + focusId);
+      if (target) target.focus({ preventScroll: true });
+    }
   }
 
   function renderArchive() {

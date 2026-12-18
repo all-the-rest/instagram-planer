@@ -41,6 +41,7 @@ export const CORE = `
   };
   const WARN_LABELS = { yellow: "gelb", red: "rot", unknown: "unbekannt" };
   const label = (map, value) => map[value] ?? String(value ?? "");
+  const plural = (n, one, many) => n + " " + (n === 1 ? one : many);
   const fmtDateTime = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? String(iso ?? "") : d.toLocaleString("de-AT", { dateStyle: "medium", timeStyle: "short" }); };
   const fmtDate = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? String(iso ?? "") : d.toLocaleDateString("de-AT", { day: "2-digit", month: "2-digit", year: "numeric" }); };
   const ago = (iso) => {
@@ -65,11 +66,12 @@ export const CORE = `
     tagMode: false, pureImage: false, showRisk: false, riskZones: store.riskZones, zoom: 100, fitFor: null,
     captionExpanded: false, conflict: null, pollTimer: null,
     operator: null, operatorLoaded: false, operatorError: false, globalError: false, agentOpen: false,
-    galleryCollapsed: false, reviewed: {},
+    agentCompactOpen: false, reviewed: {}, markAllowed: {},
     undoStack: [], pendingRemovals: {}, coverageRows: [], ideas: [],
     decisions: [], decisionSuggestions: {}, decisionFilters: { kind: "all", draft: "all", state: "all" },
     decisionLoadSeq: 0, previewSuggestionId: null,
     archiveLinks: [], archivePicks: [], sheetOpen: false,
+    sheetDraft: null, sheetIssues: [], sheetSuggestions: [], sheetStale: false, sheetTrigger: null, agentTrigger: null,
   };
 
   async function api(path, options = {}) {
@@ -99,6 +101,42 @@ export const CORE = `
   }
 
   function previewUrl(assetId) { return "/api/v1/media/" + encodeURIComponent(assetId) + "/preview"; }
+
+  // One pending caption edit, shared by the debounce timer and explicit flushes.
+  let captionTimer = null;
+  let pendingCaption = null;
+  async function saveCaption(draftId, revision, value) {
+    if (!state.draft || state.draft.id !== draftId || state.draft.revision !== revision) return false;
+    if (state.draft.caption === value) return false;
+    try {
+      const updated = await api("/api/v1/drafts/" + encodeURIComponent(draftId), {
+        method: "PATCH", headers: { "if-match": '"' + revision + '"' },
+        body: JSON.stringify({ caption: value }),
+      });
+      if (!state.draft || state.draft.id !== draftId) return false;
+      state.draft = updated;
+      const entry = state.drafts.find((item) => item.id === draftId);
+      if (entry) { entry.caption = value; if (entry.detail) entry.detail.caption = value; }
+      setStatus("gespeichert");
+      renderActionBar();
+      return true;
+    } catch (error) {
+      setStatus(error.message, true);
+      if (error.status === 409) {
+        state.conflict = revision + 1;
+        renderConflict(); renderActionBar(); renderDecisionPanel();
+      }
+      return false;
+    }
+  }
+  async function flushCaption() {
+    if (!pendingCaption) return;
+    const pending = pendingCaption;
+    clearTimeout(captionTimer);
+    captionTimer = null;
+    pendingCaption = null;
+    await saveCaption(pending.draftId, pending.revision, pending.value);
+  }
 
   function mainImages() {
     if (!state.draft) return [];
@@ -146,9 +184,9 @@ export const CORE = `
       points.push({ tone: "yellow", text: "Bild " + imageNumber(assetId) + " braucht Sichtprüfung", action: "image", assetId });
     }
     const unconfirmed = (state.draft.people || []).filter((person) => !person.confirmed).length;
-    if (unconfirmed) points.push({ tone: "orange", text: unconfirmed + " Person(en) unbestätigt", action: "people" });
+    if (unconfirmed) points.push({ tone: "orange", text: plural(unconfirmed, "Person", "Personen") + " unbestätigt", action: "people" });
     const proposed = state.suggestions.filter((suggestion) => suggestion.status === "proposed").length;
-    if (proposed) points.push({ tone: "blue", text: proposed + " Vorschlag/Vorschläge offen", action: "suggestions" });
+    if (proposed) points.push({ tone: "blue", text: plural(proposed, "Vorschlag", "Vorschläge") + " offen", action: "suggestions" });
     if (state.conflict !== null) points.push({ tone: "red", text: "Änderungskonflikt – Revision neu laden", action: "conflict" });
     if (!points.length) points.push({ tone: "green", text: "Keine offenen Blockaden – Freigabe vorbereiten", action: "approve" });
     return points;
@@ -246,7 +284,12 @@ export const CORE = `
         if (fresh.revision !== state.draft.revision) {
           const active = document.activeElement;
           const editing = active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName);
-          if (!editing) { await openDraft(draftId); setStatus("Entwurf wurde außerhalb geändert – neu geladen"); }
+          // An open print is a snapshot: never silently replace it with new data.
+          if (state.sheetOpen) {
+            state.conflict = fresh.revision; state.sheetStale = true;
+            setStatus("Freigabeabzug veraltet – bitte neu laden");
+            renderConflict(); renderActionBar(); renderDecisionPanel(); renderSheet();
+          } else if (!editing) { await openDraft(draftId); setStatus("Entwurf wurde außerhalb geändert – neu geladen"); }
           else { state.conflict = fresh.revision; renderConflict(); renderActionBar(); renderDecisionPanel(); }
         }
       } catch { /* transient poll errors stay silent */ }
