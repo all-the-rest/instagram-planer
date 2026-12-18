@@ -24,6 +24,53 @@ laufende Ansicht. Das Entfernen von Bildern wird acht Sekunden lokal
 zurückgehalten, damit „Rückgängig" ohne neue Server-Route funktioniert; danach
 geht der DELETE über die bestehende API.
 
+## Wave 3 – Entscheidungseingang (2026-12-18)
+
+Der Entscheidungseingang aus Konzept C ist jetzt ein gemeinsamer, einklappbarer
+Bereich in der Kopfzeile: Vorschläge, gelbe Sichtprüfungen, unbestätigte
+Personen und Konflikte aus **allen** Entwürfen, gruppiert nach Entwurf und
+filterbar nach Art, Entwurf und Zustand (offen/erledigt). Ein Klick öffnet den
+Entwurf und den passenden Inspektor-Tab bzw. das betroffene Bild. Vorschläge
+zeigen die aktuelle und die vorgeschlagene Caption als Vorher/Nachher und lassen
+die Wirkung in der Beitrags-Vorschau ansehen, ohne den Entwurf zu ändern;
+Übernehmen bleibt ausdrücklich. Vorschläge mit veralteter Basisrevision tragen
+ein Badge „veraltet – Basis Rev. N, aktuell Rev. M" und bieten kein Übernehmen
+an.
+
+Bewusst offen: Konflikteinträge gibt es nur für den gerade geöffneten Entwurf
+(polling über die bestehende Route); „Sichtprüfung notiert" bleibt eine lokale
+Markierung dieser Sitzung, da es dafür keine API-Route gibt.
+
+## Wave 4 – Visuelles Archiv (2026-12-18)
+
+Vor der Abdeckungstabelle stehen jetzt Serienkarten mit lokalem Bildvorschaubild
+(über `GET /api/v1/media/:id/preview`, nur bei verifizierter Foto-Verknüpfung;
+sonst ein ehrlicher Platzhalter „Kein verknüpftes Bild"). Jede Karte trägt einen
+verständlichen deutschen Zustand („Noch kein bestätigter Beitrag", „Bereits
+veröffentlicht", „Weitere Aufnahmen verfügbar", „Datenlage unvollständig",
+„Nur Story/Reel oder Kooperation", „Geplant", „Entwurf vorhanden" …). Der neue
+Serienzustands-Filter ist mit dem bestehenden Definitions- und Zustandsfilter
+der Tabelle kombinierbar; die Tabelle bleibt als umschaltbare Detailansicht.
+
+Es gibt **keine** Route zum Anlegen eines Entwurfs und keine zum Hinzufügen von
+Bildern (`/api/v1/drafts` ist nur GET/PATCH, Bilder nur PATCH/DELETE). Statt einer
+irreführenden „Auswahl starten"-Aktion merken sich die Karten Serien lokal und
+bieten „IDs kopieren" (Artikel-, Asset- und Media-IDs) für den bestehenden
+CLI/API-Weg – klar als Zwischenspeicher beschriftet, nicht als Entwurfserzeugung.
+
+## Wave 5 – Freigabeabzug (2026-12-18)
+
+Der „Freigabeabzug" ist eine read-only Prüfkopie als Dialog: Konto, alle Medien
+als Thumbnails in Reihenfolge (Titelbild markiert), öffentlicher Text,
+Personen/Erwähnungen inklusive Bestätigungsstand, Zeitpunkt/Planung, Revision,
+Status und Ziel(e) aus der operatorischen Jobübersicht. Er öffnet sich über den
+immer erreichbaren Button im Entwurfsheader sowie über den grünen
+Aktionsleisten-Schritt „Keine offenen Blockaden – Freigabe vorbereiten". Bei
+offenen Punkten bleibt die Aktionsleiste beim nächsten Schritt; der Abzug ist
+trotzdem einsehbar und listet die offenen Punkte ausdrücklich auf. Der Dialog
+enthält **keinen** Freigabe-Button und verweist ausschließlich auf den
+geschützten menschlichen Weg `igplan approve` im Terminal.
+
 ## Ausgangsbeobachtung
 
 Die Oberfläche denkt in Entwürfen, Revisionen und Datensätzen; die Nutzerin ist

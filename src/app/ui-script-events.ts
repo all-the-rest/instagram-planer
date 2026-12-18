@@ -15,6 +15,28 @@ export const EVENTS = `
       } catch { return { ...draft, images: [] }; }
     }));
     renderGallery();
+    void loadDecisions();
+  }
+
+  /** Refresh the shared inbox from the existing draft/suggestion routes. */
+  async function loadDecisions() {
+    const seq = ++state.decisionLoadSeq;
+    const loaded = await Promise.all(state.drafts.map(async (draft) => {
+      try {
+        const [full, suggestions] = await Promise.all([
+          api("/api/v1/drafts/" + encodeURIComponent(draft.id)),
+          api("/api/v1/drafts/" + encodeURIComponent(draft.id) + "/suggestions"),
+        ]);
+        return { id: draft.id, full, suggestions: suggestions.suggestions };
+      } catch { return { id: draft.id, full: null, suggestions: [] }; }
+    }));
+    if (seq !== state.decisionLoadSeq) return;
+    for (const entry of loaded) {
+      state.decisionSuggestions[entry.id] = entry.suggestions;
+      const draft = state.drafts.find((item) => item.id === entry.id);
+      if (draft && entry.full) draft.detail = entry.full;
+    }
+    renderDecisionPanel();
   }
 
   async function reloadDraft() {
@@ -42,12 +64,15 @@ export const EVENTS = `
     }
     renderGallery();
     renderEditor();
+    if (state.sheetOpen) renderSheet();
     if (wasLighttable) focusSelectedTile();
+    void loadDecisions();
     startPolling();
   }
 
   async function openDraft(id) {
     setStatus("");
+    closeSheet();
     clearTimeout(captionTimer);
     if (state.draft) await flushPending();
     const [draft, comments, suggestions] = await Promise.all([
@@ -62,7 +87,7 @@ export const EVENTS = `
     state.inspectorTab = "image";
     state.reviewMode = "";
     state.conflict = null;
-    state.reviewedAssets = {};
+    state.previewSuggestionId = null;
     state.pendingRemovals = {};
     state.undoStack = [];
     state.tagMode = false;
@@ -74,7 +99,30 @@ export const EVENTS = `
     await loadOperator();
     renderGallery();
     renderEditor();
+    void loadDecisions();
     startPolling();
+  }
+
+  async function focusDecision(entry) {
+    setStatus("");
+    if (!state.draft || state.draft.id !== entry.draftId) await openDraft(entry.draftId);
+    if (entry.kind === "suggestion") {
+      state.inspectorTab = "suggestions";
+      state.previewSuggestionId = entry.suggestion && !isStale(entry.suggestion, entry.revision) ? entry.suggestion.id : null;
+      renderEditor();
+    } else if (entry.kind === "sight") {
+      state.selectedAssetId = entry.assetId;
+      state.inspectorTab = "image";
+      state.reviewMode = "image";
+      renderEditor();
+    } else if (entry.kind === "person") {
+      state.inspectorTab = "people";
+      renderInspector();
+    } else if (entry.kind === "conflict") {
+      renderConflict();
+      setStatus("Revision im geöffneten Entwurf prüfen");
+    }
+    $("#draft-editor").scrollIntoView({ block: "start" });
   }
 
   function switchView(view) {
@@ -92,9 +140,38 @@ export const EVENTS = `
     const definition = $("#coverage-definition").value;
     const coverage = await api("/api/v1/archive/coverage?definition=" + encodeURIComponent(definition));
     state.coverageRows = coverage.rows;
-    const ideas = await api("/api/v1/archive/ideas?max=6");
+    const [ideas, links] = await Promise.all([
+      api("/api/v1/archive/ideas?max=6"),
+      api("/api/v1/archive/links"),
+    ]);
     state.ideas = ideas.ideas;
+    state.archiveLinks = links.links;
     renderArchive();
+    renderSeries();
+    renderPickBar();
+  }
+
+  function openSheet() {
+    if (!state.draft) return;
+    state.sheetOpen = true;
+    $("#approval-sheet").classList.remove("hidden");
+    renderSheet();
+    if (!state.operatorLoaded) {
+      api("/api/v1/operator").then((data) => {
+        state.operator = data;
+        state.operatorLoaded = true;
+        if (state.sheetOpen) renderSheet();
+      }).catch(() => {});
+    }
+  }
+  function closeSheet() {
+    state.sheetOpen = false;
+    $("#approval-sheet").classList.add("hidden");
+  }
+  function copyIds(text, note) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => setStatus(note)).catch(() => setStatus(text));
+    } else setStatus(text);
   }
 
   async function loadOperator() {
@@ -188,11 +265,56 @@ export const EVENTS = `
     const button = el.closest("button");
     const view = button && button.dataset.view;
     if (view) { switchView(view); return; }
+    if (button && button.id === "sheet-open") { openSheet(); return; }
+    if (button && button.id === "sheet-close") { closeSheet(); return; }
+    if (el.id === "approval-sheet") { closeSheet(); return; }
+    if (button && button.dataset.pick) {
+      const id = button.dataset.pick;
+      state.archivePicks = state.archivePicks.includes(id)
+        ? state.archivePicks.filter((entry) => entry !== id) : [...state.archivePicks, id];
+      renderSeries();
+      renderPickBar();
+      return;
+    }
+    if (button && button.dataset.copySeries) {
+      copyIds(seriesIds([button.dataset.copySeries]).join(", "), "IDs für CLI/API kopiert");
+      return;
+    }
+    if (button && button.id === "pick-copy") {
+      copyIds(seriesIds(state.archivePicks).join(", "), "IDs für CLI/API kopiert");
+      return;
+    }
+    if (button && button.id === "pick-clear") {
+      state.archivePicks = [];
+      renderSeries();
+      renderPickBar();
+      return;
+    }
     if (button && button.id === "operator-toggle") {
       const panel = $("#operator-panel");
       const open = panel.classList.toggle("hidden") === false;
       button.setAttribute("aria-expanded", open ? "true" : "false");
-      if (open) void loadOperator();
+      if (open) {
+        $("#decision-panel").classList.add("hidden");
+        $("#decision-toggle").setAttribute("aria-expanded", "false");
+        void loadOperator();
+      }
+      return;
+    }
+    if (button && button.id === "decision-toggle") {
+      const panel = $("#decision-panel");
+      const open = panel.classList.toggle("hidden") === false;
+      button.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) {
+        $("#operator-panel").classList.add("hidden");
+        $("#operator-toggle").setAttribute("aria-expanded", "false");
+        void loadDecisions();
+      }
+      return;
+    }
+    if (button && button.dataset.decision) {
+      const entry = state.decisions.find((item) => item.id === button.dataset.decision);
+      if (entry) void focusDecision(entry);
       return;
     }
     const draftButton = el.closest("[data-draft]");
@@ -262,20 +384,32 @@ export const EVENTS = `
         setStatus("Revision im Entwurf prüfen und bei Bedarf neu laden");
       } else if (action === "approve") {
         $("#approval-hint").classList.add("shown");
-        setStatus("Freigabe ausschließlich im Terminal: igplan approve");
+        openSheet();
       }
       return;
     }
     if (button.dataset.send) { void postComment(button.dataset.send); return; }
     if (button.dataset.add) { void addPerson(button.dataset.add); return; }
+    if (button.dataset.previewSuggestion) {
+      state.previewSuggestionId = button.dataset.previewSuggestion;
+      state.reviewMode = "post";
+      state.inspectorTab = "suggestions";
+      renderEditor();
+      return;
+    }
+    if (button.id === "preview-back") { state.previewSuggestionId = null; renderEditor(); return; }
     if (button.dataset.accept) {
+      state.previewSuggestionId = null;
       void api("/api/v1/suggestions/" + encodeURIComponent(button.dataset.accept) + "/accept", { method: "POST" })
-        .then(() => reloadDraft()).then(() => setStatus("Vorschlag übernommen")).catch((error) => setStatus(error.message, true));
+        .then(() => reloadDraft()).then(() => { void loadDecisions(); setStatus("Vorschlag übernommen"); })
+        .catch((error) => setStatus(error.message, true));
       return;
     }
     if (button.dataset.discard) {
+      state.previewSuggestionId = null;
       void api("/api/v1/suggestions/" + encodeURIComponent(button.dataset.discard) + "/discard", { method: "POST" })
-        .then(() => reloadDraft()).then(() => setStatus("Vorschlag verworfen")).catch((error) => setStatus(error.message, true));
+        .then(() => reloadDraft()).then(() => { void loadDecisions(); setStatus("Vorschlag verworfen"); })
+        .catch((error) => setStatus(error.message, true));
       return;
     }
     if (button.dataset.confirm) {
@@ -308,12 +442,23 @@ export const EVENTS = `
       store.riskZones = state.riskZones;
       renderEditor();
     } else if (el.id === "reviewed-toggle") {
-      const assetId = currentImage() ? currentImage().assetId : null;
-      if (assetId) { state.reviewedAssets[assetId] = el.checked; renderActionBar(); }
+      const image = currentImage();
+      if (image) {
+        state.reviewed[state.draft.id + ":" + image.assetId] = el.checked;
+        renderActionBar();
+        renderDecisionPanel();
+      }
+    } else if (el.id === "decision-kind" || el.id === "decision-draft" || el.id === "decision-state") {
+      const key = el.id === "decision-kind" ? "kind" : el.id === "decision-draft" ? "draft" : "state";
+      state.decisionFilters[key] = el.value;
+      renderDecisionPanel();
     } else if (el.id === "coverage-definition") {
       loadArchive().catch((error) => setStatus(error.message, true));
     } else if (el.id === "coverage-filter") {
       applyCoverageFilter();
+      renderSeries();
+    } else if (el.id === "series-filter") {
+      renderSeries();
     }
   });
 
@@ -340,7 +485,7 @@ export const EVENTS = `
         renderActionBar();
       } catch (error) {
         setStatus(error.message, true);
-        if (error.status === 409) { state.conflict = state.draft.revision + 1; renderConflict(); renderActionBar(); }
+        if (error.status === 409) { state.conflict = state.draft.revision + 1; renderConflict(); renderActionBar(); renderDecisionPanel(); }
       }
     }, 500);
   });

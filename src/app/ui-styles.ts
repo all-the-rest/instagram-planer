@@ -55,6 +55,33 @@ export const STYLES = `
   .account-row { padding: .3rem 0; border-bottom: 1px solid var(--line); }
   .attention-table tbody tr { background: var(--red-soft); }
 
+  /* shared decision inbox across all drafts */
+  .decision-panel { position: sticky; top: 58px; z-index: 18; background: var(--card);
+    border-bottom: 1px solid var(--line); padding: .85rem 1.4rem; max-height: 48vh; overflow: auto; }
+  .decision-head { display: flex; gap: .8rem; align-items: baseline; }
+  .decision-filters { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin: .4rem 0 .7rem; }
+  .decision-filters label { margin: 0; }
+  .decision-list { display: grid; gap: .5rem; }
+  .decision-group { border: 1px solid var(--line); border-radius: 10px; padding: .45rem .6rem; }
+  .decision-group h4 { margin-bottom: .3rem; }
+  .decision-row { display: flex; gap: .6rem; align-items: center; width: 100%; text-align: left;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: inherit;
+    padding: .4rem .5rem; margin: .25rem 0; cursor: pointer; font: inherit; }
+  .decision-row:hover { border-color: var(--accent); }
+  .decision-text { display: flex; flex-direction: column; gap: .1rem; flex: 1; }
+  .decision-row.done { opacity: .65; }
+  .decision-row.stale { border-color: var(--yellow); background: var(--yellow-soft); }
+  .decision-row.conflict { border-color: var(--red); }
+  .badge.kind { border-color: var(--accent); color: var(--accent); }
+  .badge.stale { border-color: var(--yellow); color: var(--yellow); background: var(--yellow-soft); white-space: normal; }
+  .suggestion.stale { border-left-color: var(--yellow); }
+  .caption-text { white-space: pre-wrap; line-height: 1.35; }
+  .impact-preview { margin-top: .5rem; border: 1px dashed var(--accent); border-radius: 8px;
+    padding: .5rem; background: var(--accent-soft); }
+  .mini-preview { font-size: .82rem; line-height: 1.35; white-space: pre-wrap; margin: .25rem 0 .4rem; }
+  .small-btn { padding: .2rem .5rem; font-size: .76rem; }
+  .preview-badge { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+
   /* shared controls */
   .btn { border: 1px solid var(--line); background: var(--card); color: inherit; padding: .38rem .75rem;
     border-radius: 8px; cursor: pointer; font: inherit; }
@@ -196,7 +223,8 @@ export const STYLES = `
   .ig-caption { padding: .15rem .7rem .7rem; font-size: .82rem; line-height: 1.35; white-space: pre-wrap; }
   .ig-caption button { border: 0; background: none; color: var(--muted); cursor: pointer; }
   .phone.story { border: 0; border-radius: 24px; background: #000; color: #fff; box-shadow: 0 10px 28px #0004; }
-  .story-frame { position: relative; height: 480px; border-radius: 24px; overflow: hidden; background: #000; }
+  /* True 9:16 so object-fit crop and the percentage risk zones line up. */
+  .story-frame { position: relative; aspect-ratio: 9 / 16; border-radius: 24px; overflow: hidden; background: #000; }
   .story-frame > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .story-chrome { position: absolute; inset: 0; display: flex; flex-direction: column;
     justify-content: space-between; pointer-events: none; }
@@ -240,6 +268,43 @@ export const STYLES = `
   #coverage-table { table-layout: fixed; }
   #coverage-table th:nth-child(1) { width: 26%; }
   #coverage-table th:nth-child(5) { width: 26%; }
+
+  /* visual series archive */
+  .series-section { padding: .4rem 1.4rem 1.2rem; }
+  .series-head { display: flex; gap: .8rem; align-items: baseline; }
+  .series-filters { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin: .3rem 0 .7rem; }
+  .series-filters label { margin: 0; }
+  .series-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .8rem; }
+  .series-card { border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
+  .series-card.picked { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .series-thumb { height: 120px; overflow: hidden; display: flex; align-items: center; justify-content: center; background: #dfe3e9; }
+  .series-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .series-thumb .muted { text-align: center; padding: 0 .5rem; }
+  .series-body { display: flex; flex-direction: column; gap: .25rem; padding: .6rem .7rem .7rem; }
+  .series-body .badge { align-self: flex-start; white-space: normal; }
+  .pick-bar { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; margin-top: .8rem;
+    border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 10px; padding: .6rem .8rem; }
+
+  /* read-only release sheet */
+  .sheet-backdrop { position: fixed; inset: 0; z-index: 50; background: #1c243099;
+    display: grid; place-items: center; padding: 1rem; }
+  .approval-sheet { width: min(980px, 96vw); max-height: 86vh; overflow: auto; background: var(--card);
+    border-radius: 14px; padding: 1.1rem 1.3rem 1.3rem; box-shadow: 0 18px 50px #0005; }
+  .sheet-top { display: flex; gap: 1rem; align-items: flex-start; justify-content: space-between; }
+  .sheet-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .5rem 1rem; margin: .6rem 0; }
+  .sheet-grid div { border-bottom: 1px solid var(--line); padding: .3rem 0; font-size: .85rem; }
+  .sheet-media { display: flex; gap: .5rem; flex-wrap: wrap; margin: .7rem 0; }
+  .sheet-tile { width: 180px; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
+  .sheet-tile.yellow { border-color: var(--yellow); background: var(--yellow-soft); }
+  .sheet-tile img { width: 100%; height: 96px; object-fit: cover; display: block; border-radius: 5px; background: #dfe3e9; }
+  .sheet-tile .muted { display: block; font-size: .72rem; }
+  .sheet-alt { display: block; font-size: .72rem; line-height: 1.3; margin-top: .25rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sheet-caption { white-space: pre-wrap; border: 1px solid var(--line); border-radius: 8px;
+    padding: .6rem; background: var(--paper); line-height: 1.4; }
+  .sheet-note { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 8px;
+    padding: .6rem .7rem; margin: .7rem 0; font-size: .85rem; }
+  .sheet-issues { border: 1px solid var(--yellow); background: var(--yellow-soft); border-radius: 8px;
+    padding: .5rem .7rem; margin: .5rem 0; font-size: .84rem; }
 
   /* always-visible action bar */
   /* In flow at the document end; sticks to the viewport floor while scrolling. */

@@ -27,10 +27,23 @@ ${STYLES}
     <button id="tab-archive" data-view="archive">Archiv</button>
   </nav>
   <div class="topbar-end">
+    <button id="decision-toggle" class="btn ghost" aria-expanded="false" aria-controls="decision-panel">Entscheidungen <span id="decision-badge" class="badge attention hidden"></span></button>
     <button id="operator-toggle" class="btn ghost" aria-expanded="false" aria-controls="operator-panel">Betrieb <span id="operator-badge" class="badge attention hidden"></span></button>
     <span id="status" class="muted" role="status" aria-live="polite"></span>
   </div>
 </header>
+<section id="decision-panel" class="decision-panel hidden" aria-label="Entscheidungen über alle Entwürfe">
+  <div class="decision-head"><h2>Entscheidungen</h2><span class="muted small">Alle Entwürfe · Vorschläge, Sichtprüfungen, Personen, Konflikte</span></div>
+  <div class="decision-filters">
+    <label for="decision-kind">Art</label>
+    <select id="decision-kind" class="compact"><option value="all">alle Arten</option><option value="suggestion">Vorschlag</option><option value="sight">Sichtprüfung</option><option value="person">Person</option><option value="conflict">Konflikt</option></select>
+    <label for="decision-draft">Entwurf</label>
+    <select id="decision-draft" class="compact"><option value="all">alle Entwürfe</option></select>
+    <label for="decision-state">Zustand</label>
+    <select id="decision-state" class="compact"><option value="all">alle</option><option value="open">offen</option><option value="done">erledigt</option></select>
+  </div>
+  <div id="decision-list" class="decision-list"></div>
+</section>
 <div id="operator-panel" class="operator-panel hidden">
   <div id="operator-content" class="muted">Betrieb wird beim Öffnen geladen …</div>
   <p class="muted small">Freigabe, Export und Stopp erfolgen im Terminal: igplan approve|approval-preview|export|stop-all</p>
@@ -49,6 +62,23 @@ ${STYLES}
       <p class="muted">Aus Anlass, geprüftem Bildbestand und bisheriger Abdeckung – die administrativen Tabellen kommen danach.</p>
     </div>
     <div id="ideas" class="ideas-grid"></div>
+    <section class="series-section" aria-labelledby="series-heading">
+      <div class="series-head"><h2 id="series-heading">Serien im Archiv</h2><span id="series-summary" class="muted small"></span></div>
+      <div class="series-filters">
+        <label for="series-filter">Serienzustand</label>
+        <select id="series-filter" class="compact">
+          <option value="all">alle Serien</option>
+          <option value="none">Noch kein bestätigter Beitrag</option>
+          <option value="published">Bereits veröffentlicht</option>
+          <option value="more">Weitere Aufnahmen verfügbar</option>
+          <option value="unclear">Datenlage unvollständig</option>
+          <option value="occasion">Passender Anlass</option>
+        </select>
+        <span class="muted small">Filter kombinieren sich mit Definition und Zustand der Detailtabelle.</span>
+      </div>
+      <div id="series-grid" class="series-grid"></div>
+      <div id="pick-bar" class="pick-bar hidden"></div>
+    </section>
     <section class="coverage-section" aria-labelledby="coverage-heading">
       <div class="coverage-head">
         <div><h2 id="coverage-heading">Abdeckung im Detail</h2><p class="muted small" id="coverage-summary"></p></div>
@@ -71,6 +101,7 @@ ${STYLES}
   </div>
 </main>
 <footer id="action-bar" class="action-bar hidden"><div id="action-content" class="action-content"></div></footer>
+<div id="approval-sheet" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Freigabeabzug"><div id="sheet-content" class="approval-sheet"></div></div>
 <script>
 ${CLIENT_SCRIPT}
 </script>

@@ -24,6 +24,15 @@ All notable changes to this project are documented here. Format based on
 
 ### Changed
 
+- **Decision inbox, visual archive and approval summary**: the web UI now
+  offers a shared, filterable decision list across all drafts (agent
+  suggestions with before/after and a caption effect preview; stale
+  suggestions are marked and never silently applied), archive series cards
+  with local previews and status filters, and a read-only release summary of
+  the exact version (account, ordered media with alt texts, text, people,
+  time, revision, targets). Creating a draft from a series has no API route
+  yet, so the archive offers an explicit "remember series / copy IDs"
+  handoff; binding approval stays in the terminal (`igplan approve`).
 - **Light-table web UI**: the local UI is rebuilt around the draft as a
   photography workspace – a visual draft gallery with cover thumbnails, a
   large image stage with a contextual inspector (image, post, suggestions,

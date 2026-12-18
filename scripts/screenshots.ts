@@ -41,7 +41,7 @@ interface AssetSpec {
 
 const ASSETS: AssetSpec[] = [
   { id: "as_000000000001", classification: "green", width: 1080, height: 1350, altText: "Atelier mit Druckpresse", label: "Atelier", from: "#dbe4f0", to: "#8fa8c8", drafts: ["dr_carousel"] },
-  { id: "as_000000000002", classification: "yellow", width: 1080, height: 1350, altText: "Gruppe bei der Arbeit", label: "Team", from: "#f3e2c7", to: "#c9a86a", drafts: ["dr_carousel"] },
+  { id: "as_000000000002", classification: "yellow", width: 1080, height: 1350, altText: "Gruppe bei der Arbeit am Pressentisch – drei Personen im Bild, gelb markiert für die Sichtprüfung", label: "Team", from: "#f3e2c7", to: "#c9a86a", drafts: ["dr_carousel"] },
   { id: "as_000000000003", classification: "green", width: 1080, height: 1350, altText: "Detail der Druckplatte", label: "Detail", from: "#d7ecdf", to: "#7fae91", drafts: ["dr_carousel"] },
   { id: "as_000000000004", classification: "green", width: 1080, height: 1920, altText: "Schreibtisch mit Probedruck", label: "Probedruck", from: "#e6ddf2", to: "#9b86bf", drafts: ["dr_story"] },
   { id: "as_000000000005", classification: "green", width: 1080, height: 1350, altText: "Portrait im Seitenlicht", label: "Portrait", from: "#f0dcdc", to: "#bd8a8a", drafts: ["dr_green"] },
@@ -76,31 +76,36 @@ function seed(images: ReadonlyMap<string, Buffer>): Fixture {
     username: "zweitkonto_beispiel",
   });
 
-  const drafts: { id: string; format: string; caption: string; policyState: string }[] = [
+  const drafts: { id: string; format: string; caption: string; policyState: string; revision: number }[] = [
     {
       id: "dr_carousel",
       format: "carousel",
       caption: "Jubiläumsabend im Atelier: fünf Jahre Beispielprojekt – Rückblick und Dank an alle, die mitgeholfen haben. #beispiel",
       policyState: "yellow",
+      revision: 1,
     },
     {
       id: "dr_story",
       format: "story",
       caption: "Hinter den Kulissen: Druckvorbereitung für die neue Serie.",
       policyState: "unknown",
+      revision: 1,
     },
     {
       id: "dr_green",
       format: "feed",
       caption: "Portrait-Serie „Licht im Raum“ ist online – alle Folien im Feed.",
       policyState: "green",
+      // One suggestor worked against an older revision: deliberately stale.
+      revision: 2,
     },
   ];
   for (const draft of drafts) {
     db.prepare(
-      "INSERT INTO drafts (id, revision, format, account_id, source_kind, source_ref, caption, timezone, status, policy_state, created_at, updated_at) VALUES (?,1,?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO drafts (id, revision, format, account_id, source_kind, source_ref, caption, timezone, status, policy_state, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
     ).run(
       draft.id,
+      draft.revision,
       draft.format,
       "acc_main",
       "article",
@@ -161,14 +166,23 @@ function seed(images: ReadonlyMap<string, Buffer>): Fixture {
   db.prepare(
     "INSERT INTO suggestions (id, draft_id, comment_id, base_revision, changes_json, status, created_at) VALUES ('sg_demo01','dr_carousel',NULL,1,?, 'proposed', ?)",
   ).run(JSON.stringify({ caption: "Jubiläum: fünf Jahre Beispielprojekt – danke an alle!" }), T);
+  // Fresh suggestion on dr_carousel (Rev. 1), stale on dr_green (Basis 1, aktuell 2),
+  // and one already decided item so the state filter shows both sides.
+  db.prepare(
+    "INSERT INTO suggestions (id, draft_id, comment_id, base_revision, changes_json, status, created_at) VALUES ('sg_demo02','dr_green',NULL,1,?, 'proposed', ?)",
+  ).run(JSON.stringify({ caption: "Portrait-Serie „Licht im Raum“ – alle Bilder jetzt im Feed." }), T);
+  db.prepare(
+    "INSERT INTO suggestions (id, draft_id, comment_id, base_revision, changes_json, status, created_at) VALUES ('sg_demo03','dr_story',NULL,1,?, 'accepted', ?)",
+  ).run(JSON.stringify({ caption: "Druckvorbereitung für die neue Serie – hinter den Kulissen." }), T);
 
   repo.addPersonTag({ draftId: "dr_green", handle: "beispiel_person", role: "mention", confirmed: true });
   repo.addPersonTag({ draftId: "dr_green", handle: "kollegin_beispiel", role: "collaborator" });
   repo.addPersonTag({ draftId: "dr_green", handle: "fotograf_beispiel", role: "image_tag", assetId: "as_000000000005", x: 0.42, y: 0.31 });
 
-  const articles: { id: string; title: string; eventDate?: string }[] = [
+  const articles: { id: string; title: string; eventDate?: string; publicationState?: "published" | "unknown" }[] = [
     { id: "art_jub", title: "Jubiläum im Atelier", eventDate: "2025-12-15" },
-    { id: "art_gap", title: "Backstage-Serie" },
+    // Deliberately incomplete publication state for the "unvollständig" filter.
+    { id: "art_gap", title: "Backstage-Serie", publicationState: "unknown" },
     { id: "art_portrait", title: "Portrait-Serie" },
   ];
   for (const article of articles) {
@@ -176,7 +190,7 @@ function seed(images: ReadonlyMap<string, Buffer>): Fixture {
       id: article.id,
       title: article.title,
       ...(article.eventDate === undefined ? {} : { eventDate: article.eventDate }),
-      publicationState: "published",
+      publicationState: article.publicationState ?? "published",
     });
   }
   // One article from last year with no Instagram use: a seasonal idea.
@@ -190,8 +204,14 @@ function seed(images: ReadonlyMap<string, Buffer>): Fixture {
   });
   repo.upsertMedia({ id: "ig_1001", accountId: "acc_main", mediaType: "IMAGE", timestampUtc: "2026-03-09T10:00:00.000Z", origin: "own" });
   repo.upsertMedia({ id: "ig_1002", accountId: "acc_main", mediaType: "IMAGE", timestampUtc: "2026-03-10T10:00:00.000Z", origin: "own" });
+  repo.upsertMedia({ id: "ig_1003", accountId: "acc_main", mediaType: "IMAGE", timestampUtc: "2026-03-11T10:00:00.000Z", origin: "own" });
   repo.upsertLink({ kind: "article_post", articleId: "art_jub", mediaId: "ig_1001", status: "confirmed", evidence: "own_publish", evidenceLevel: 2 });
   repo.upsertLink({ kind: "article_post", articleId: "art_portrait", mediaId: "ig_1002", status: "confirmed", evidence: "own_publish", evidenceLevel: 2 });
+  // Verified photo links give the Jubiläum card a real local preview and show
+  // that more shots than posts are available; other series use the honest
+  // placeholder (no linked image data).
+  repo.upsertLink({ kind: "photo_media", articleId: "art_jub", assetId: "as_000000000001", mediaId: "ig_1001", status: "confirmed", evidence: "visual", evidenceLevel: 3 });
+  repo.upsertLink({ kind: "photo_media", articleId: "art_jub", assetId: "as_000000000002", mediaId: "ig_1003", status: "confirmed", evidence: "visual", evidenceLevel: 3 });
   repo.upsertSyncState({ source: "instagram", accountId: "acc_main", lastSuccessAt: "2026-03-10T00:00:00.000Z", status: "success", warnings: [] });
 
   return {
@@ -239,6 +259,17 @@ async function shoot(page: Page, name: string): Promise<void> {
       "actions: document.querySelectorAll('#action-content .action').length," +
       "ideas: document.querySelectorAll('#ideas .idea-card').length," +
       "coverage: document.querySelectorAll('#coverage-table tbody tr').length," +
+      "decisions: document.querySelectorAll('#decision-list .decision-row').length," +
+      "staleDecisions: document.querySelectorAll('#decision-list .decision-row.stale').length," +
+      "suggestions: document.querySelectorAll('#inspector .suggestion').length," +
+      "preview: document.querySelectorAll('.preview-badge').length," +
+      "series: document.querySelectorAll('#series-grid .series-card').length," +
+      "seriesThumbs: document.querySelectorAll('#series-grid .series-thumb img').length," +
+      "sheet: document.querySelector('#approval-sheet').classList.contains('hidden') ? 0 : 1," +
+      "sheetMedia: document.querySelectorAll('#sheet-content .sheet-tile').length," +
+      "sheetIssues: document.querySelectorAll('#sheet-content .sheet-issues li').length," +
+      "sheetAlts: document.querySelectorAll('#sheet-content .sheet-alt').length," +
+      "reasonDe: (document.querySelector('#series-grid')?.textContent || '').includes('Kein Treffer im geprüften Bereich') ? 1 : 0," +
       "}; })()",
   );
   process.stdout.write(`captured ${name} ${JSON.stringify(summary)}\n`);
@@ -249,7 +280,8 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.goto(baseUrl);
   // Full-page capture draws sticky elements at the viewport seam. The live UI
   // keeps them sticky; review artifacts show the natural document flow instead.
-  await page.addStyleTag({ content: ".topbar, .operator-panel, .action-bar { position: static !important; }" });
+  await page.addStyleTag({ content: ".topbar, .decision-panel, .operator-panel, .action-bar { position: static !important; }" +
+    " .decision-panel { max-height: none !important; overflow: visible !important; }" });
   await page.locator("#draft-gallery .gallery-card").first().waitFor();
   await shoot(page, "01-galerie.png");
 
@@ -282,6 +314,9 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.locator("#risk-toggle").check();
   await waitForImage(page, ".story-frame img");
   await shoot(page, "04-story-risikozonen.png");
+  const storyBox = await page.locator(".story-frame").boundingBox();
+  assert.ok(storyBox && Math.abs(storyBox.width / storyBox.height - 9 / 16) < 0.01, "story frame must be 9:16");
+  process.stdout.write("story 9:16 verified\n");
 
   await page.locator('[data-draft="dr_green"]').click();
   await page.locator("#mode-image").click();
@@ -292,12 +327,66 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.locator("#mode-profile").click();
   await page.locator(".grid-3 .grid-cell").first().waitFor();
   await shoot(page, "06-profilraster.png");
+  assert.match(await page.locator(".review-head").innerText(), /Bildübersicht/u, "grid must not claim to be a profile of separate posts");
+  process.stdout.write("image overview labelled\n");
 
   await page.locator("#tab-archive").click();
   await page.locator("#ideas .idea-card").first().waitFor();
   await page.locator("#coverage-toggle").click();
   await page.locator("#coverage-table tbody tr").first().waitFor();
   await shoot(page, "07-archiv.png");
+
+  await page.locator("#decision-toggle").click();
+  await page.locator("#decision-list .decision-row").first().waitFor();
+  await shoot(page, "08-entscheidungen.png");
+
+  // A decision entry jumps to its draft and the matching inspector/mode.
+  await page.locator('[data-decision^="sight:"]').first().click();
+  await page.waitForFunction(
+    "document.querySelector('#inspector .insp-tabs button.active')?.dataset.tab === 'image' && !!document.querySelector('#zoom-image')",
+  );
+  process.stdout.write("decision jump verified\n");
+
+  await page.locator("#decision-toggle").click();
+  await page.locator("#tab-drafts").click();
+  await page.locator('[data-draft="dr_carousel"]').click();
+  await page.locator('#inspector [data-tab="suggestions"]').click();
+  await page.locator("#inspector .suggestion").first().waitFor();
+  await page.locator('[data-preview-suggestion="sg_demo01"]').click();
+  await page.locator(".preview-badge").waitFor();
+  await shoot(page, "09-vorschlag-vorschau.png");
+
+  // Wave 4: series cards with local previews and combinable status filters.
+  await page.locator("#tab-archive").click();
+  await page.locator("#series-grid .series-card").first().waitFor();
+  await shoot(page, "10-archiv-serien.png");
+  assert.match(await page.locator("#series-grid").innerText(), /Kein Treffer im geprüften Bereich/u, "coverage reason must be German");
+  process.stdout.write("archive reason translated\n");
+  await page.locator("#series-filter").selectOption("unclear");
+  await page.waitForFunction("document.querySelectorAll('#series-grid .series-card').length === 1");
+  process.stdout.write("series filter verified\n");
+  await page.locator("#series-filter").selectOption("all");
+
+  // Wave 5: the read-only release copy is reachable even with open points and
+  // names them; the approved-terminal-only note stays visible. No release button.
+  await page.locator("#tab-drafts").click();
+  await page.locator('[data-draft="dr_carousel"]').click();
+  await page.locator("#draft-title").waitFor();
+  await page.locator("#sheet-open").click();
+  await page.locator("#sheet-content .sheet-issues li").first().waitFor();
+  await shoot(page, "11-freigabeabzug.png");
+  assert.match(await page.locator("#sheet-content .sheet-tile.yellow .sheet-alt").innerText(), /drei Personen im Bild/u, "yellow alt text must be fully visible");
+  assert.equal(await page.locator("#sheet-content button").count(), 1, "sheet has only a close control, no release button");
+  process.stdout.write("release sheet alt texts verified\n");
+  await page.locator("#sheet-close").click();
+
+  // The action bar's green "Freigabe vorbereiten" step opens the same sheet on a
+  // draft without open points.
+  await page.locator('[data-draft="dr_story"]').click();
+  await page.locator("#action-content [data-action=\"approve\"]").click();
+  await page.locator("#sheet-content .sheet-caption").waitFor();
+  assert.equal(await page.locator("#sheet-content .sheet-issues").count(), 0);
+  process.stdout.write("release sheet path verified\n");
 }
 
 async function main(browser: Browser): Promise<void> {

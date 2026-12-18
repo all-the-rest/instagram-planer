@@ -123,7 +123,7 @@ export const RENDER = `
     const notes = commentsFor(image.assetId);
     const people = peopleFor(image.assetId);
     const yellow = state.draft.policy.yellowAssetIds.includes(image.assetId);
-    const reviewed = !!state.reviewedAssets[image.assetId];
+    const reviewed = !!state.reviewed[state.draft.id + ":" + image.assetId];
     return '<div class="insp-title"><h3>Bild ' + imageNumber(image.assetId) + '</h3>' +
       '<span class="muted small">#' + esc(image.assetId.slice(-6)) + '</span></div>' +
       '<label for="alt-input">Alt-Text <span class="muted">(öffentlich)</span></label>' +
@@ -157,17 +157,8 @@ export const RENDER = `
   function renderInspectorSuggestions() {
     if (!state.suggestions.length) return '<div class="insp-title"><h3>Vorschläge</h3></div><p class="muted">Keine Vorschläge vorhanden.</p><p class="muted small">Der Agent schlägt Änderungen gegen eine bestimmte Revision vor; du entscheidest.</p>';
     return '<div class="insp-title"><h3>Vorschläge</h3><span class="badge">' + state.suggestions.length + '</span></div>' +
-      state.suggestions.map((suggestion) => {
-        const status = label(LABELS.suggestionStatus, suggestion.status);
-        const change = suggestion.changes && typeof suggestion.changes.caption === "string" && Object.keys(suggestion.changes).length === 1
-          ? "Caption: " + suggestion.changes.caption : JSON.stringify(suggestion.changes, null, 1);
-        return '<div class="suggestion"><div class="comment-head"><strong>Vorschlag</strong><span class="badge">Agent</span>' +
-          '<span class="muted small">' + esc(status) + ' · Basis Rev. ' + esc(suggestion.baseRevision) + '</span></div>' +
-          '<div class="before-after"><div class="before"><span class="muted small">aktuell</span><div>' + esc(state.draft.caption) + '</div></div>' +
-          '<div class="after"><span class="muted small">Vorschlag</span><div>' + esc(change) + '</div></div></div>' +
-          (suggestion.status === "proposed" ? '<div class="row"><button class="btn primary" data-accept="' + esc(suggestion.id) + '">Übernehmen</button>' +
-            '<button class="btn" data-discard="' + esc(suggestion.id) + '">Verwerfen</button></div>' : '') + '</div>';
-      }).join("");
+      state.suggestions.map((suggestion) =>
+        suggestionCard(suggestion, state.draft, state.draft.revision, suggestion.status === "proposed")).join("");
   }
 
   function renderInspectorPeople() {
@@ -218,7 +209,8 @@ export const RENDER = `
       ' · <span class="tech">#' + esc(draft.id.slice(-8)) + '</span></div></div>' +
       '<div class="mode-switch"><span class="muted small">Prüfmodus</span>' +
       modes.map(([key, text]) => '<button class="btn' + (state.reviewMode === key ? ' primary' : '') + '" data-mode="' + key + '" id="mode-' + key + '">' + text + '</button>').join("") +
-      (state.reviewMode ? '<button class="btn" id="mode-close">Schließen</button>' : '') + '</div></div>' +
+      (state.reviewMode ? '<button class="btn" id="mode-close">Schließen</button>' : '') + '</div>' +
+      '<button class="btn" id="sheet-open">Freigabeabzug ansehen</button></div>' +
       '<div id="conflict-banner" class="banner hidden"></div>' + warnings +
       '<div class="editor-columns"><div class="center-col">' + center + renderLightTable() + '</div>' +
       '<aside id="inspector" class="inspector"></aside></div>';

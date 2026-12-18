@@ -22,14 +22,15 @@ export const VIEWS = `
     const index = currentIndex();
     const image = index >= 0 ? list[index] : null;
     const media = image ? '<img src="' + previewUrl(image.assetId) + '" alt="' + esc(image.altText || "") + '">' : '<div class="media-empty">Kein Bild</div>';
-    const caption = state.captionExpanded ? draft.caption : draft.caption.slice(0, 140);
+    const previewSuggestion = state.suggestions.find((suggestion) => suggestion.id === state.previewSuggestionId && typeof suggestion.changes.caption === "string");
+    const caption = previewSuggestion ? previewSuggestion.changes.caption : (state.captionExpanded ? draft.caption : draft.caption.slice(0, 140));
     return '<div class="phone feed">' +
       '<div class="ig-head"><div class="avatar ring"><span></span></div><div class="ig-name"><strong>' + esc(accountName()) + '</strong> · ' + esc(ago(draft.updatedAt)) + '</div><span class="ig-more">⋯</span></div>' +
       '<div class="media-stage">' + media + (list.length > 1 ? '<div class="dots">' + list.map((_, i) => '<span class="' + (i === index ? 'on' : '') + '"></span>').join("") + '</div>' : '') + '</div>' +
       '<div class="ig-actions">' + ICONS.heart + ICONS.comment + ICONS.share + '<span class="save">' + ICONS.save + '</span></div>' +
       '<div class="ig-likes"><strong>Gefällt dir</strong></div>' +
       '<div class="ig-caption"><strong>' + esc(accountName()) + '</strong> ' + esc(caption) +
-      (draft.caption.length > 140 ? '<button id="expand-caption">' + (state.captionExpanded ? "weniger" : "mehr") + '</button>' : '') + '</div></div>';
+      (!previewSuggestion && draft.caption.length > 140 ? '<button id="expand-caption">' + (state.captionExpanded ? "weniger" : "mehr") + '</button>' : '') + '</div></div>';
   }
 
   function imageReview(list) {
@@ -59,8 +60,10 @@ export const VIEWS = `
         ? '<div class="grid-cell"><img src="' + previewUrl(image.assetId) + '" alt="' + esc(image.altText || "") + '"><span class="cell-num">' + (i + 1) + '</span></div>'
         : '<div class="grid-cell empty"><span class="muted">–</span></div>');
     }
-    return '<div class="review-panel"><div class="review-head"><strong>Profil-Raster</strong>' +
-      '<span class="muted">3 × 3 · so ordnen sich die Bilder im Profil ein</span></div>' +
+    // One draft's images are not separate profile posts: label the grid as an
+    // image overview instead of implying nine published posts.
+    return '<div class="review-panel"><div class="review-head"><strong>Bildübersicht</strong>' +
+      '<span class="muted">3 × 3 · alle Bilder dieses Beitrags; im echten Profil steht dafür nur das Titelbild, die Kacheln sind keine eigenen Beiträge</span></div>' +
       '<div class="grid-3">' + cells.join("") + '</div></div>';
   }
 
@@ -77,8 +80,11 @@ export const VIEWS = `
       '<label>oben %</label><input type="number" id="risk-top" min="0" max="60" value="' + state.riskZones.top + '">' +
       '<label>unten %</label><input type="number" id="risk-bottom" min="0" max="60" value="' + state.riskZones.bottom + '">' +
       '</div></details></div>' : '';
+    const preview = !isStory && state.suggestions.find((suggestion) => suggestion.id === state.previewSuggestionId && typeof suggestion.changes.caption === "string");
     return '<div class="review-panel"><div class="review-head"><strong>Beitrag · ' + esc(label(LABELS.format, draft.format)) + '</strong>' +
-      '<span class="muted">bewusst aufgerufene Vorschau – kein Dauer-Frame</span></div>' +
+      (preview ? '<span class="badge preview-badge">So sähe es aus · Vorschlag nicht übernommen</span>' +
+        '<button class="btn" id="preview-back">Aktuelle Caption</button>'
+        : '<span class="muted">bewusst aufgerufene Vorschau – kein Dauer-Frame</span>') + '</div>' +
       '<div class="review-center">' + (isStory ? storyPreview(list, draft) : feedPreview(list, draft)) + tools + '</div></div>';
   }
 
@@ -130,6 +136,49 @@ export const VIEWS = `
         (point.assetId ? ' data-asset="' + esc(point.assetId) + '"' : '') + '>' + esc(point.text) +
         (point.action === "approve" ? '' : ' →') + '</button>').join("") +
       '</div><span class="action-note muted" id="approval-hint">Freigabe: igplan approve im Terminal · keine Freigabe über diese UI</span>';
+  }
+
+  /** Read-only copy of the exact state; never a release control. */
+  function renderSheet() {
+    const host = $("#sheet-content");
+    if (!host || !state.draft) return;
+    const draft = state.draft;
+    const list = mainImages();
+    const issues = openPoints().filter((point) => point.action !== "approve");
+    const jobs = state.operator ? state.operator.jobs.filter((job) => job.draftId === draft.id) : [];
+    const targets = jobs.length
+      ? jobs.map((job) => esc(job.state) + " · " + esc(job.scheduledUtc || "–")).join(", ")
+      : "kein geplanter Job – Ziel wird bei der Terminal-Freigabe gebunden";
+    host.innerHTML = '<div class="sheet-top"><div><h2>Freigabeabzug</h2>' +
+      '<p class="muted small">Read-only Zusammenfassung der exakten Fassung – keine Freigabe über diese Oberfläche.</p></div>' +
+      '<button class="btn" id="sheet-close">Schließen</button></div>' +
+      (issues.length ? '<div class="sheet-issues"><strong>Offene Punkte (' + issues.length + ')</strong><ul>' +
+        issues.map((point) => '<li>' + esc(point.text) + '</li>').join("") + '</ul></div>' : '') +
+      '<div class="sheet-grid">' +
+      '<div><span class="muted small">Konto</span><br>' + esc(accountName()) + '</div>' +
+      '<div><span class="muted small">Revision</span><br>' + esc(draft.revision) + ' · ' + esc(label(LABELS.draftStatus, draft.status)) + '</div>' +
+      '<div><span class="muted small">Format</span><br>' + esc(label(LABELS.format, draft.format)) + '</div>' +
+      '<div><span class="muted small">Zeitpunkt / Planung</span><br>' + esc(draft.scheduleLocal || "kein Termin") +
+      (draft.scheduleUtc ? " · " + esc(draft.scheduleUtc) : "") + '</div>' +
+      '<div><span class="muted small">Aktualisiert</span><br>' + esc(fmtDateTime(draft.updatedAt)) + '</div>' +
+      '<div><span class="muted small">Ziel(e)</span><br>' + targets + '</div></div>' +
+      '<h4>Medien in Reihenfolge (' + list.length + ') · Alt-Texte sind öffentlich</h4><div class="sheet-media">' +
+      (list.length ? list.map((image, index) => {
+        const yellow = draft.policy && draft.policy.yellowAssetIds.includes(image.assetId);
+        return '<div class="sheet-tile' + (yellow ? ' yellow' : '') + '"><img src="' + previewUrl(image.assetId) +
+          '" alt="' + esc(image.altText || "") + '"><span class="muted small">' + (index + 1) +
+          (index === 0 ? " · Titelbild" : "") + ' · ' + esc(image.assetId.slice(-6)) +
+          (yellow ? ' · gelb' : '') + '</span><span class="sheet-alt"><strong>Alt-Text:</strong> ' +
+          (image.altText ? esc(image.altText) : 'kein Alt-Text hinterlegt') + '</span></div>';
+      }).join("")
+        : '<p class="muted">Keine Bilder</p>') + '</div>' +
+      '<h4>Text (öffentlich)</h4><div class="sheet-caption">' + esc(draft.caption) + '</div>' +
+      '<h4>Personen / Erwähnungen</h4>' + ((draft.people || []).length
+        ? '<div class="tag-list">' + draft.people.map((person) => '<span class="tag' + (person.confirmed ? '' : ' unconfirmed') +
+          '">' + esc(person.handle) + ' · ' + esc(label(LABELS.role, person.role)) +
+          (person.confirmed ? ' · bestätigt' : ' · unbestätigt') + '</span>').join("") + '</div>'
+        : '<p class="muted small">keine</p>') +
+      '<div class="sheet-note"><strong>Verbindliche Freigabe ausschließlich im Terminal:</strong> igplan approve · igplan approval-preview · igplan export. Diese Ansicht ist eine Prüfkopie und löst keine Freigabe aus.</div>';
   }
 
   function renderArchive() {

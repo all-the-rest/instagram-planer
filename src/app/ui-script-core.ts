@@ -64,8 +64,11 @@ export const CORE = `
     selectedAssetId: null, inspectorTab: "image", reviewMode: "", view: "drafts",
     tagMode: false, pureImage: false, showRisk: false, riskZones: store.riskZones, zoom: 100, fitFor: null,
     captionExpanded: false, conflict: null, pollTimer: null,
-    operator: null, operatorLoaded: false, reviewedAssets: {},
+    operator: null, operatorLoaded: false, reviewed: {},
     undoStack: [], pendingRemovals: {}, coverageRows: [], ideas: [],
+    decisions: [], decisionSuggestions: {}, decisionFilters: { kind: "all", draft: "all", state: "all" },
+    decisionLoadSeq: 0, previewSuggestionId: null,
+    archiveLinks: [], archivePicks: [], sheetOpen: false,
   };
 
   async function api(path, options = {}) {
@@ -138,7 +141,7 @@ export const CORE = `
       points.push({ tone: "red", text: "Bild " + imageNumber(assetId) + " ist rot blockiert", action: "image", assetId });
     }
     for (const assetId of state.draft.policy.yellowAssetIds) {
-      if (state.pendingRemovals[assetId] || state.reviewedAssets[assetId]) continue;
+      if (state.pendingRemovals[assetId] || state.reviewed[state.draft.id + ":" + assetId]) continue;
       points.push({ tone: "yellow", text: "Bild " + imageNumber(assetId) + " braucht Sichtprüfung", action: "image", assetId });
     }
     const unconfirmed = (state.draft.people || []).filter((person) => !person.confirmed).length;
@@ -243,7 +246,7 @@ export const CORE = `
           const active = document.activeElement;
           const editing = active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName);
           if (!editing) { await openDraft(draftId); setStatus("Entwurf wurde außerhalb geändert – neu geladen"); }
-          else { state.conflict = fresh.revision; renderConflict(); renderActionBar(); }
+          else { state.conflict = fresh.revision; renderConflict(); renderActionBar(); renderDecisionPanel(); }
         }
       } catch { /* transient poll errors stay silent */ }
     }, 5000);
