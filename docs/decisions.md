@@ -223,11 +223,10 @@
   publishing, collaborations and host names. *(Login path decided 2026-12-17:
   Unified Login; see docs/architecture.md §7.)*
 - Facebook Page target (#29): Page discovery works since 2026-12-18 (Page
-  shared with the app, `pages_show_list` granted, Page token derivable from
-  `/me/accounts`). `pages_manage_posts` is added to the use case but cannot be
-  requested through the login configuration (the OAuth dialog errors with it
-  selected); Page publishing needs that permission with an access level that
-  the configuration accepts.
+  shared with the app, Page token derivable from `/me/accounts`, and
+  `pages_show_list`, `pages_read_engagement`, `pages_manage_posts` granted via
+  the "Manage everything on your Page" use case). Page publishing itself is
+  still unverified: it waits for the first consented real post.
 - Whether a Meta export contains needed older media and which recognized
   formats are supported.
 - Actual publication evidence for a website article (deploy manifest/manual
