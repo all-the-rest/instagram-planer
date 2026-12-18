@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { propTest } from "@anomaly/tear/pbt/node";
 import { gen, property } from "@anomaly/tear/pbt";
-import { canonicalPayload, createApproval, type ApprovalPayload } from "../src/approval/approve.ts";
+import { canonicalPayload, createApproval, verifyApproval, type ApprovalPayload } from "../src/approval/approve.ts";
+import { signerMatches } from "../src/approval/signer.ts";
 import type { GraphClient, GraphPage } from "../src/archive/meta-graph.ts";
 import { resolveConfig } from "../src/core/config.ts";
 import { AppError } from "../src/core/errors.ts";
@@ -368,6 +369,46 @@ propTest("a target only publishes through its own lease and a verified approval"
       if (after.state === "needs_reconcile") {
         assert.equal(f.repo.acquirePublishTargetLease(after.id, "worker", 1000), false, "uncertain is never leasable");
       }
+    },
+  );
+});
+
+const KNOWN_SIGNER_KINDS = ["local-key", "keychain-secure-enclave", "secret-service", "dpapi"];
+
+propTest("signerMatches accepts only a known kind with the exact fingerprint", () => {
+  return property(
+    gen.record({ kind: adversarialString, storedFingerprint: adversarialString, fingerprint: adversarialString }),
+    ({ kind, storedFingerprint, fingerprint }) => {
+      const accepted = signerMatches(`${kind}:${storedFingerprint}`, fingerprint);
+      if (!accepted) return;
+      assert.ok(KNOWN_SIGNER_KINDS.includes(kind), `accepted unknown kind ${JSON.stringify(kind)}`);
+      assert.equal(storedFingerprint, fingerprint);
+    },
+  );
+});
+
+propTest("a known signer kind matches exactly its own fingerprint and nothing longer", () => {
+  return property(
+    gen.record({ kind: gen.constantFrom(...KNOWN_SIGNER_KINDS), fingerprint: adversarialString }),
+    ({ kind, fingerprint }) => {
+      assert.equal(signerMatches(`${kind}:${fingerprint}`, fingerprint), true);
+      assert.equal(signerMatches(`${kind}:${fingerprint}x`, fingerprint), false);
+      assert.equal(signerMatches(`${kind}:x${fingerprint}`, fingerprint), false);
+    },
+  );
+});
+
+propTest("verifyApproval accepts only the signer label recorded beside the key", () => {
+  const f = targetFixture();
+  after(() => f.close());
+  const recorded = f.repo.getApproval(f.approvalId).signer;
+  return property(
+    gen.record({ kind: adversarialString, fingerprint: adversarialString }),
+    ({ kind, fingerprint }) => {
+      const label = `${kind}:${fingerprint}`;
+      f.repo.db.prepare("UPDATE approvals SET signer = ? WHERE id = ?").run(label, f.approvalId);
+      const result = verifyApproval(f.repo, f.config, f.approvalId);
+      assert.equal(result.ok, label === recorded, `label ${JSON.stringify(label)} must ${label === recorded ? "" : "not "}verify`);
     },
   );
 });
