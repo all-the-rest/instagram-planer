@@ -131,3 +131,22 @@ rare setup; creating a draft is a core task.
   changes ("3 neue Vorschläge vom Agenten"), and returning from the terminal
   (refresh status and gallery, highlight new drafts).
 
+## Product principles (end-user app, 2026-12-18)
+
+- This is an end-user application for the photographer, not an operator
+  console: simple, friendly, playful. Diagnostic depth stays available, but
+  behind progressive disclosure instead of as the first language.
+- Interactions come from the image work itself: opening or preselecting
+  images should make the agent prompts contextual – the exact prompt follows
+  the current selection instead of being a static example.
+- The account identity must be verifiable at a glance: profile picture,
+  username and connection state (server-side cached avatar, #37).
+- Local-first means the data (images, archive, drafts) stays local and is
+  never uploaded before publishing – not that nothing external may be shown.
+  External URLs for display (for example the account avatar from Instagram's
+  CDN) are explicitly allowed; fonts and icons should still not depend on a
+  network.
+- The agent is support, not the protagonist: its task rows live visibly on
+  the page (Hex pattern: task title + exact prompt + copy button), not only
+  behind a header dialog.
+

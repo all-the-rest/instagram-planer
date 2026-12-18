@@ -95,12 +95,31 @@ export const EVENTS = `
     state.zoom = 100;
     state.fitFor = null;
     if (state.view !== "drafts") switchView("drafts");
+    state.galleryCollapsed = true;
+    $("#gallery-section").classList.add("hidden-way");
     $("#draft-editor").classList.remove("hidden");
     await loadOperator();
     renderGallery();
     renderEditor();
     void loadDecisions();
     startPolling();
+  }
+
+  async function backToGallery() {
+    clearTimeout(captionTimer);
+    if (state.draft) await flushPending();
+    stopPolling();
+    state.draft = null;
+    state.reviewMode = "";
+    state.sheetOpen = false;
+    state.galleryCollapsed = false;
+    $("#approval-sheet").classList.add("hidden");
+    $("#draft-editor").classList.add("hidden");
+    $("#gallery-section").classList.remove("hidden-way");
+    renderGallery();
+    renderActionBar();
+    renderAccountChip();
+    $("#hero").scrollIntoView({ block: "start" });
   }
 
   async function focusDecision(entry) {
@@ -278,6 +297,7 @@ export const EVENTS = `
     if (!el || typeof el.closest !== "function") return;
     const button = el.closest("button");
     if (handleInfraClick(el, button)) return;
+    if (button && button.id === "back-to-gallery") { void backToGallery(); return; }
     const view = button && button.dataset.view;
     if (view) { switchView(view); return; }
     if (button && button.id === "sheet-open") { openSheet(); return; }

@@ -3,16 +3,48 @@
  * context-sensitive inspector. Concatenated into one inline <script>.
  */
 export const RENDER = `
+  function nextStepFor(draft) {
+    const detail = draft.detail || draft;
+    const policy = detail.policy || {};
+    if (policy.redAssetIds && policy.redAssetIds.length) return "Rote Bilder klären";
+    if (policy.yellowAssetIds && policy.yellowAssetIds.length) return "Sichtprüfung offen";
+    if ((state.decisionSuggestions[draft.id] || []).some((item) => item.status === "proposed")) return "Vorschlag entscheiden";
+    if ((detail.people || []).some((person) => !person.confirmed)) return "Personen bestätigen";
+    return "Bilder prüfen";
+  }
+
+  function renderHero() {
+    const host = $("#hero");
+    if (!host) return;
+    if (!state.drafts.length) {
+      host.innerHTML = '<div class="hero empty-hero"><h2>Welche Geschichte möchtest du erzählen?</h2>' +
+        '<p class="muted">Finde eine Bildserie im Archiv und arbeite mit den Aufnahmen weiter.</p>' +
+        '<button class="btn primary hero-cta" data-view="archive">Bildserie im Archiv finden →</button>' +
+        '<p class="muted small hero-foot">Entwürfe lassen sich hier noch nicht neu anlegen.</p></div>';
+      return;
+    }
+    const current = state.draft || state.drafts.slice().sort((a, b) =>
+      String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))[0];
+    const cover = (current.images || []).find((image) => image.role === "main") || (current.images || [])[0];
+    const image = cover
+      ? '<img src="' + previewUrl(cover.assetId) + '" alt="' + esc(cover.altText || draftTitle(current)) + '">'
+      : '<div class="thumb-empty">kein Bild</div>';
+    host.innerHTML = '<div class="hero work-hero"><div class="hero-image">' + image + '</div>' +
+      '<div class="hero-copy"><span class="muted small">Zuletzt bearbeitet · ' + esc(label(LABELS.format, current.format)) + '</span>' +
+      '<h2>' + esc(draftTitle(current)) + '</h2>' +
+      '<p class="hero-step"><strong>Nächster Schritt:</strong> ' + esc(nextStepFor(current)) + '</p>' +
+      '<button class="btn primary hero-cta" data-draft="' + esc(current.id) + '">Weiterarbeiten →</button></div></div>';
+  }
+
   function renderGallery() {
     const host = $("#draft-gallery");
     if (!host) return;
+    renderHero();
     const count = $("#gallery-count");
     if (count) count.textContent = state.drafts.length + (state.drafts.length === 1 ? " Entwurf" : " Entwürfe");
     if (!state.drafts.length) {
       host.innerHTML = '<div class="gallery-empty"><strong>Noch keine Entwürfe</strong>' +
-        '<p class="muted">Die Anlage ist derzeit nicht Teil dieser Oberfläche (Ticket #35); es gibt auch keine API-Route dafür.</p>' +
-        '<div class="row"><button class="btn" data-view="archive">Archiv durchsuchen</button>' +
-        '<button class="btn" id="agent-toggle-empty">Mit einem Agenten steuern</button></div></div>';
+        '<p class="muted">Sobald du mit einer Bildserie arbeitest, erscheint sie hier.</p></div>';
       return;
     }
     host.innerHTML = state.drafts.map((draft) => {
@@ -26,9 +58,10 @@ export const RENDER = `
         '<span class="gallery-thumb">' + thumb + '</span>' +
         '<span class="gallery-card-body">' +
           '<strong>' + esc(draftTitle(draft)) + '</strong>' +
-          '<span class="muted">' + esc(label(LABELS.format, draft.format)) + ' · Rev. ' + esc(draft.revision) + '</span>' +
-          '<span class="muted small">Zielkonto ' + accountTag(draft) + '</span>' +
-          '<span class="decision' + (decision.indexOf("offen") >= 0 || decision.indexOf("Blockiert") >= 0 ? ' attention' : '') + '">' + esc(decision) + '</span>' +
+          '<span class="decision' + (decision.indexOf("offen") >= 0 || decision.indexOf("Blockiert") >= 0 ? ' attention' : '') + '">' +
+            esc(nextStepFor(draft)) + '</span>' +
+          '<span class="muted small">Zielkonto ' + accountTag(draft) + ' · ' + esc(label(LABELS.format, draft.format)) +
+            ' · Rev. ' + esc(draft.revision) + '</span>' +
         '</span></button>';
     }).join("");
     $("#gallery-count").textContent = state.drafts.length + (state.drafts.length === 1 ? " Entwurf" : " Entwürfe");
@@ -63,9 +96,9 @@ export const RENDER = `
       ? " (" + Math.round(person.x * 100) + " % / " + Math.round(person.y * 100) + " %)" : "";
     return '<span class="tag' + (confirmed ? '' : ' unconfirmed') + '">' + esc(person.handle) +
       ' · ' + esc(label(LABELS.role, person.role)) + esc(position) +
-      (confirmed ? ' <span class="badge">bestätigt</span>' : '<button data-confirm="' + esc(person.id) + '" title="Handle bestätigen">✓</button>') +
-      (person.role === "mention" ? '<button data-insert="' + esc(person.handle) + '" title="in Caption einfügen">@</button>' : '') +
-      '<button data-person="' + esc(person.id) + '" title="entfernen">✕</button></span>';
+      (confirmed ? ' <span class="badge">bestätigt</span>' : '<button class="small-btn" data-confirm="' + esc(person.id) + '">Bestätigen</button>') +
+      (person.role === "mention" ? '<button class="small-btn" data-insert="' + esc(person.handle) + '">Einfügen</button>' : '') +
+      '<button class="small-btn" data-person="' + esc(person.id) + '">Entfernen</button></span>';
   }
 
   function renderStage() {
@@ -130,14 +163,23 @@ export const RENDER = `
     const people = peopleFor(image.assetId);
     const yellow = state.draft.policy.yellowAssetIds.includes(image.assetId);
     const reviewed = !!state.reviewed[state.draft.id + ":" + image.assetId];
+    const marks = people.filter((person) => person.role === "image_tag" && typeof person.x === "number" && typeof person.y === "number");
+    const question = yellow
+      ? "Sind auf diesem Bild Personen sichtbar, die nicht öffentlich genannt werden dürfen? Prüfe den Alt-Text auf Namen und Handles."
+      : "Ist der Bildausschnitt stimmig und beschreibt der Alt-Text das Bild korrekt?";
     return '<div class="insp-title"><h3>Bild ' + imageNumber(image.assetId) + '</h3>' +
-      '<span class="muted small">#' + esc(image.assetId.slice(-6)) + '</span></div>' +
+      (yellow ? '<span class="badge yellow">gelb – Sichtprüfung</span>' : '<span class="muted small">grün</span>') + '</div>' +
       '<label for="alt-input">Alt-Text <span class="muted">(öffentlich)</span></label>' +
       '<input id="alt-input" type="text" data-alt="' + esc(image.assetId) + '" value="' + esc(image.altText) + '">' +
-      '<div class="field-note muted small">Direkte Textänderungen gelten als menschliche Änderung.</div>' +
-      '<h4>Prüfhinweise</h4>' +
-      (yellow ? '<div class="warn">Gelbes Bild: keine Namen, Handles, Tags oder Co-Autoren in öffentlichen Feldern.</div>' : '<p class="muted small">Keine policy-Hinweise für dieses Bild.</p>') +
+      '<div class="check-question"><strong>Deine Prüffrage</strong><p>' + esc(question) + '</p></div>' +
+      (yellow ? '<div class="warn">Gelbes Bild: keine Namen, Handles, Tags oder Co-Autoren in öffentlichen Feldern.</div>' : '') +
       '<label class="check"><input type="checkbox" id="reviewed-toggle" ' + (reviewed ? 'checked' : '') + '> Sichtprüfung notiert <span class="muted small">(nur in dieser Ansicht)</span></label>' +
+      '<details class="meta-details"><summary>Herkunft & Details</summary>' +
+      '<p class="muted small">Bild ' + imageNumber(image.assetId) + ' · ID #' + esc(image.assetId.slice(-6)) +
+      ' · ' + esc(label(LABELS.format, state.draft.format)) + '</p>' +
+      (marks.length ? '<p class="muted small">Markierungen: ' + marks.map((person) => esc(person.handle) +
+        ' (' + Math.round(person.x * 100) + ' / ' + Math.round(person.y * 100) + ')').join(", ") + '</p>' : '') +
+      '<p class="muted small">Direkte Textänderungen gelten als menschliche Änderung.</p></details>' +
       '<h4>Kommentare zum Bild <span class="badge">' + notes.length + '</span></h4>' +
       (notes.length ? notes.map(commentCard).join("") : '<p class="muted small">Keine Notizen zu diesem Bild.</p>') +
       '<textarea id="image-comment" placeholder="Interne Notiz zu diesem Bild …"></textarea>' +
@@ -206,9 +248,13 @@ export const RENDER = `
     const warnings = draft.policy.warnings.map((warning) =>
       '<div class="warn' + (warning.startsWith("red") ? ' red' : '') + '">' +
       esc(warning.replace(/^(yellow|red|unknown):/, (_, key) => WARN_LABELS[key] + ":")) + '</div>').join("");
-    const modes = [["post", "Beitrag"], ["image", "Bild"], ["profile", "Profil"]];
+    const modes = [["post", "Beitrag"], ["image", "Bild"], ["profile", "Übersicht"]];
     const center = state.reviewMode ? renderReview() : renderStage();
     host.innerHTML =
+      '<div class="editor-nav"><button class="btn ghost" id="back-to-gallery">← Alle Entwürfe</button>' +
+      '<div class="draft-switcher">' + state.drafts.map((entry) => '<button class="' +
+        (entry.id === draft.id ? 'active' : '') + '" data-draft="' + esc(entry.id) + '">' +
+        esc(draftTitle(entry.detail || entry)) + '</button>').join("") + '</div></div>' +
       '<div class="editor-top"><div><h2 id="draft-title">' + esc(draftTitle(draft)) + '</h2>' +
       '<div class="muted small">' + esc(label(LABELS.format, draft.format)) + ' · Rev. ' + esc(draft.revision) +
       ' · ' + esc(label(LABELS.draftStatus, draft.status)) + ' · aktualisiert ' + esc(ago(draft.updatedAt)) +

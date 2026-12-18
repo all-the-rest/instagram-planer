@@ -85,7 +85,7 @@ export const VIEWS = `
       (preview ? '<span class="badge preview-badge">So sähe es aus · Vorschlag nicht übernommen</span>' +
         '<button class="btn" id="preview-back">Aktuelle Caption</button>'
         : '<span class="muted">bewusst aufgerufene Vorschau – kein Dauer-Frame</span>') + '</div>' +
-      '<div class="review-center">' + (isStory ? storyPreview(list, draft) : feedPreview(list, draft)) + tools + '</div></div>';
+      '<div class="review-center">' + (isStory ? storyPreview(list, draft) : feedPreview(list, draft)) + '</div>' + tools + '</div>';
   }
 
   /** First look at a photo fits it into the canvas so all markers stay visible. */
@@ -149,21 +149,13 @@ export const VIEWS = `
       ? jobs.map((job) => esc(job.state) + " · " + esc(job.scheduledUtc || "–")).join(", ")
       : "kein geplanter Job – Ziel wird bei der Terminal-Freigabe gebunden";
     host.innerHTML = '<div class="sheet-top"><div><h2>Freigabeabzug</h2>' +
-      '<p class="muted small">Read-only Zusammenfassung der exakten Fassung – keine Freigabe über diese Oberfläche.</p></div>' +
+      '<p class="muted small">Die Fassung, wie sie veröffentlicht würde – Prüfkopie, keine Freigabe über diese Oberfläche.</p></div>' +
       '<button class="btn" id="sheet-close">Schließen</button></div>' +
       '<div class="sheet-account"><span class="muted small">Zielkonto dieses Entwurfs</span>' +
       accountTag(draft, "prominent") + '</div>' +
-      (issues.length ? '<div class="sheet-issues"><strong>Offene Punkte (' + issues.length + ')</strong><ul>' +
+      (issues.length ? '<div class="sheet-issues"><strong>Offene Risiken (' + issues.length + ')</strong><ul>' +
         issues.map((point) => '<li>' + esc(point.text) + '</li>').join("") + '</ul></div>' : '') +
-      '<div class="sheet-grid">' +
-      '<div><span class="muted small">Konto</span><br>' + esc(accountName()) + '</div>' +
-      '<div><span class="muted small">Revision</span><br>' + esc(draft.revision) + ' · ' + esc(label(LABELS.draftStatus, draft.status)) + '</div>' +
-      '<div><span class="muted small">Format</span><br>' + esc(label(LABELS.format, draft.format)) + '</div>' +
-      '<div><span class="muted small">Zeitpunkt / Planung</span><br>' + esc(draft.scheduleLocal || "kein Termin") +
-      (draft.scheduleUtc ? " · " + esc(draft.scheduleUtc) : "") + '</div>' +
-      '<div><span class="muted small">Aktualisiert</span><br>' + esc(fmtDateTime(draft.updatedAt)) + '</div>' +
-      '<div><span class="muted small">Ziel(e)</span><br>' + targets + '</div></div>' +
-      '<h4>Medien in Reihenfolge (' + list.length + ') · Alt-Texte sind öffentlich</h4><div class="sheet-media">' +
+      '<h4>Bildfolge (' + list.length + ') · Alt-Texte sind öffentlich</h4><div class="sheet-media">' +
       (list.length ? list.map((image, index) => {
         const yellow = draft.policy && draft.policy.yellowAssetIds.includes(image.assetId);
         return '<div class="sheet-tile' + (yellow ? ' yellow' : '') + '"><img src="' + previewUrl(image.assetId) +
@@ -173,24 +165,32 @@ export const VIEWS = `
           (image.altText ? esc(image.altText) : 'kein Alt-Text hinterlegt') + '</span></div>';
       }).join("")
         : '<p class="muted">Keine Bilder</p>') + '</div>' +
-      '<h4>Text (öffentlich)</h4><div class="sheet-caption">' + esc(draft.caption) + '</div>' +
+      '<h4>Öffentlicher Text</h4><div class="sheet-caption">' + esc(draft.caption) + '</div>' +
       '<h4>Personen / Erwähnungen</h4>' + ((draft.people || []).length
         ? '<div class="tag-list">' + draft.people.map((person) => '<span class="tag' + (person.confirmed ? '' : ' unconfirmed') +
           '">' + esc(person.handle) + ' · ' + esc(label(LABELS.role, person.role)) +
           (person.confirmed ? ' · bestätigt' : ' · unbestätigt') + '</span>').join("") + '</div>'
         : '<p class="muted small">keine</p>') +
+      '<details class="sheet-meta"><summary>Technische Details</summary><div class="sheet-grid">' +
+      '<div><span class="muted small">Revision</span><br>' + esc(draft.revision) + ' · ' + esc(label(LABELS.draftStatus, draft.status)) + '</div>' +
+      '<div><span class="muted small">Format</span><br>' + esc(label(LABELS.format, draft.format)) + '</div>' +
+      '<div><span class="muted small">Zeitpunkt / Planung</span><br>' + esc(draft.scheduleLocal || "kein Termin") +
+      (draft.scheduleUtc ? " · " + esc(draft.scheduleUtc) : "") + '</div>' +
+      '<div><span class="muted small">Aktualisiert</span><br>' + esc(fmtDateTime(draft.updatedAt)) + '</div>' +
+      '<div><span class="muted small">Ziel(e)</span><br>' + targets + '</div></div></details>' +
       '<div class="sheet-note"><strong>Verbindliche Freigabe ausschließlich im Terminal:</strong> igplan approve · igplan approval-preview · igplan export. Diese Ansicht ist eine Prüfkopie und löst keine Freigabe aus.</div>';
   }
 
   function renderArchive() {
     const ideasHost = $("#ideas");
     if (ideasHost) {
-      ideasHost.innerHTML = state.ideas.length ? state.ideas.map((idea) =>
-        '<article class="idea-card"><div class="idea-head"><strong>' + esc(idea.title) + '</strong>' +
-        '<span class="badge">' + esc(label(LABELS.ideaKind, idea.kind)) + '</span></div>' +
-        '<div><span class="muted small">Warum jetzt</span><p>' + esc(idea.whyNow) + '</p></div>' +
-        '<div><span class="muted small">Was es schon gab</span><p>' + esc(idea.whatExisted) + '</p></div>' +
-        '<div><span class="muted small">Was neu wäre</span><p>' + esc(idea.whatIsNew) + '</p></div></article>').join("")
+      ideasHost.innerHTML = state.ideas.length ? state.ideas.map((idea) => {
+        const row = state.coverageRows.find((entry) => entry.articleId === idea.articleId);
+        return '<article class="idea-card"><div class="idea-head"><strong>' + esc(idea.title) + '</strong>' +
+          '<span class="badge">' + esc(label(LABELS.ideaKind, idea.kind)) + '</span></div>' +
+          '<p class="muted small">' + esc(idea.whyNow) + '</p>' +
+          contactSheet(idea.articleId, row) + '</article>';
+      }).join("")
         : '<p class="muted">Keine passenden Ideen aus dem Archiv.</p>';
     }
     const filter = $("#coverage-filter");

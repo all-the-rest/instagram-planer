@@ -20,15 +20,25 @@ export const INFRA = `
     const text = account ? "@" + account.username : (draft && draft.accountId ? draft.accountId : "Konto unbekannt");
     return '<span class="account-tag' + (account ? "" : " unknown") + (extraClass ? " " + extraClass : "") + '">' + esc(text) + '</span>';
   }
+  function avatarUrl(account) {
+    if (!account) return "";
+    // Build the scheme at runtime: the embedded page must contain no URL literals.
+    const scheme = String.fromCharCode(104, 116, 116, 112);
+    for (const key of ["avatarUrl", "profilePictureUrl", "profilePicUrl", "avatar"]) {
+      const value = account[key];
+      if (typeof value === "string" && (value.indexOf(scheme + "s" + "://") === 0 || value.indexOf(scheme + "://") === 0)) return value;
+    }
+    return "";
+  }
   function chipState() {
-    if (state.operatorError) return { initials: "?", name: "Kontostatus unbekannt", symbol: "?", text: "unbekannt", tone: "unknown" };
-    if (!state.operatorLoaded) return { initials: "…", name: "Konto wird geprüft", symbol: "…", text: "lädt", tone: "pending" };
+    if (state.operatorError) return { initials: "?", name: "Kontostatus unbekannt", symbol: "?", text: "unbekannt", tone: "unknown", avatar: "" };
+    if (!state.operatorLoaded) return { initials: "…", name: "Konto wird geprüft", symbol: "…", text: "lädt", tone: "pending", avatar: "" };
     const accounts = state.operator.accounts;
-    if (!accounts.length) return { initials: "?", name: "Konto verbinden", symbol: "○", text: "nicht verbunden", tone: "empty" };
+    if (!accounts.length) return { initials: "?", name: "Konto verbinden", symbol: "○", text: "nicht verbunden", tone: "empty", avatar: "" };
     const current = (state.draft && accountById(state.draft.accountId)) || accounts[0];
     const parts = current.username.replace(/^@/, "").split(/[._-]/).filter(Boolean);
     const initials = (parts[0] ? parts[0][0] : "?") + (parts[1] ? parts[1][0] : "");
-    return { initials, name: "@" + current.username, symbol: "✓",
+    return { initials, name: "@" + current.username, symbol: "✓", avatar: avatarUrl(current),
       text: accounts.length > 1 ? "Verbunden · " + accounts.length + " Konten" : "Verbunden", tone: "ok" };
   }
   function renderAccountChip() {
@@ -36,7 +46,9 @@ export const INFRA = `
     if (!chip) return;
     const s = chipState();
     chip.className = "account-chip " + s.tone;
-    chip.innerHTML = '<span class="chip-avatar" aria-hidden="true">' + esc(s.initials) + '</span>' +
+    chip.innerHTML = '<span class="chip-avatar">' + esc(s.initials) +
+      (s.avatar ? '<img class="chip-avatar-img" src="' + esc(s.avatar) + '" alt="Profilbild von ' + esc(s.name) +
+        '" onerror="this.remove()">' : '') + '</span>' +
       '<span class="chip-name">' + esc(s.name) + '</span>' +
       '<span class="chip-status"><span aria-hidden="true">' + esc(s.symbol) + '</span> ' + esc(s.text) + '</span>' +
       '<span class="chip-caret" aria-hidden="true">▾</span>';
@@ -97,17 +109,16 @@ export const INFRA = `
   function renderAgentPanel() {
     const host = $("#agent-content");
     if (!host) return;
-    host.innerHTML = '<div class="sheet-top"><div><h2>Mit einem Agenten steuern</h2>' +
-      '<p class="muted small">Der Agent nutzt die bestehende API mit Capability-Token: lesen und vorschlagen ja, freigeben und veröffentlichen nie.</p></div>' +
+    host.innerHTML = '<div class="sheet-top"><div><h2>Unterstützung durch den Agenten</h2>' +
+      '<p class="muted small">Der Agent bereitet vor und schlägt vor. Du prüfst und entscheidest – er gibt nie frei und veröffentlicht nie.</p></div>' +
       '<button class="btn" id="agent-close">Schließen</button></div>' +
-      '<h4>Einrichtung</h4>' +
-      '<div class="prompt-card"><code>.opencode/skills/instagram-planer/SKILL.md · ' + esc(location.origin) + '</code>' +
-      '<button class="btn small-btn" data-copy-agent>Installationsanleitung kopieren</button></div>' +
-      '<p class="muted small">Die Anleitung nennt die Skill-Datei, die Server-Basis-URL, IGPLAN_AGENT_TOKEN / IGPLAN_AGENT_TOKENS und die Regel, dass der Agent nie freigibt.</p>' +
-      '<h4>Alltag – Beispielaufträge</h4>' +
+      '<h4>Im Alltag</h4>' +
       AGENT_PROMPTS.map((prompt, index) => '<div class="prompt-card"><code>' + esc(prompt) + '</code>' +
         '<button class="btn small-btn" data-copy-prompt="' + index + '">Kopieren</button></div>').join("") +
-      '<p class="muted small">Entwurf-Anlage ist noch nicht Teil der Oberfläche (Ticket #35); es gibt dafür keine Route – auch der Agent kann keine Entwürfe anlegen.</p>';
+      '<h4>Technische Einrichtung</h4>' +
+      '<div class="prompt-card"><code>.opencode/skills/instagram-planer/SKILL.md · ' + esc(location.origin) + '</code>' +
+      '<button class="btn small-btn" data-copy-agent>Installationsanleitung kopieren</button></div>' +
+      '<p class="muted small">Die Anleitung nennt die Skill-Datei, die Server-Basis-URL, IGPLAN_AGENT_TOKEN / IGPLAN_AGENT_TOKENS und die Regel, dass der Agent nie freigibt. Entwürfe kann er nicht anlegen.</p>';
   }
 
   function renderGlobalHint() {

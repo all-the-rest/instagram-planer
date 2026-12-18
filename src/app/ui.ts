@@ -54,7 +54,8 @@ ${STYLES}
 </div>
 <main>
   <div id="drafts-view">
-    <section class="gallery-section" aria-labelledby="gallery-heading">
+    <section id="hero" class="hero" aria-label="Einstieg"></section>
+    <section id="gallery-section" class="gallery-section" aria-labelledby="gallery-heading">
       <div class="gallery-head"><h2 id="gallery-heading">Laufende Arbeiten</h2><span id="gallery-count" class="muted"></span></div>
       <div id="draft-gallery" class="draft-gallery"><div class="gallery-empty muted">Entwürfe werden geladen …</div></div>
     </section>

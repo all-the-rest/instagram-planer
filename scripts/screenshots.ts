@@ -276,6 +276,12 @@ async function shoot(page: Page, name: string): Promise<void> {
       "agentPanel: document.querySelector('#agent-sheet').classList.contains('hidden') ? 0 : 1," +
       "emptyState: document.querySelectorAll('.gallery-empty strong').length," +
       "globalHint: document.querySelector('#global-hint').classList.contains('hidden') ? 0 : 1," +
+      "hero: text('#hero h2')," +
+      "cta: text('#hero .hero-cta')," +
+      "collapsedGallery: document.querySelector('#gallery-section')?.classList.contains('hidden-way') ? 1 : 0," +
+      "contactSheet: document.querySelectorAll('.contact-sheet').length," +
+      "decisionPriority: document.querySelectorAll('.decision-priority').length," +
+      "decisionThumbs: document.querySelectorAll('#decision-list .decision-thumb').length," +
       "}; })()",
   );
   process.stdout.write(`captured ${name} ${JSON.stringify(summary)}\n`);
@@ -297,6 +303,8 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.locator("#draft-gallery .gallery-card").first().waitFor();
   await shoot(page, "01-galerie.png");
   assert.match(await page.locator("#draft-gallery .gallery-card .account-tag").first().innerText(), /@/u, "gallery card shows target account");
+  assert.match(await page.locator("#hero h2").innerText(), /\w/u, "hero shows a working title");
+  assert.match(await page.locator("#hero .hero-cta").innerText(), /Weiterarbeiten/u, "hero has a single clear main action");
 
   await page.locator("#account-chip").click();
   await page.locator("#account-panel:not(.hidden) .account-detail").first().waitFor();
@@ -307,13 +315,15 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   process.stdout.write("account detail verified\n");
   await page.locator("#account-chip").click();
 
-  await page.locator('[data-draft="dr_carousel"]').click();
+  await page.locator('#hero [data-draft="dr_carousel"]').click();
   await page.locator("#draft-title").waitFor();
   await waitForImage(page);
   await page.locator('#lighttable .lt-tile[data-asset="as_000000000002"]').click();
   await page.evaluate("window.scrollTo(0, 0)");
   await shoot(page, "02-leuchttisch.png");
   assert.match(await page.locator("#draft-editor .editor-top .account-tag").innerText(), /@/u, "image stage shows target account");
+  assert.equal(await page.locator("#gallery-section").getAttribute("class"), "gallery-section hidden-way", "gallery collapses after opening a draft");
+  assert.match(await page.locator("#inspector .check-question").innerText(), /Prüffrage/u, "check question comes first in inspector");
 
   await page.locator("#mode-post").click();
   await page.locator(".review-panel .phone.feed").waitFor();
@@ -331,7 +341,7 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.waitForFunction("document.querySelectorAll('#lighttable .lt-tile')[1]?.dataset.asset === 'as_000000000002'");
   process.stdout.write("reorder + undo verified\n");
 
-  await page.locator('[data-draft="dr_story"]').click();
+  await page.locator('.draft-switcher [data-draft="dr_story"]').click();
   await page.locator("#mode-post").click();
   await page.locator(".review-panel .phone.story").waitFor();
   await page.locator("#risk-toggle").check();
@@ -341,7 +351,7 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   assert.ok(storyBox && Math.abs(storyBox.width / storyBox.height - 9 / 16) < 0.01, "story frame must be 9:16");
   process.stdout.write("story 9:16 verified\n");
 
-  await page.locator('[data-draft="dr_green"]').click();
+  await page.locator('.draft-switcher [data-draft="dr_green"]').click();
   await page.locator("#mode-image").click();
   await waitForImage(page, "#zoom-image");
   await page.locator('.zoom-wrap[data-fit="done"]').waitFor();
@@ -351,17 +361,24 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.locator(".grid-3 .grid-cell").first().waitFor();
   await shoot(page, "06-profilraster.png");
   assert.match(await page.locator(".review-head").innerText(), /Bildübersicht/u, "grid must not claim to be a profile of separate posts");
+  assert.match(await page.locator("#mode-profile").innerText(), /Übersicht/u, "mode must be named honestly");
   process.stdout.write("image overview labelled\n");
 
   await page.locator("#tab-archive").click();
   await page.locator("#ideas .idea-card").first().waitFor();
-  await page.locator("#coverage-toggle").click();
-  await page.locator("#coverage-table tbody tr").first().waitFor();
+  assert.equal(await page.locator("#coverage-detail").getAttribute("class"), "hidden", "detail table stays collapsed by default");
   await shoot(page, "07-archiv.png");
+  assert.ok((await page.locator("#ideas .contact-sheet").count()) > 0, "ideas show available photos as a contact sheet");
+  process.stdout.write("contact sheet verified\n");
 
   await page.locator("#decision-toggle").click();
   await page.locator("#decision-list .decision-row").first().waitFor();
   await shoot(page, "08-entscheidungen.png");
+  assert.equal(await page.locator("#decision-list .decision-priority").count(), 2, "blockers and optional suggestions are separated");
+  assert.ok((await page.locator("#decision-list .decision-thumb").count()) > 0, "affected images appear as thumbnails");
+  const order = await page.locator("#decision-list .decision-row").evaluateAll((nodes) => nodes.map((node) => node.className));
+  assert.match(order[0], /sight|conflict|person/u, "real blockers come first");
+  process.stdout.write("decision priority verified\n");
 
   // A decision entry jumps to its draft and the matching inspector/mode.
   await page.locator('[data-decision^="sight:"]').first().click();
@@ -372,12 +389,14 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
 
   await page.locator("#decision-toggle").click();
   await page.locator("#tab-drafts").click();
-  await page.locator('[data-draft="dr_carousel"]').click();
+  await page.locator('.draft-switcher [data-draft="dr_carousel"]').click();
   await page.locator('#inspector [data-tab="suggestions"]').click();
   await page.locator("#inspector .suggestion").first().waitFor();
   await page.locator('[data-preview-suggestion="sg_demo01"]').click();
   await page.locator(".preview-badge").waitFor();
   await shoot(page, "09-vorschlag-vorschau.png");
+  assert.equal(await page.locator("#inspector .mini-preview").count(), 0, "proposed caption is not repeated three times");
+  process.stdout.write("suggestion comparison verified\n");
 
   // Wave 4: series cards with local previews and combinable status filters.
   await page.locator("#tab-archive").click();
@@ -393,7 +412,7 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   // Wave 5: the read-only release copy is reachable even with open points and
   // names them; the approved-terminal-only note stays visible. No release button.
   await page.locator("#tab-drafts").click();
-  await page.locator('[data-draft="dr_carousel"]').click();
+  await page.locator('.draft-switcher [data-draft="dr_carousel"]').click();
   await page.locator("#draft-title").waitFor();
   await page.locator("#sheet-open").click();
   await page.locator("#sheet-content .sheet-issues li").first().waitFor();
@@ -401,12 +420,14 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   assert.match(await page.locator("#sheet-content .sheet-account .account-tag").innerText(), /@/u, "release sheet shows target account prominently");
   assert.match(await page.locator("#sheet-content .sheet-tile.yellow .sheet-alt").innerText(), /drei Personen im Bild/u, "yellow alt text must be fully visible");
   assert.equal(await page.locator("#sheet-content button").count(), 1, "sheet has only a close control, no release button");
+  assert.match(await page.locator("#sheet-content .sheet-issues strong").innerText(), /Offene Risiken/u);
+  assert.equal(await page.locator("#sheet-content .sheet-meta").count(), 1, "technical metadata follows the visual copy");
   process.stdout.write("release sheet alt texts verified\n");
   await page.locator("#sheet-close").click();
 
   // The action bar's green "Freigabe vorbereiten" step opens the same sheet on a
   // draft without open points.
-  await page.locator('[data-draft="dr_story"]').click();
+  await page.locator('.draft-switcher [data-draft="dr_story"]').click();
   await page.locator("#action-content [data-action=\"approve\"]").click();
   await page.locator("#sheet-content .sheet-caption").waitFor();
   assert.equal(await page.locator("#sheet-content .sheet-issues").count(), 0);
@@ -419,6 +440,10 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.locator("#agent-content .prompt-card").first().waitFor();
   await shoot(page, "12-konto-agent.png");
   assert.equal(await page.locator("#agent-content [data-copy-prompt]").count(), 4);
+  assert.match(await page.locator("#agent-content h2").innerText(), /Unterstützung durch den Agenten/u);
+  const sectionOrder = await page.locator("#agent-content h4").evaluateAll((nodes) => nodes.map((node) => node.textContent ?? ""));
+  assert.match(sectionOrder[0], /Im Alltag/u, "practical tasks come before technical setup");
+  assert.match(sectionOrder[1], /Technische Einrichtung/u);
   const agentText = await page.locator("#agent-content").innerText();
   assert.match(agentText, /Installationsanleitung kopieren/u);
   assert.match(agentText, /SKILL\.md/u);
@@ -426,6 +451,11 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   assert.ok(!/Entwurf anlegen/u.test(agentText), "agent examples must not promise draft creation");
   await page.locator("#agent-close").click();
   process.stdout.write("agent panel verified\n");
+
+  await page.locator("#back-to-gallery").click();
+  await page.locator("#gallery-section:not(.hidden-way)").waitFor();
+  await page.locator("#hero .hero-cta").waitFor();
+  process.stdout.write("back to gallery verified\n");
 }
 
 /** Minimal world: one connected account, no drafts at all. */
@@ -465,6 +495,11 @@ async function main(browser: Browser): Promise<void> {
     await shoot(page, "13-leere-galerie.png");
     assert.match(await page.locator("#draft-gallery .gallery-empty").innerText(), /Noch keine Entwürfe/u);
     assert.equal(await page.locator("#draft-gallery .gallery-card").count(), 0);
+    assert.match(await page.locator("#hero h2").innerText(), /Welche Geschichte möchtest du erzählen/u);
+    assert.match(await page.locator("#hero .hero-cta").innerText(), /Bildserie im Archiv finden/u);
+    assert.equal(await page.locator("#hero .btn:not(.hero-cta)").count(), 0, "one filled call to action only");
+    assert.ok(!/Ticket|API-Route/u.test(await page.locator("#hero").innerText()), "no ticket or API explanation on entry");
+    process.stdout.write("empty entry verified\n");
     assert.match(await page.locator("#account-chip .chip-status").innerText(), /Verbunden/u, "empty gallery still shows connected chip");
     process.stdout.write("empty gallery verified\n");
 

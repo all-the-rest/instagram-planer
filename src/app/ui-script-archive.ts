@@ -53,6 +53,17 @@ export const ARCHIVE = `
       .map((link) => link.assetId);
   }
 
+  function contactSheet(articleId, row) {
+    const assets = assetIdsFor(articleId);
+    if (!assets.length) return '<p class="muted small">Keine verknüpften Aufnahmen vorhanden.</p>';
+    const unused = row ? Math.max(0, row.linkedPhotoCount - row.linkedPostCount) : 0;
+    return '<div class="contact-sheet">' + assets.slice(0, 6).map((assetId, index) => {
+      const spare = index >= assets.length - unused;
+      return '<div class="contact-cell' + (spare ? ' unused' : '') + '"><img src="' + previewUrl(assetId) + '" alt="">' +
+        (spare ? '<span>ungenutzt</span>' : '') + '</div>';
+    }).join("") + '</div>';
+  }
+
   function seriesIds(articleIds) {
     const ids = [...articleIds];
     for (const link of state.archiveLinks) {
@@ -71,22 +82,19 @@ export const ARCHIVE = `
     if (summary) summary.textContent = visible.length + " von " + state.coverageRows.length + " Serien";
     if (!visible.length) { host.innerHTML = '<p class="muted">Keine Serie für diesen Filter.</p>'; return; }
     host.innerHTML = visible.map((row) => {
-      const assets = assetIdsFor(row.articleId);
-      const thumb = assets.length
-        ? '<img src="' + previewUrl(assets[0]) + '" alt="">'
-        : '<span class="muted small">Kein verknüpftes Bild</span>';
       const picked = state.archivePicks.includes(row.articleId);
       const context = (row.eventDate ? "Anlass " + fmtDate(row.eventDate) : "ohne Anlassdatum") +
         (row.lastInstagramUse ? " · zuletzt " + fmtDate(row.lastInstagramUse) : " · keine Nutzung im geprüften Bereich");
       return '<article class="series-card' + (picked ? ' picked' : '') + '" data-series="' + esc(row.articleId) + '">' +
-        '<div class="series-thumb">' + thumb + '</div>' +
+        '<div class="series-thumb">' + contactSheet(row.articleId, row) + '</div>' +
         '<div class="series-body"><strong>' + esc(row.title) + '</strong>' +
         '<span class="badge">' + esc(seriesLabel(row)) + '</span>' +
         '<span class="muted small">' + esc(context) + '</span>' +
         '<span class="muted small">' + esc(reasonText(row.reasons[0])) + '</span>' +
-        '<div class="row"><button class="btn small-btn" data-pick="' + esc(row.articleId) + '">' +
-        (picked ? 'Vormerkung entfernen' : 'Serie merken') + '</button>' +
-        '<button class="btn small-btn" data-copy-series="' + esc(row.articleId) + '">IDs kopieren</button></div></div></article>';
+        '<details class="series-menu"><summary>Aktionen</summary>' +
+        '<button class="btn small-btn" data-pick="' + esc(row.articleId) + '">' +
+        (picked ? 'Vormerkung entfernen' : 'Serie merken') + '</button> ' +
+        '<button class="btn small-btn" data-copy-series="' + esc(row.articleId) + '">IDs kopieren</button></details></div></article>';
     }).join("");
   }
 
