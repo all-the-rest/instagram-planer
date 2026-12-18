@@ -22,11 +22,9 @@ import {
 } from "../policy/gate.ts";
 import { acknowledgedBlockers } from "../policy/rights.ts";
 import type { Approval, Draft, DraftImage, Repository } from "../store/repository.ts";
-import {
-  fingerprintOfPublicKey, loadApprovalPublicKey, signerLabelForFingerprint, verifyWithPublicKey,
-} from "./keystore.ts";
+import { fingerprintOfPublicKey, signerLabel, verifyWithPublicKey } from "./signer.ts";
+import { loadApprovalPublicKey, signerLabelForFingerprint } from "./signer-archive.ts";
 import { loadApprovalSigner } from "./signer-factory.ts";
-import { signerLabel } from "./signer.ts";
 
 export interface ApprovalPerson {
   handle: string;

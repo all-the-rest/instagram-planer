@@ -10,6 +10,7 @@ import { approvalPayload, createApproval, verifyApproval } from "../src/approval
 import { FileKeyStore } from "../src/approval/keystore.ts";
 import { loadApprovalSigner } from "../src/approval/signer-factory.ts";
 import { signerMatches } from "../src/approval/signer.ts";
+import { archivedPublicPath } from "../src/approval/signer-archive.ts";
 import { operatorOverview, stopAll } from "../src/approval/stop-all.ts";
 import type { AgentToken } from "../src/app/routes.ts";
 import { startAppServer } from "../src/app/server.ts";
@@ -935,6 +936,22 @@ test("a missing verification key fails closed and never creates one", () => {
     assert.match(result.reasons[0] ?? "", /verification key is unavailable/);
     assert.equal(existsSync(join(keysDir, "approval.pub.pem")), false, "no key is written");
     assert.equal(existsSync(join(keysDir, "approval.key.pem")), true, "the private key is untouched");
+  } finally {
+    f.close();
+  }
+});
+
+test("a crafted signer label is never used as a path", () => {
+  const f = fixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    f.repo.db
+      .prepare("UPDATE approvals SET signer = ? WHERE id = ?")
+      .run("local-key:../../etc/passwd", created.approvalId);
+    const result = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(result.ok, false);
+    assert.match(result.reasons[0] ?? "", /signer does not match/);
+    assert.throws(() => archivedPublicPath(f.config.dataDir, "../../etc/passwd"), /invalid signer fingerprint/);
   } finally {
     f.close();
   }

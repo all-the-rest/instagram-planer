@@ -1,3 +1,4 @@
+import { createHash, createPublicKey, verify } from "node:crypto";
 /**
  * Platform-neutral approval signing boundary.
  *
@@ -36,7 +37,21 @@ export interface ApprovalSigner {
   readonly label: string;
   /** Base64 Ed25519 signature over the exact UTF-8 payload bytes. */
   sign(payloadJson: string): string;
-  verify(payloadJson: string, signature: string): boolean;
+}
+
+/** Short stable identifier of the public key; safe to store and display. */
+export function fingerprintOfPublicKey(publicKeyPem: string): string {
+  const der = createPublicKey(publicKeyPem).export({ type: "spki", format: "der" });
+  return createHash("sha256").update(der).digest("hex").slice(0, 16);
+}
+
+/** Signature check with an explicitly supplied public key (PEM). */
+export function verifyWithPublicKey(payloadJson: string, signature: string, publicKeyPem: string): boolean {
+  try {
+    return verify(null, Buffer.from(payloadJson, "utf8"), createPublicKey(publicKeyPem), Buffer.from(signature, "base64"));
+  } catch {
+    return false;
+  }
 }
 
 export function signerLabel(kind: SignerKind, fingerprint: string): string {
