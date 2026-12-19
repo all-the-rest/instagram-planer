@@ -261,9 +261,10 @@
   `com.apple.securityd.xpc`, `com.apple.trustd`, `com.apple.trustd.agent` and
   `com.apple.SecurityServer` after the broad grant (SBPL is last-match-wins,
   so the denies are placed last). The child can only exec the node binary,
-  gets no tokens and cannot read `$HOME` (runtime canary). The Keychain deny is
-  policy-level, not yet runtime-proven: no Keychain probe succeeded under
-  `sandbox-exec` even in a control run.
+  gets no tokens and cannot read `$HOME` (runtime canary). The Keychain deny
+  is runtime-proven by a darwin canary: a sandboxed probe reads a throwaway
+  keychain item when the deny lines are removed and cannot when they are
+  present (decisive service: `com.apple.SecurityServer`, manually probed).
 - **Residual risk:** `sandbox-exec` is deprecated and unsupported. A dedicated
   low-privilege user plus launchd job needs an admin-created account and stays
   future work. Approval user presence is #31.

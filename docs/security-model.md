@@ -57,9 +57,9 @@ GitHub Issues.
 - The image child process must run with minimal privileges and no access to
   user home, Keychain, Meta tokens or control state. On macOS, `sandbox-exec`
   is the accepted boundary (deprecated, residual risk documented in the
-  process-isolation section) with explicit Keychain/trust IPC denies; the
-  `$HOME` boundary is verified with a runtime canary and the Keychain deny is
-  policy-level only.
+  process-isolation section) with explicit Keychain/trust IPC denies; both
+  the `$HOME` boundary and the Keychain IPC deny are verified with runtime
+  canaries.
 
 ### A malicious or prompt-injected agent
 
@@ -268,7 +268,7 @@ named issue for the stage that can prove it.
 | I13 | Stale revisions are rejected, never silently merged over a human edit. | `tests/store.test.ts`, `tests/approval.test.ts` |
 | I14 | "Stop publishing" locks all unsent jobs and closes only this tool's image routes. | `tests/approval.test.ts` |
 | I15 | Once a later red/unknown finding is recorded, it revokes derivatives and blocks the post; active media URLs are torn down by the operator's `stop-all`. Detection before every publish is #33: `run-due --volume-root --profile` revalidates each draft image before any graph call or tunnel session. | `tests/acceptance-a.test.ts` (source revalidation via `ingest revalidate`), `tests/publish.test.ts` and `tests/target-publish.test.ts` (red/ejected after approval, zero graph calls); active URL teardown via `stop-all` (#18) |
-| I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); Keychain/trust mach services explicitly denied (#30, App Sandbox rejected; Keychain deny is policy-level) |
+| I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); Keychain/trust mach services explicitly denied and runtime-proven by the keychain canary (#30, App Sandbox rejected) |
 
 ### Acceptance A-D coverage (reviewed 2026-12-17)
 
@@ -334,10 +334,13 @@ On Linux CI we can only test the application-level boundary.
   are explicitly denied after the broad `mach-lookup` grant (SBPL is
   last-match-wins, so the denies are placed last). The child can only
   execute the node binary, receives no tokens, and cannot read `$HOME`
-  (runtime canary). The Keychain deny is **policy-level, not yet
-  runtime-proven**: no Keychain probe could be made to succeed under
-  `sandbox-exec` even in a control run, so the deny's effect is asserted by
-  the profile test only. Residual risk: `sandbox-exec` is deprecated and
+  (runtime canary). The Keychain deny is runtime-proven by the darwin
+  canary: a sandboxed probe reads an item from a throwaway keychain when the
+  deny lines are removed and cannot when they are present (the decisive
+  service is `com.apple.SecurityServer`, manually probed; the other denies
+  cover the modern Keychain/XPC paths). The probe is granted full file access and exec of
+  `security` so that it isolates the IPC deny - the file boundary is the
+  separate `$HOME` canary. Residual risk: `sandbox-exec` is deprecated and
   unsupported; Keychain denial rests on the IPC deny plus file restrictions;
   a dedicated low-privilege user plus launchd job (option 2) would need an
   admin-created account and remains future work. The user-presence key for
