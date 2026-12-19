@@ -67,6 +67,10 @@ interface Route {
 
 const MAX_BODY = 1_000_000;
 
+/** Avatar lookups are cheap but not free: cache the resolved URL per account. */
+const AVATAR_TTL_MS = 60 * 60 * 1000;
+const avatarCache = new Map<string, { url: string | null; at: number }>();
+
 const FORMATS = new Set(["feed", "carousel", "story", "reel"]);
 const TARGET_KINDS = new Set(["post", "image", "field"]);
 const PERSON_ROLES = new Set(["mention", "image_tag", "collaborator"]);
@@ -787,6 +791,39 @@ const routes: Route[] = [
     pattern: /^\/api\/v1\/operator$/,
     handler: ({ res, api }) => {
       sendJson(res, 200, operatorOverview(api.repo));
+    },
+  },
+  {
+    // Profile picture for the account chip. The token stays in the Graph
+    // client on the server; the browser only ever receives the public CDN URL.
+    method: "GET",
+    pattern: /^\/api\/v1\/accounts\/[^/]+\/avatar$/,
+    handler: async ({ res, url, api }) => {
+      const id = decodeURIComponent(url.pathname.split("/")[4] ?? "");
+      if (!api.graph || !api.igUserId) {
+        sendJson(res, 200, { avatarUrl: null });
+        return;
+      }
+      const key = id + ":" + api.igUserId;
+      const cached = avatarCache.get(key);
+      if (cached && Date.now() - cached.at < AVATAR_TTL_MS) {
+        sendJson(res, 200, { avatarUrl: cached.url });
+        return;
+      }
+      let avatarUrl: string | null = null;
+      try {
+        const page = await api.graph.get("/" + encodeURIComponent(api.igUserId), {
+          fields: "profile_picture_url,username",
+        });
+        const raw = page.data[0]?.["profile_picture_url"];
+        // Only a plain https URL reaches the page; never a token or a data blob.
+        if (typeof raw === "string" && /^https:\/\//i.test(raw)) avatarUrl = raw;
+      } catch {
+        // A token/graph failure degrades to initials; it must not surface an error.
+        avatarUrl = null;
+      }
+      avatarCache.set(key, { url: avatarUrl, at: Date.now() });
+      sendJson(res, 200, { avatarUrl });
     },
   },
 ];
