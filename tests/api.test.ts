@@ -629,9 +629,13 @@ test("account avatar route exposes only the public url, caches it and degrades o
     async get() { throw new Error("token expired"); },
     async post() { throw new Error("unexpected post"); },
   };
-  await withServer(async ({ url }) => {
+  await withServer(async ({ url, repo }) => {
+    repo.upsertAccount({ id: "acc", loginMethod: "instagram_login", externalAccountId: "ig-avatar-fail", username: "studio" });
     const response = await client(url)("/api/v1/accounts/acc/avatar");
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { avatarUrl: null });
+    // An unknown account is a 404, never another account's picture.
+    const unknown = await client(url)("/api/v1/accounts/nope/avatar");
+    assert.equal(unknown.status, 404);
   }, { graph: failing, igUserId: "ig-avatar-fail", accountId: "acc" });
 });

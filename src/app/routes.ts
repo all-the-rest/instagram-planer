@@ -800,11 +800,15 @@ const routes: Route[] = [
     pattern: /^\/api\/v1\/accounts\/[^/]+\/avatar$/,
     handler: async ({ res, url, api }) => {
       const id = decodeURIComponent(url.pathname.split("/")[4] ?? "");
-      if (!api.graph || !api.igUserId) {
+      // Resolve the requested account; an unknown id is a 404, not the
+      // picture of whichever account happens to be active.
+      const account = api.repo.getAccount(id);
+      const externalId = account.externalAccountId;
+      if (!api.graph || !externalId) {
         sendJson(res, 200, { avatarUrl: null });
         return;
       }
-      const key = id + ":" + api.igUserId;
+      const key = account.id + ":" + externalId;
       const cached = avatarCache.get(key);
       if (cached && Date.now() - cached.at < AVATAR_TTL_MS) {
         sendJson(res, 200, { avatarUrl: cached.url });
@@ -812,7 +816,7 @@ const routes: Route[] = [
       }
       let avatarUrl: string | null = null;
       try {
-        const page = await api.graph.get("/" + encodeURIComponent(api.igUserId), {
+        const page = await api.graph.get("/" + encodeURIComponent(externalId), {
           fields: "profile_picture_url,username",
         });
         const raw = page.data[0]?.["profile_picture_url"];
