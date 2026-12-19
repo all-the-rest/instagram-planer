@@ -35,7 +35,11 @@ export interface ApprovalSigner {
   readonly capabilities: SignerCapabilities;
   /** `kind:fingerprint`, stored verbatim with the approval. */
   readonly label: string;
-  /** Base64 Ed25519 signature over the exact UTF-8 payload bytes. */
+  /**
+   * Base64 signature over the exact UTF-8 payload bytes, in the key's
+   * algorithm: Ed25519 (raw) for the file key, ECDSA P-256 (DER) for a
+   * Secure-Enclave-backed key.
+   */
   sign(payloadJson: string): string;
 }
 
@@ -45,10 +49,20 @@ export function fingerprintOfPublicKey(publicKeyPem: string): string {
   return createHash("sha256").update(der).digest("hex").slice(0, 16);
 }
 
-/** Signature check with an explicitly supplied public key (PEM). */
+/**
+ * Signature check with an explicitly supplied public key (PEM). The key type
+ * decides the scheme, so an OS-backed P-256 signer verifies with the same
+ * archived-public-key path as the Ed25519 file key. Anything else fails
+ * closed.
+ */
 export function verifyWithPublicKey(payloadJson: string, signature: string, publicKeyPem: string): boolean {
   try {
-    return verify(null, Buffer.from(payloadJson, "utf8"), createPublicKey(publicKeyPem), Buffer.from(signature, "base64"));
+    const key = createPublicKey(publicKeyPem);
+    const data = Buffer.from(payloadJson, "utf8");
+    const bytes = Buffer.from(signature, "base64");
+    if (key.asymmetricKeyType === "ed25519") return verify(null, data, key, bytes);
+    if (key.asymmetricKeyType === "ec") return verify("sha256", data, key, bytes);
+    return false;
   } catch {
     return false;
   }
