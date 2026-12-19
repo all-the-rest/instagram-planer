@@ -80,9 +80,10 @@ private filenames, paths or tokens appear here.
 3. **Choose a source for a draft:** an article from the synced archive, a folder
    or a file list, with extra images from another ingest. Red/unknown assets
    never appear; cover images count once even when also in a gallery.
-   **Current gap:** there is no `igplan draft` command yet; drafts are created
-   through the local `startDraft` library / OpenCode skill integration, and the
-   UI lists drafts that already exist (`Entwürfe`).
+   There is still no `igplan draft` command. The web UI creates drafts with
+   the gallery form (`Neuer Entwurf`) or directly from an archive series card
+   (`Aus Serie Entwurf erstellen`); both call the human-session-only
+   `POST /api/v1/drafts`. Agents may only read and propose.
 4. **Private original-name check (host terminal only):**
 
    ```sh

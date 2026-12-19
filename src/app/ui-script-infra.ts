@@ -146,6 +146,9 @@ export const INFRA = `
       '<span class="chip-name">' + esc(s.name) + '</span>' +
       '<span class="chip-status"><span aria-hidden="true">' + esc(s.symbol) + '</span> ' + esc(s.text) + '</span>' +
       '<span class="chip-caret" aria-hidden="true">▾</span>';
+    // The account list also feeds the new-draft form; refresh it here so a
+    // late operator load does not leave the form without a default account.
+    renderNewDraftForm();
   }
 
   function agentInstructions() {

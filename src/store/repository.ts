@@ -578,6 +578,11 @@ export class Repository {
       );
   }
 
+  /** Series reference check for the draft-create route; no raw SQL in callers. */
+  hasArticle(id: string): boolean {
+    return this.db.prepare("SELECT 1 FROM articles WHERE id = ?").get(id) !== undefined;
+  }
+
   listArticles(): {
     id: string; title: string; slugs: string[]; canonicalUrl: string | null; eventDate: string | null;
     tags: string[]; publicationState: string;
@@ -958,17 +963,21 @@ export class Repository {
     sourceRef?: string | null;
     caption?: string;
     timezone?: string;
+    /** New drafts start at 1; an explicit 0 marks a just-created UI draft. */
+    revision?: number;
   }): Draft {
     const id = newPrefixedId("dr");
     const timestamp = now();
+    const revision = input.revision ?? 1;
     this.transaction(() => {
       this.db
         .prepare(
           `INSERT INTO drafts (id, revision, format, account_id, source_kind, source_ref, caption, timezone, created_at, updated_at)
-           VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
+          revision,
           input.format,
           input.accountId ?? null,
           input.sourceKind,
@@ -978,7 +987,7 @@ export class Repository {
           timestamp,
           timestamp,
         );
-      this.addEvent(id, "draft.created", { format: input.format, sourceKind: input.sourceKind }, 1);
+      this.addEvent(id, "draft.created", { format: input.format, sourceKind: input.sourceKind }, revision);
     });
     return this.getDraft(id);
   }

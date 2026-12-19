@@ -7,6 +7,12 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Draft creation in the UI (#35)**: human-session-only `POST /api/v1/drafts`
+  validates format, account, series reference and asset ids against the trusted
+  register (red/unknown blocked, yellow keeps the post-wide handle rule) and
+  returns a revision-0 draft. The gallery form selects format, caption, account
+  and media; archive series cards offer "Aus Serie Entwurf erstellen" linked to
+  the series. The agent still cannot create drafts.
 - **Target publish pipeline**: `runPublishTarget` (approval verified before
   lease/Graph, CAS lease, persisted intent before every publish POST, ambiguous
   outcomes parked as `needs_reconcile`) with Instagram feed/carousel/story via
@@ -30,9 +36,9 @@ All notable changes to this project are documented here. Format based on
   suggestions are marked and never silently applied), archive series cards
   with local previews and status filters, and a read-only release summary of
   the exact version (account, ordered media with alt texts, text, people,
-  time, revision, targets). Creating a draft from a series has no API route
-  yet, so the archive offers an explicit "remember series / copy IDs"
-  handoff; binding approval stays in the terminal (`igplan approve`).
+  time, revision, targets). Drafts are created in the gallery form or from a
+  series card (#35); "remember series / copy IDs" remains as a clipboard.
+  Binding approval stays in the terminal (`igplan approve`).
 - **Light-table web UI**: the local UI is rebuilt around the draft as a
   photography workspace – a visual draft gallery with cover thumbnails, a
   large image stage with a contextual inspector (image, post, suggestions,

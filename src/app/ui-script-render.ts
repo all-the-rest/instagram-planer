@@ -26,7 +26,7 @@ export const RENDER = `
       host.innerHTML = '<div class="hero empty-hero"><h2>Welche Geschichte möchtest du erzählen?</h2>' +
         '<p class="muted">Finde eine Bildserie im Archiv und arbeite mit den Aufnahmen weiter.</p>' +
         '<button class="btn primary hero-cta" data-view="archive">Bildserie im Archiv finden →</button>' +
-        '<p class="muted small hero-foot">Entwürfe lassen sich hier noch nicht neu anlegen.</p></div>';
+        '<p class="muted small hero-foot">Entwürfe legst du unten mit „Neuer Entwurf“ an – oder direkt aus einer Serie im Archiv.</p></div>';
       return;
     }
     const current = state.draft || state.drafts.slice().sort((a, b) =>
@@ -47,6 +47,7 @@ export const RENDER = `
     if (!host) return;
     renderHero();
     renderAgentInline();
+    renderNewDraftForm();
     const count = $("#gallery-count");
     if (count) count.textContent = state.drafts.length + (state.drafts.length === 1 ? " Entwurf" : " Entwürfe");
     if (!state.drafts.length) {

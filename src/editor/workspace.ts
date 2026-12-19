@@ -1,5 +1,5 @@
 import { AppError, ERROR_CODES } from "../core/errors.ts";
-import { containsHandle } from "../policy/gate.ts";
+import { assertYellowHandleAllowed } from "../policy/gate.ts";
 import type { Draft, Repository } from "../store/repository.ts";
 
 /**
@@ -8,13 +8,24 @@ import type { Draft, Repository } from "../store/repository.ts";
 
 export function startDraft(
   repo: Repository,
-  input: { format: Draft["format"]; assetIds: string[]; sourceKind: string; sourceRef?: string; caption?: string },
+  input: {
+    format: Draft["format"];
+    assetIds: string[];
+    sourceKind: string;
+    sourceRef?: string;
+    caption?: string;
+    accountId?: string | null;
+    /** The HTTP create route hands out a fresh draft at revision 0. */
+    revision?: number;
+  },
 ): Draft {
   const draft = repo.createDraft({
     format: input.format,
     sourceKind: input.sourceKind,
     sourceRef: input.sourceRef ?? null,
     caption: input.caption ?? "",
+    accountId: input.accountId ?? null,
+    ...(input.revision === undefined ? {} : { revision: input.revision }),
   });
   for (const assetId of input.assetIds) repo.addDraftImage(draft.id, assetId);
   return repo.getDraft(draft.id);
@@ -99,14 +110,13 @@ export function acceptSuggestion(repo: Repository, suggestionId: string): ApplyS
   // Yellow is post-wide: a suggestion must never reintroduce a handle through
   // a caption or alt text. Validate here, before any write, and leave the
   // suggestion proposed so a human can fix the draft and retry the accept.
-  if (repo.draftPolicyAssets(draft.id).some((asset) => asset.classification === "yellow")) {
-    if (typeof caption === "string" && containsHandle(caption)) {
-      throw new AppError(ERROR_CODES.policy, "yellow post must not mention a handle in the caption");
-    }
-    if (altTexts.some(([, value]) => containsHandle(value))) {
-      throw new AppError(ERROR_CODES.policy, "yellow post must not mention a handle in alt text");
-    }
-  }
+  assertYellowHandleAllowed(
+    repo.draftPolicyAssets(draft.id).some((asset) => asset.classification === "yellow"),
+    [
+      ...(typeof caption === "string" ? [{ value: caption, field: "caption" }] : []),
+      ...altTexts.map(([, value]) => ({ value, field: "alt text" })),
+    ],
+  );
 
   // ---- apply; caption last so a CAS failure cannot follow a text change
   const applied: string[] = [];

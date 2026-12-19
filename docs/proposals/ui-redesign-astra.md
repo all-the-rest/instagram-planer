@@ -52,11 +52,12 @@ veröffentlicht", „Weitere Aufnahmen verfügbar", „Datenlage unvollständig"
 Serienzustands-Filter ist mit dem bestehenden Definitions- und Zustandsfilter
 der Tabelle kombinierbar; die Tabelle bleibt als umschaltbare Detailansicht.
 
-Es gibt **keine** Route zum Anlegen eines Entwurfs und keine zum Hinzufügen von
-Bildern (`/api/v1/drafts` ist nur GET/PATCH, Bilder nur PATCH/DELETE). Statt einer
-irreführenden „Auswahl starten"-Aktion merken sich die Karten Serien lokal und
-bieten „IDs kopieren" (Artikel-, Asset- und Media-IDs) für den bestehenden
-CLI/API-Weg – klar als Zwischenspeicher beschriftet, nicht als Entwurfserzeugung.
+Entwürfe entstehen heute über `POST /api/v1/drafts` (Human-Session) – im
+Galerie-Formular „Neuer Entwurf" und aus den Serienkarten mit „Aus Serie Entwurf
+erstellen". `/api/v1/drafts` ist damit auch POST; Bilder werden beim Anlegen
+angehängt (`PATCH`/`DELETE` auf einzelne Bilder bleibt menschlich). „Serie
+merken" und „IDs kopieren" bleiben als Zwischenspeicher erhalten, sind aber
+nicht mehr der einzige Weg in die Entwurfsarbeit (#35).
 
 ## Wave 5 – Freigabeabzug (2026-12-18)
 

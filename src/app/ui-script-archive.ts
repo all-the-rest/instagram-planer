@@ -48,9 +48,19 @@ export const ARCHIVE = `
   }
 
   function assetIdsFor(articleId) {
-    // Only verified photo links may produce a local preview thumbnail.
-    return state.archiveLinks.filter((link) => link.kind === "photo_media" && link.articleId === articleId && link.assetId && link.status === "confirmed")
-      .map((link) => link.assetId);
+    // Only confirmed links produce draft images or local previews. The
+    // productive writer links a photo to a post via mediaId; older fixtures
+    // also set article_id directly on the photo link. Support both.
+    const confirmed = state.archiveLinks.filter((link) => link.status === "confirmed");
+    const mediaIds = new Set(confirmed
+      .filter((link) => link.kind === "article_post" && link.articleId === articleId)
+      .map((link) => link.mediaId));
+    const ids = new Set();
+    for (const link of confirmed) {
+      if (link.kind !== "photo_media" || !link.assetId) continue;
+      if (link.articleId === articleId || (link.mediaId && mediaIds.has(link.mediaId))) ids.add(link.assetId);
+    }
+    return [...ids];
   }
 
   function contactSheet(articleId, row) {
@@ -94,7 +104,8 @@ export const ARCHIVE = `
         '<details class="series-menu"><summary>Aktionen</summary>' +
         '<button class="btn small-btn" data-pick="' + esc(row.articleId) + '">' +
         (picked ? 'Vormerkung entfernen' : 'Serie merken') + '</button> ' +
-        '<button class="btn small-btn" data-copy-series="' + esc(row.articleId) + '">IDs kopieren</button></details></div></article>';
+        '<button class="btn small-btn" data-copy-series="' + esc(row.articleId) + '">IDs kopieren</button> ' +
+        '<button class="btn small-btn" data-series-draft="' + esc(row.articleId) + '">Aus Serie Entwurf erstellen</button></details></div></article>';
     }).join("");
   }
 
@@ -104,7 +115,7 @@ export const ARCHIVE = `
     bar.classList.toggle("hidden", state.archivePicks.length === 0);
     if (!state.archivePicks.length) { bar.innerHTML = ""; return; }
     bar.innerHTML = '<strong>' + state.archivePicks.length + ' Serie(n) vorgemerkt</strong>' +
-      '<span class="muted small">Ohne Route zum Anlegen von Entwürfen oder Hinzufügen von Bildern: Auswahl als IDs für CLI/API übernehmen.</span>' +
+      '<span class="muted small">Entwurf direkt in der Serienkarte anlegen oder die Auswahl als IDs übernehmen.</span>' +
       '<button class="btn small-btn" id="pick-copy">IDs kopieren</button>' +
       '<button class="btn small-btn" id="pick-clear">Leeren</button>';
   }

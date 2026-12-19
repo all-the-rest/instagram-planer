@@ -1,3 +1,4 @@
+import { AppError, ERROR_CODES } from "../core/errors.ts";
 import type { Classification, EligibilityDecision } from "./contract.ts";
 
 /**
@@ -74,6 +75,23 @@ export const HANDLE_PATTERN = /[@＠][A-Za-z0-9._]{1,30}/u;
 
 export function containsHandle(value: string): boolean {
   return HANDLE_PATTERN.test(value);
+}
+
+/**
+ * Shared yellow-rule check for human text writes: draft creation, caption
+ * patches and alt-text patches. Classification comes from the trusted checker;
+ * callers cannot pass an agent-supplied allowance.
+ */
+export function assertYellowHandleAllowed(
+  yellow: boolean,
+  fields: readonly { value: string; field: string }[],
+): void {
+  if (!yellow) return;
+  for (const { value, field } of fields) {
+    if (containsHandle(value)) {
+      throw new AppError(ERROR_CODES.policy, `yellow post must not mention a handle in ${field}`, { field });
+    }
+  }
 }
 
 export function evaluatePublishGate(input: GateInput): GateResult {
