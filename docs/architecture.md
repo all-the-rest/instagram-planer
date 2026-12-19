@@ -309,10 +309,11 @@ The server intentionally uses the smallest possible surface (Node's core
 
 Defense in depth: because the code runs on the normal Mac, the child process
 must not be able to read user files or secrets and should be sandboxed where
-the OS supports it (macOS App Sandbox/launch constraints or an equivalent
-minimal process boundary; `sandbox-exec` is deprecated and must not be the sole
-assumption). The threat model issue defines attacker capabilities and proves
-the boundary; `Host` headers, loopback source or random route names are never
+the OS supports it. On macOS `sandbox-exec` is the accepted boundary
+(deprecated, residual risk documented in `docs/security-model.md`) with
+explicit Keychain/trust IPC denies; App Sandbox was evaluated and rejected for
+Keychain exposure (#30). The threat model issue defines attacker capabilities
+and proves the boundary; `Host` headers, loopback source or random route names are never
 trusted as authentication.
 
 ### OAuth callback tunnel (accounts connect)

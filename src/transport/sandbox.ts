@@ -79,6 +79,17 @@ export function childSandboxProfile(nodePath: string, entryPath: string): string
     ...ancestorMeta,
     `(allow file-read-data (literal ${JSON.stringify(join(projectDir, "package.json"))}))`,
     "(allow mach-lookup)",
+    // The child serves bytes over loopback and never needs Keychain or trust
+    // services, so their mach endpoints are denied after the broad grant (the
+    // deny is the last matching rule and therefore wins). This
+    // narrows the IPC surface; the Keychain deny is policy-level, not yet
+    // runtime-proven (see docs/security-model.md). App Sandbox was evaluated
+    // for #30 and does not deny the login Keychain.
+    '(deny mach-lookup (global-name "com.apple.securityd"))',
+    '(deny mach-lookup (global-name "com.apple.securityd.xpc"))',
+    '(deny mach-lookup (global-name "com.apple.trustd"))',
+    '(deny mach-lookup (global-name "com.apple.trustd.agent"))',
+    '(deny mach-lookup (global-name "com.apple.SecurityServer"))',
     '(allow network-bind (local ip "localhost:*"))',
     '(allow network-inbound (local ip "localhost:*"))',
     "(allow sysctl-read)",

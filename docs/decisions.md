@@ -216,6 +216,30 @@
   signing process. The CLI never silently downgrades: the signer reports its
   capabilities and the docs state the implemented boundary.
 
+## Image-child confinement (#30, decided 2026-12-19)
+
+- **Goal:** the internet-reachable child must not read the operator's files,
+  Keychain items or tokens, even though it runs as the operator.
+- **App Sandbox evaluated on macOS 27.2.1/arm64:** a minimal signed helper
+  bundle (`app-sandbox`, `network.server`, read-only exceptions for the node
+  install and source dirs) confines the filesystem (`$HOME` canary denied,
+  project sources readable, loopback server reachable from the parent) but a
+  probe could still read a login-Keychain generic password. A
+  `keychain-access-groups` entitlement without a team-signed provisioning
+  profile kills the process at exec. App Sandbox is therefore not the sole
+  boundary.
+- **Decision:** keep `sandbox-exec` and narrow it: explicit
+  `(deny mach-lookup ...)` for `com.apple.securityd`,
+  `com.apple.securityd.xpc`, `com.apple.trustd`, `com.apple.trustd.agent` and
+  `com.apple.SecurityServer` after the broad grant (SBPL is last-match-wins,
+  so the denies are placed last). The child can only exec the node binary,
+  gets no tokens and cannot read `$HOME` (runtime canary). The Keychain deny is
+  policy-level, not yet runtime-proven: no Keychain probe succeeded under
+  `sandbox-exec` even in a control run.
+- **Residual risk:** `sandbox-exec` is deprecated and unsupported. A dedicated
+  low-privilege user plus launchd job needs an admin-created account and stays
+  future work. Approval user presence is #31.
+
 ## Open points to resolve during implementation (tracked in issues)
 
 - Concrete Meta login path for the real account (Instagram Login vs Unified
@@ -235,8 +259,10 @@
   platform-neutral signer interface + file key) is implemented; macOS
   Secure Enclave/Touch ID, Linux Secret Service and Windows DPAPI backends and
   their runtime proofs remain open. Fallback documented.
-- Best process sandboxing on macOS for the minimal image child without relying
-  on deprecated `sandbox-exec`.
+- Process sandboxing on macOS for the minimal image child: decided
+  2026-12-19 (#30) to keep `sandbox-exec` with explicit Keychain/trust denies
+  after App Sandbox was measured not to confine the login Keychain; residual
+  risk documented in `docs/security-model.md`.
 - Whether React is worth its build complexity versus embedded HTML/JS.
 - Concrete OpenCode/opencode-go model and cost budget for visual selection;
   cached by content hash; fallback manual.

@@ -593,6 +593,25 @@ test("darwin sandbox profile grants module dirs, system libs and devices but no 
     ]) {
       assert.ok(profile.includes(directive), directive);
     }
+    // Keychain/trust IPC stays explicitly denied even though mach-lookup is
+    // granted broadly (#30). Each deny must follow the broad allow and no
+    // later allow may re-open the service.
+    const lines = profile.split("\n");
+    const allowAt = lines.indexOf("(allow mach-lookup)");
+    assert.ok(allowAt >= 0, "broad mach-lookup allow present");
+    // A second broad allow after the denies would re-open every service
+    // under last-match-wins while the per-service checks still passed.
+    assert.equal(lines.lastIndexOf("(allow mach-lookup)"), allowAt);
+    for (const denied of [
+      "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.trustd",
+      "com.apple.trustd.agent", "com.apple.SecurityServer",
+    ]) {
+      const rule = `(deny mach-lookup (global-name "${denied}"))`;
+      const at = lines.indexOf(rule);
+      assert.ok(at > allowAt, `${denied} denied after the broad allow`);
+      assert.equal(lines.lastIndexOf(rule), at);
+      assert.ok(!profile.includes(`(allow mach-lookup (global-name "${denied}"))`), denied);
+    }
     // Operations macOS rejected in issue #3 must never come back.
     for (const invalid of ["network-in ", "network-out ", "process-exit", "(local ip \"127.0.0.1\")"]) {
       assert.ok(!profile.includes(invalid), invalid);

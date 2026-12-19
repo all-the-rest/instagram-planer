@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain token storage and login-path refresh (#9) ship against mocks. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a multi-OS user-presence signing key (#31: the platform-neutral signer interface ships; the OS backends remain open), a confinement beyond `sandbox-exec` (#30), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open.
+**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain token storage and login-path refresh (#9) ship against mocks. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a multi-OS user-presence signing key (#31: the platform-neutral signer interface ships; the OS backends remain open), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -55,9 +55,11 @@ GitHub Issues.
   wrong state cannot abort the pending flow. A leaked redirect URI exposes no
   token or secret; the code is exchanged locally.
 - The image child process must run with minimal privileges and no access to
-  user home, Keychain, Meta tokens or control state. On macOS, use the
-  strongest practical process sandbox/launch constraints; do not rely on
-  deprecated `sandbox-exec` alone, and verify the boundary with tests.
+  user home, Keychain, Meta tokens or control state. On macOS, `sandbox-exec`
+  is the accepted boundary (deprecated, residual risk documented in the
+  process-isolation section) with explicit Keychain/trust IPC denies; the
+  `$HOME` boundary is verified with a runtime canary and the Keychain deny is
+  policy-level only.
 
 ### A malicious or prompt-injected agent
 
@@ -266,7 +268,7 @@ named issue for the stage that can prove it.
 | I13 | Stale revisions are rejected, never silently merged over a human edit. | `tests/store.test.ts`, `tests/approval.test.ts` |
 | I14 | "Stop publishing" locks all unsent jobs and closes only this tool's image routes. | `tests/approval.test.ts` |
 | I15 | Once a later red/unknown finding is recorded, it revokes derivatives and blocks the post; active media URLs are torn down by the operator's `stop-all`. Detection before every publish is #33: `run-due --volume-root --profile` revalidates each draft image before any graph call or tunnel session. | `tests/acceptance-a.test.ts` (source revalidation via `ingest revalidate`), `tests/publish.test.ts` and `tests/target-publish.test.ts` (red/ejected after approval, zero graph calls); active URL teardown via `stop-all` (#18) |
-| I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); confinement beyond `sandbox-exec` in #30 |
+| I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); Keychain/trust mach services explicitly denied (#30, App Sandbox rejected; Keychain deny is policy-level) |
 
 ### Acceptance A-D coverage (reviewed 2026-12-17)
 
@@ -295,25 +297,51 @@ Options, strongest practical first:
 2. **Dedicated low-privilege user + launchd job**: the child runs as a
    separate macOS user with no access to the operator's home, Keychain or
    volumes; IPC via a pre-opened socketpair/pipe.
-3. **`sandbox-exec`**: simplest to prototype but deprecated/unsupported; not
-   acceptable as the sole boundary.
+3. **`sandbox-exec`**: simplest to prototype but deprecated/unsupported. It
+   is kept as the boundary after App Sandbox was rejected for Keychain
+   exposure (#30, see below); deprecation is the documented residual risk.
 4. **VM/container for the child**: strong but heavyweight; not the default.
 
 Design directive: the child receives only in-memory approved JPEG buffers over
 a pipe, binds an ephemeral loopback port, runs the tunnel SDK? No - the tunnel
 connection should be owned by the parent (which holds the profile), with only
 the image port routed. The child must never see the tunnel token or Meta
-tokens. The exact macOS mechanism (1 or 2) must still be verified on the target
-Mac; the current `sandbox-exec` profile is verified (see below) and the stronger
-mechanism is tracked as #30. On Linux CI we can only test the
-application-level boundary.
+tokens. The exact macOS mechanism was evaluated on the target Mac (#30):
+App Sandbox (option 1) was rejected for Keychain exposure, so the verified
+`sandbox-exec` profile stays with explicit Keychain/trust denies (see below).
+On Linux CI we can only test the application-level boundary.
 
 - **Verified on macOS 27 (#3, 2026-12-17):** the `sandbox-exec` profile starts
   the child, serves loopback and cannot read a canary file in `$HOME`
   (`tests/transport.test.ts`; `pnpm check`: 313 tests, 312 pass, 0 fail,
-  1 skipped). Because `sandbox-exec` is deprecated it remains an additional
-  layer, not the final boundary (#30); the approval boundary's user-presence
-  key is #31.
+  1 skipped). `sandbox-exec` is the accepted boundary despite its
+  deprecation (residual risk documented below, #30); the approval boundary's
+  user-presence key is #31.
+- **App Sandbox evaluated and rejected as the sole boundary (#30,
+  2026-12-19, macOS 27.2.1/arm64; host-observed, no repo fixture):** a minimal
+  signed helper bundle
+  (`com.apple.security.app-sandbox`, `network.server`, read-only temporary
+  exceptions for the node install and the source dirs) was built and run. It
+  confines the filesystem (`$HOME` canary read denied, project sources
+  readable, loopback server reachable from the parent), but a probe could
+  still read a generic-password item from the login Keychain. Adding
+  `keychain-access-groups` without a team-signed provisioning profile makes
+  the process die at exec. App Sandbox therefore does not meet the Keychain
+  criterion here.
+- **Decision (#30):** keep `sandbox-exec` as the mechanism and narrow it
+  further: `com.apple.securityd`, `com.apple.securityd.xpc`,
+  `com.apple.trustd`, `com.apple.trustd.agent` and `com.apple.SecurityServer`
+  are explicitly denied after the broad `mach-lookup` grant (SBPL is
+  last-match-wins, so the denies are placed last). The child can only
+  execute the node binary, receives no tokens, and cannot read `$HOME`
+  (runtime canary). The Keychain deny is **policy-level, not yet
+  runtime-proven**: no Keychain probe could be made to succeed under
+  `sandbox-exec` even in a control run, so the deny's effect is asserted by
+  the profile test only. Residual risk: `sandbox-exec` is deprecated and
+  unsupported; Keychain denial rests on the IPC deny plus file restrictions;
+  a dedicated low-privilege user plus launchd job (option 2) would need an
+  admin-created account and remains future work. The user-presence key for
+  approvals is #31.
 
 ## Acceptance gate
 

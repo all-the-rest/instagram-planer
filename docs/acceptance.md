@@ -178,8 +178,10 @@ Deviation: <none, or list with rationale>
   container), and the session was torn down without `media_publish`. The live
   post check remains the operator's first posting attempt.*
 - **Mac sandbox canary (#3).** Verified on macOS 27 (2026-12-17): the canary
-  cannot read a `$HOME` file and the child serves loopback. The stronger
-  confinement beyond deprecated `sandbox-exec` is #30.
+  cannot read a `$HOME` file and the child serves loopback. #30 is decided:
+  App Sandbox was rejected (it does not deny the login Keychain), so
+  `sandbox-exec` stays with explicit Keychain/trust denies and a documented
+  residual risk; the Keychain deny is policy-level, not yet runtime-proven.
 - **Meta/OpenTunnel consent test.** A one-time real account/relay reachability
   check (domain acceptance and SNI metadata) must be signed off by the operator.
 - **Keychain (#9).** OAuth tokens and account linking are not implemented yet;
