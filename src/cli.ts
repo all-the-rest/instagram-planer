@@ -532,6 +532,7 @@ async function main(argv: string[]): Promise<number> {
           ...(args.flags.get("yellow-confirmed") === true ? { yellowNoNamesConfirmed: true } : {}),
           ...(args.flags.get("manual-finish") === true ? { manualFinish: true } : {}),
           ...(args.flags.get("rights-unverified") === true ? { rightsAcknowledged: true } : {}),
+          ...(process.env["IGPLAN_APPROVAL_KEYCHAIN"] === "1" ? { enableKeychain: true } : {}),
         });
         const state = repo.getJob(result.jobId).state;
         process.stdout.write(`${JSON.stringify({

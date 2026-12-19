@@ -1,8 +1,9 @@
 # instagram-planer
 
 **Status:** In Arbeit — core, local UI, approval, scheduler and operator docs are
-implemented; a real Meta/OpenTunnel publish and a user-presence signing key
-remain consent-gated open prerequisites (no release yet).
+implemented; a real Meta/OpenTunnel publish remains a consent-gated open
+prerequisite, and approval signing has a macOS Keychain-confirmed option (the
+Secure Enclave/Touch ID proof is still open; no release yet).
 
 A local-first planner for a professional Instagram account: find what is still
 unposted, build a draft from your own archive with AI assistance, review it in
@@ -161,8 +162,9 @@ On macOS, data lives in `~/Library/Application Support/instagram-planer/`
 
 Automated checks use synthetic fixtures and mocks only: no real credentials,
 Meta calls, relay traffic or private media. A first real Meta/OpenTunnel run
-needs separate operator consent; the macOS sandbox canary and a Keychain/
-Secure Enclave user-presence signing key are still open. Previews are
+needs separate operator consent; the macOS sandbox canary passed, and the
+Secure Enclave/Touch ID signing key is still open (the Keychain-confirmed
+signer is available on macOS). Previews are
 approximations, sRGB is reported as unverified, and "no hit" never means
 "never posted". Posting is a deliberate human step, never an agent action.
 

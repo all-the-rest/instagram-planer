@@ -1,10 +1,12 @@
 /**
  * On-disk retention of signer public keys, independent of any signer backend.
  *
- * Every signer archives its public half and label by fingerprint (never
- * overwritten), so switching signers keeps old approvals verifiable. The
- * helpers validate the fingerprint before it is used in a path: a label from
- * the approval row is data, not a path segment.
+ * Every signer archives its public half and labels by fingerprint. Labels are
+ * append-only: a later signer over the *same* key (file key migrated into the
+ * Keychain) adds its label but never removes the earlier one, so approvals
+ * signed before the switch stay verifiable. The helpers validate the
+ * fingerprint before it is used in a path: a label from the approval row is
+ * data, not a path segment.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,6 +24,13 @@ export interface SignerMetadata {
   fingerprint: string;
   publicKeyPem: string;
   label: string;
+}
+
+export interface ArchivedSignerKey {
+  fingerprint: string;
+  publicKeyPem: string;
+  /** Every label ever recorded for this key, oldest first. */
+  labels: string[];
 }
 
 function keysDir(dataDir: string): string {
@@ -43,6 +52,11 @@ export function archivedLabelPath(dataDir: string, fingerprint: string): string 
   return join(keysDir(dataDir), `${checkedFingerprint(fingerprint)}.signer`);
 }
 
+function readLabels(path: string): string[] {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").split("\n").map((line) => line.trim()).filter((line) => line !== "");
+}
+
 /** Keep this signer's public key and label for later verification. */
 export function archiveSignerPublicKey(dataDir: string, signer: SignerMetadata): void {
   mkdirSync(keysDir(dataDir), { recursive: true, mode: 0o700 });
@@ -50,7 +64,9 @@ export function archiveSignerPublicKey(dataDir: string, signer: SignerMetadata):
     encoding: "utf8",
     mode: 0o644,
   });
-  writeFileSync(archivedLabelPath(dataDir, signer.fingerprint), signer.label, {
+  const labels = readLabels(archivedLabelPath(dataDir, signer.fingerprint));
+  if (!labels.includes(signer.label)) labels.push(signer.label);
+  writeFileSync(archivedLabelPath(dataDir, signer.fingerprint), `${labels.join("\n")}\n`, {
     encoding: "utf8",
     mode: 0o644,
   });
@@ -67,17 +83,19 @@ export function recordCurrentSigner(dataDir: string, signer: SignerMetadata): vo
 }
 
 /**
- * The signer label recorded for this verification key, or null. Only a label
- * with a known kind and the matching fingerprint is accepted.
+ * Every label recorded for this verification key, or an empty list. Only
+ * labels with a known kind and the matching fingerprint are accepted, so a
+ * relabelled row cannot claim an OS user-presence boundary.
  */
-export function signerLabelForFingerprint(dataDir: string, fingerprint: string): string | null {
-  if (!FINGERPRINT_PATTERN.test(fingerprint)) return null;
-  for (const file of [archivedLabelPath(dataDir, fingerprint), join(keysDir(dataDir), LABEL_FILE)]) {
-    if (!existsSync(file)) continue;
-    const label = readFileSync(file, "utf8").trim();
-    if (signerMatches(label, fingerprint)) return label;
+export function signerLabelsForFingerprint(dataDir: string, fingerprint: string): string[] {
+  if (!FINGERPRINT_PATTERN.test(fingerprint)) return [];
+  const labels = new Set(readLabels(archivedLabelPath(dataDir, fingerprint)));
+  const currentPath = join(keysDir(dataDir), LABEL_FILE);
+  if (existsSync(currentPath)) {
+    const current = readFileSync(currentPath, "utf8").trim();
+    if (signerMatches(current, fingerprint)) labels.add(current);
   }
-  return null;
+  return [...labels].filter((label) => signerMatches(label, fingerprint));
 }
 
 /**
@@ -88,7 +106,7 @@ export function signerLabelForFingerprint(dataDir: string, fingerprint: string):
  * a signer switch stay verifiable; the current key is the fallback (and the
  * only source on legacy installs).
  */
-export function loadApprovalPublicKey(dataDir: string, storedLabel: string): SignerMetadata {
+export function loadApprovalPublicKey(dataDir: string, storedLabel: string): ArchivedSignerKey {
   try {
     return loadUnsanitized(dataDir, storedLabel);
   } catch {
@@ -97,7 +115,7 @@ export function loadApprovalPublicKey(dataDir: string, storedLabel: string): Sig
   }
 }
 
-function loadUnsanitized(dataDir: string, storedLabel: string): SignerMetadata {
+function loadUnsanitized(dataDir: string, storedLabel: string): ArchivedSignerKey {
   const storedFingerprint = storedLabel.includes(":") ? storedLabel.slice(storedLabel.indexOf(":") + 1) : "";
   const candidates = [
     ...(FINGERPRINT_PATTERN.test(storedFingerprint)
@@ -110,15 +128,15 @@ function loadUnsanitized(dataDir: string, storedLabel: string): SignerMetadata {
     if (!existsSync(path)) continue;
     const publicKeyPem = readFileSync(path, "utf8");
     const fingerprint = fingerprintOfPublicKey(publicKeyPem);
-    const label = signerLabelForFingerprint(dataDir, fingerprint);
-    if (label === null) {
+    const labels = signerLabelsForFingerprint(dataDir, fingerprint);
+    if (labels.length === 0) {
       unlabelled ??= { publicKeyPem, fingerprint };
       continue;
     }
-    return { publicKeyPem, fingerprint, label };
+    return { publicKeyPem, fingerprint, labels };
   }
   // Legacy install: no label was ever recorded, so the file signer is the
   // only boundary that can have produced the key.
-  if (unlabelled !== null) return { ...unlabelled, label: `local-key:${unlabelled.fingerprint}` };
+  if (unlabelled !== null) return { ...unlabelled, labels: [`local-key:${unlabelled.fingerprint}`] };
   throw new AppError(ERROR_CODES.unavailable, "approval verification key is unavailable");
 }

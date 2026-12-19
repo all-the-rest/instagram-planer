@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain token storage and login-path refresh (#9) ship against mocks. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a multi-OS user-presence signing key (#31: the platform-neutral signer interface ships; the OS backends remain open), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
+**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain token storage and login-path refresh (#9) ship against mocks. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -121,23 +121,35 @@ GitHub Issues.
   format, sanitized media hashes/order, account, schedule (re-derived from the
   current draft) and policy versions **before** acquiring a lease or making any
   network call.
-- Implemented boundary and its **limitation**: the Ed25519 key file remains a
-  host-file boundary, not an OS user-presence proof. The loopback session token
-  only identifies the local UI session; a plain UI boolean or agent JSON is
-  never accepted. A process running as the operator with filesystem access to
-  the private data directory could read the key file and sign. The design
-  assumes the agent has no access to private host data or blanket write tools;
-  a Keychain/Secure Enclave/Touch-ID-backed key or a separately started private
-  signing process is still pending (#31). Do not claim a strong OS boundary
-  until that runtime proof exists.
+- Implemented boundary and its **limitation**: by default the Ed25519 key file
+  is a host-file boundary. The loopback session token only identifies the
+  local UI session; a plain UI boolean or agent JSON is never accepted. A
+  process running as the operator with filesystem access to the private data
+  directory could read the key file and sign. On macOS,
+  `IGPLAN_APPROVAL_KEYCHAIN=1` opts into migrating the key into a login
+  Keychain item (namespaced per data directory) with an ACL that trusts no
+  readable app (`-T ""`), so every read shows the OS confirmation dialog. A
+  public marker then makes the item authoritative: a missing item fails
+  closed, and an item without its marker is refused rather than adopted, so
+  neither deleting the marker nor unsetting the flag silently downgrades.
+  This is an OS-mediated authorization, not a guarantee that biometrics were
+  used: "Always allow" can make `/usr/bin/security` permanently trusted, after
+  which later reads are silent; the PEM is in `-w` argv while the child runs;
+  a same-principal attacker can pre-seed before the first migration or delete
+  both marker and item. Recovery after losing the item (new Mac, backup
+  restore): remove `keys/approval.keychain`, then run once with
+  `IGPLAN_APPROVAL_KEYCHAIN=1` to migrate again. Secure Enclave/Touch ID needs
+  an Apple Developer provisioning profile and remains open (#31). Do not claim
+  a strong OS boundary until that runtime proof exists.
 - The signing boundary is platform-neutral (`src/approval/signer.ts`): a
   signer reports its kind, `kind:fingerprint` label and capabilities
   (`userPresence`, `exportable`). The file signer reports
-  `userPresence: false` and `exportable: true`. A future OS-backed signer must
-  report `userPresence: true` only where the OS proves presence per
-  signature (e.g. Secure Enclave/Touch ID); login-session stores such as
-  Secret Service or DPAPI report `false` because they protect against other
-  users, not against an automated process in the operator's session.
+  `userPresence: false` and `exportable: true`. `userPresence: true` means the
+  OS authorizes access to the key (the macOS `keychain-prompt` signer, where
+  the dialog appears once per key load, not per signature; Secure Enclave
+  would be per signature). Login-session stores such as Secret Service or
+  DPAPI report `false` because they protect against other users, not against
+  an automated process in the operator's session.
   Publish-time verification reads only public keys (`keys/<fingerprint>.pub.pem`
   archive, then `keys/approval.pub.pem`), never the private key, and requires
   the stored label to equal the label recorded beside the key (legacy installs

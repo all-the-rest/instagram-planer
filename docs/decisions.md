@@ -213,15 +213,17 @@
 - **One platform-neutral signer interface** (`src/approval/signer.ts`): kind,
   fingerprint, public key, capabilities (`userPresence`, `exportable`) and the
   stored label `kind:fingerprint`. The file key is the first implementation
-  (`local-key`, no user presence, exportable). `userPresence` is true only
-  where the OS proves the operator's presence per signature; a login-session
-  store (Secret Service, DPAPI) reports false and is documented as a weaker
-  boundary.
+  (`local-key`, no user presence, exportable). `userPresence` is true when
+  the OS authorizes access to the key: a confirmation before the key load
+  (macOS `keychain-prompt`) or per signature where hardware proves presence
+  (Secure Enclave/Touch ID). A login-session store (Secret Service, DPAPI)
+  reports false and is documented as a weaker boundary.
 - **Delivered in increments:** (1) the interface and the file key on every
-  platform; (2) macOS Secure Enclave/Touch ID, Linux Secret Service and
-  Windows DPAPI backends, each failing closed when its OS store is
-  unavailable. This host only implements increment 1; the OS backends and
-  their runtime proofs are macOS/Linux/Windows work.
+  platform; (2) the macOS Keychain-confirmed signer (`keychain-prompt`, an OS
+  authorization per key load); (3) Secure Enclave/Touch ID (needs an Apple
+  Developer provisioning profile), Linux Secret Service and Windows DPAPI
+  backends, each failing closed when its OS store is unavailable. The macOS
+  backends and their runtime proofs remain platform work.
 - **Migration:** existing approvals keep the `local-key:<fingerprint>` label
   and stay verifiable with their retained public key. A new signer kind is an
   additive prefix; an unknown prefix never verifies (fail closed). An
@@ -242,6 +244,23 @@
   stands (host-file boundary) unless the operator runs a separate private
   signing process. The CLI never silently downgrades: the signer reports its
   capabilities and the docs state the implemented boundary.
+- **macOS without an Apple Developer account (2026-12-19):** Secure Enclave
+  keys need a provisioning-profile entitlement - ad-hoc signing either fails
+  with `errSecMissingEntitlement (-34018)` or, with a manually added
+  `keychain-access-groups`, aborts the process at exec. The alternative is the
+  `keychain-prompt` signer: the Ed25519 key is a login-Keychain generic
+  password whose ACL trusts no application that can read it (`-T ""` removes
+  the creator's default access), so every read goes through the OS
+  confirmation dialog (Touch ID or the keychain credential). Enabled with
+  `IGPLAN_APPROVAL_KEYCHAIN=1` on macOS; an existing file key is imported and
+  the plain file removed. On later runs the item's presence (attribute query,
+  no prompt) keeps the keychain path active, so neither unsetting the env flag
+  nor deleting the marker falls back to a fresh file key. Limits: OS-mediated
+  confirmation, not a guarantee that biometrics were used ("Always allow" can
+  persist trust); the PEM is in `-w` argv while the child runs, so a process
+  that can observe argv can capture it once and sign later; a same-principal
+  attacker who can write the data directory can pre-seed a key before the
+  first migration. A dismissed or timed-out dialog fails closed.
 
 ## Image-child confinement (#30, decided 2026-12-19)
 
@@ -283,10 +302,11 @@
   formats are supported.
 - Actual publication evidence for a website article (deploy manifest/manual
   flag/alias mapping); MDX alone does not prove public reachability.
-- User-presence-protected approval signing (#31): increment 1 (the
-  platform-neutral signer interface + file key) is implemented; macOS
-  Secure Enclave/Touch ID, Linux Secret Service and Windows DPAPI backends and
-  their runtime proofs remain open. Fallback documented.
+- User-presence-protected approval signing (#31): the platform-neutral
+  interface, the file key and the macOS `keychain-prompt` signer are
+  implemented; Secure Enclave/Touch ID (needs an Apple Developer provisioning
+  profile), Linux Secret Service and Windows DPAPI backends and their runtime
+  proofs remain open. Fallback documented.
 - Process sandboxing on macOS for the minimal image child: decided
   2026-12-19 (#30) to keep `sandbox-exec` with explicit Keychain/trust denies
   after App Sandbox was measured not to confine the login Keychain; residual

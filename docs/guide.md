@@ -274,11 +274,15 @@ stderr are `<code>: <message>`; API errors are
   first real Meta/OpenTunnel publish is a separate, consented manual step; no
   production post during development.
 - **Open prerequisites:** real Meta/OpenTunnel consent and domain-reachability
-  test, and a Keychain/Secure Enclave user-presence signing key (#31). The
-  image-child `sandbox-exec` canary passed on macOS 27 (#3); #30 is decided
-  (App Sandbox rejected for Keychain exposure, `sandbox-exec` kept with
-  explicit Keychain/trust denies and a documented residual risk). The current Ed25519 file key is a host-file boundary,
-  **not** an OS user-presence proof.
+  test. The image-child `sandbox-exec` canary passed on macOS 27 (#3); #30 is
+  decided (App Sandbox rejected for Keychain exposure, `sandbox-exec` kept with
+  explicit Keychain/trust denies and a documented residual risk). Approval
+  signing (#31): the default Ed25519 file key is a host-file boundary; on macOS
+  `IGPLAN_APPROVAL_KEYCHAIN=1` migrates it into a login-Keychain item whose ACL
+  forces an OS confirmation on every read (afterwards the item stays
+  authoritative: a missing item fails closed). Secure Enclave/Touch ID still
+  needs an Apple Developer provisioning profile, and Linux/Windows backends
+  remain open.
 - **Six consent actions** (`pnpm cli consent list`): `link_meta_account`,
   `start_tunnel`, `first_external_transfer`, `mount_source`,
   `change_os_permissions`, `create_recurring_cost`. The last three have no
