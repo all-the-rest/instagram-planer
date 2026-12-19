@@ -2,14 +2,12 @@ import { STYLES } from "./ui-styles.ts";
 import { CLIENT_SCRIPT } from "./ui-script.ts";
 
 /**
- * Inline SVG favicon as a data URI: a neutral camera aperture on the accent
- * colour. No external asset, no extra request beyond the document itself.
+ * Inline PNG favicon as a data URI: a neutral aperture ring on the accent
+ * colour. No external asset and no URL literal in the document.
  */
 export const FAVICON_DATA_URI =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E" +
-  "%3Crect width='32' height='32' rx='7' fill='%230f5563'/%3E" +
-  "%3Ccircle cx='16' cy='16' r='6' fill='none' stroke='%23fff' stroke-width='2'/%3E" +
-  "%3Ccircle cx='16' cy='16' r='2' fill='%23fff'/%3E%3C/svg%3E";
+  "data:image/png;base64," +
+  "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAfUlEQVR42u2X0RHAIAhD3aDTdYLuP4OdACsmSOqRO3/N404gtlb6m6776aOTZhwG4jWmgqDmEMToQks0CK/xLAgE4NUyAMMcgmCZWxC06pGHCVePdgcE8NXzBXA+wNZHuL0N0weRxChOX0YS6zg9kEhEMolQKhHLZT4mpSi9UvKA/Iyz0rIAAAAASUVORK5CYII=";
 
 /**
  * Embedded HTML/JS. No build step, no development server, no copied
