@@ -28,6 +28,8 @@ export interface CoverageRow {
   dataQuality: "ok" | "partial" | "unclear";
   linkedPostCount: number;
   linkedPhotoCount: number;
+  /** Confirmed photos of this article that no confirmed post uses yet. */
+  unusedPhotoCount: number;
   lastInstagramUse: string | null;
   plannedJobs: number;
   drafts: number;
@@ -145,6 +147,11 @@ export function computeCoverage(
       linkedPostCount: articleLinks.filter((link) => link.status === "confirmed").length,
       linkedPhotoCount: links.filter((link) => link.kind === "photo_media" && link.status === "confirmed" &&
         link.mediaId !== null && articleMediaIds.has(link.mediaId)).length,
+      // Photos that belong to this article (directly or through a used post)
+      // but whose media is not one of its confirmed posts are still available.
+      unusedPhotoCount: links.filter((link) => link.kind === "photo_media" && link.status === "confirmed" &&
+        (link.articleId === article.id || (link.mediaId !== null && articleMediaIds.has(link.mediaId))) &&
+        (link.mediaId === null || !articleMediaIds.has(link.mediaId))).length,
       lastInstagramUse: lastUse,
       plannedJobs: planned,
       drafts: articleDrafts.length,

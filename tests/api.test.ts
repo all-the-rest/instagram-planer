@@ -619,7 +619,7 @@ test("account avatar route exposes only the public url, caches it and degrades o
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { avatarUrl: "https://cdn.example/ig/pic.jpg" });
     assert.equal(calls[0]?.path, "/ig-avatar-ok");
-    assert.equal(calls[0]?.params.fields, "profile_picture_url,username");
+    assert.equal(calls[0]?.params.fields, "profile_picture_url,picture,username");
     // The second read comes from the cache, not the graph.
     await client(url)("/api/v1/accounts/acc/avatar");
     assert.equal(calls.length, 1);

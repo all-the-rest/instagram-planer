@@ -31,7 +31,7 @@ export const ARCHIVE = `
       : row.state === "postponed_or_excluded" ? "Zurückgestellt oder ausgeschlossen"
       : row.state === "check_mapping" ? "Zuordnung prüfen"
       : "Noch kein bestätigter Beitrag";
-    return row.linkedPhotoCount > row.linkedPostCount ? base + " · Weitere Aufnahmen verfügbar" : base;
+    return row.unusedPhotoCount > 0 ? base + " · Weitere Aufnahmen verfügbar" : base;
   }
 
   function seriesMatches(row) {
@@ -41,7 +41,7 @@ export const ARCHIVE = `
     if (choice === "all") return true;
     if (choice === "none") return ["no_hit_in_checked_range", "check_mapping", "draft_exists", "planned", "postponed_or_excluded"].includes(row.state);
     if (choice === "published") return row.state === "feed_published";
-    if (choice === "more") return row.dataQuality === "ok" && row.linkedPhotoCount > row.linkedPostCount;
+    if (choice === "more") return row.dataQuality === "ok" && row.unusedPhotoCount > 0;
     if (choice === "unclear") return row.dataQuality !== "ok" || row.state === "coverage_unclear";
     if (choice === "occasion") return !!row.eventDate;
     return true;
@@ -66,27 +66,22 @@ export const ARCHIVE = `
   function contactSheet(articleId) {
     const assets = assetIdsFor(articleId);
     if (!assets.length) return '<p class="muted small">Keine verknüpften Aufnahmen vorhanden.</p>';
-    // Per asset, not by count: a carousel attaches several photos to one post,
-    // so photoCount - postCount would mark a used photo as spare.
-    const confirmed = state.archiveLinks.filter((link) => link.status === "confirmed");
-    const postedMedia = new Set(confirmed
-      .filter((link) => link.kind === "article_post" && link.articleId === articleId)
-      .map((link) => link.mediaId));
-    const used = new Set(confirmed
-      .filter((link) => link.kind === "photo_media" && link.assetId &&
-        (link.articleId === articleId || (link.mediaId && postedMedia.has(link.mediaId))))
-      .map((link) => link.assetId));
-    return '<div class="contact-sheet">' + assets.slice(0, 6).map((assetId) => {
-      const spare = !used.has(assetId);
-      return '<div class="contact-cell' + (spare ? ' unused' : '') + '"><img src="' + previewUrl(assetId) + '" alt="">' +
-        (spare ? '<span>ungenutzt</span>' : '') + '</div>';
-    }).join("") + '</div>';
+    // No per-thumb "ungenutzt" overlay: the UI cannot see carousel children, so
+    // it cannot tell a used from a spare photo. The card badge, backed by the
+    // server's unusedPhotoCount, carries that information instead.
+    return '<div class="contact-sheet">' + assets.slice(0, 6).map((assetId) =>
+      '<div class="contact-cell"><img src="' + previewUrl(assetId) + '" alt=""></div>').join("") + '</div>';
   }
 
   function seriesIds(articleIds) {
     const ids = [...articleIds];
+    // The productive writer links photos through the post mediaId, not
+    // article_id, so reuse the same chain as the contact sheet.
+    for (const articleId of articleIds) {
+      for (const assetId of assetIdsFor(articleId)) if (!ids.includes(assetId)) ids.push(assetId);
+    }
     for (const link of state.archiveLinks) {
-      if (!articleIds.includes(link.articleId)) continue;
+      if (!link.articleId || !articleIds.includes(link.articleId)) continue;
       if (link.assetId && !ids.includes(link.assetId)) ids.push(link.assetId);
       if (link.mediaId && !ids.includes(link.mediaId)) ids.push(link.mediaId);
     }
@@ -114,7 +109,7 @@ export const ARCHIVE = `
         '<button class="btn small-btn" data-pick="' + esc(row.articleId) + '">' +
         (picked ? 'Vormerkung entfernen' : 'Serie merken') + '</button> ' +
         '<button class="btn small-btn" data-copy-series="' + esc(row.articleId) + '">IDs kopieren</button> ' +
-        '<button class="btn small-btn" data-series-draft="' + esc(row.articleId) + '">Aus Serie Entwurf erstellen</button></details></div></article>';
+        '<button class="btn small-btn" data-series-draft="' + esc(row.articleId) + '"' + (creating ? " disabled" : "") + '>Aus Serie Entwurf erstellen</button></details></div></article>';
     }).join("");
   }
 

@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -42,6 +43,7 @@ async function withWorld(run: (world: World) => Promise<void>, agentTokens?: Map
   } finally {
     await running.close();
     db.close();
+    rmSync(dataDir, { recursive: true, force: true });
   }
 }
 
