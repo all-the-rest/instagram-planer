@@ -5,8 +5,9 @@
  * and is never returned by an API, printed in a log or included in an error.
  * This is a *host-file* boundary: it keeps approval out of the agent's browser
  * and capability tokens, but it is not a Keychain/Secure Enclave user-presence
- * proof. The OS-backed signer remains open (#31); see docs/security-model.md
- * and the increment plan in docs/decisions.md.
+ * proof. On macOS the Keychain-confirmed signer (`keychain-prompt`) adds an OS
+ * authorization; Secure Enclave/Touch ID remains open (#31). See
+ * docs/security-model.md and the increment plan in docs/decisions.md.
  */
 
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";

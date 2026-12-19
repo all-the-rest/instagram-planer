@@ -23,7 +23,7 @@ import {
 import { acknowledgedBlockers } from "../policy/rights.ts";
 import type { Approval, Draft, DraftImage, Repository } from "../store/repository.ts";
 import { fingerprintOfPublicKey, signerLabel, verifyWithPublicKey } from "./signer.ts";
-import { loadApprovalPublicKey, signerLabelForFingerprint } from "./signer-archive.ts";
+import { loadApprovalPublicKey, signerLabelsForFingerprint } from "./signer-archive.ts";
 import { loadApprovalSigner } from "./signer-factory.ts";
 
 export interface ApprovalPerson {
@@ -113,6 +113,8 @@ export interface CreateApprovalOptions {
   manualFinish?: boolean;
   /** CLI `--rights-unverified`: operator takes responsibility externally. */
   rightsAcknowledged?: boolean;
+  /** Operator opt-in (`IGPLAN_APPROVAL_KEYCHAIN=1`): migrate the key into the Keychain. */
+  enableKeychain?: boolean;
   now?: () => Date;
 }
 
@@ -375,7 +377,7 @@ export function createApproval(
     createdAt,
   });
   const payloadJson = JSON.stringify(payload);
-  const key = loadApprovalSigner(config);
+  const key = loadApprovalSigner(config, { enableKeychain: opts.enableKeychain === true });
   const signature = key.sign(payloadJson);
   const { approval, job } = repo.transaction(() => {
     const record = repo.addApproval({
@@ -590,11 +592,12 @@ export function verifyApproval(
     if (!verifyWithPublicKey(approval.payloadJson, approval.signature, publicKeyPem)) {
       return { ok: false, reasons: ["approval signature is invalid"] };
     }
-    // Same exact-label rule as the default path: the supplied key may only
-    // back the label recorded for it (legacy keys default to local-key).
-    const recorded = signerLabelForFingerprint(config.dataDir, fingerprint) ??
-      signerLabel("local-key", fingerprint);
-    if (approval.signer !== recorded) {
+    // Same label rule as the default path: the supplied key may only back a
+    // label recorded for it (legacy keys default to local-key). A key that
+    // moved between signers keeps all its historical labels.
+    const recorded = signerLabelsForFingerprint(config.dataDir, fingerprint);
+    const accepted = recorded.length > 0 ? recorded : [signerLabel("local-key", fingerprint)];
+    if (!accepted.includes(approval.signer)) {
       return { ok: false, reasons: ["approval signer does not match the verification key"] };
     }
   } else {
@@ -610,9 +613,9 @@ export function verifyApproval(
       return { ok: false, reasons: ["approval signature is invalid"] };
     }
     fingerprint = key.fingerprint;
-    // Exact label: the stored kind must be the one recorded beside the key,
-    // so a relabelled row cannot claim an OS user-presence boundary.
-    if (approval.signer !== key.label) {
+    // Exact label: the stored kind must be one recorded beside the key, so a
+    // relabelled row cannot claim an OS user-presence boundary it never had.
+    if (!key.labels.includes(approval.signer)) {
       return { ok: false, reasons: ["approval signer does not match the verification key"] };
     }
   }

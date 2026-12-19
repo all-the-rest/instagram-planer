@@ -10,7 +10,7 @@ import { approvalPayload, createApproval, verifyApproval } from "../src/approval
 import { FileKeyStore } from "../src/approval/keystore.ts";
 import { loadApprovalSigner } from "../src/approval/signer-factory.ts";
 import { signerMatches, verifyWithPublicKey } from "../src/approval/signer.ts";
-import { archivedPublicPath } from "../src/approval/signer-archive.ts";
+import { archiveSignerPublicKey, archivedPublicPath } from "../src/approval/signer-archive.ts";
 import { operatorOverview, stopAll } from "../src/approval/stop-all.ts";
 import type { AgentToken } from "../src/app/routes.ts";
 import { startAppServer } from "../src/app/server.ts";
@@ -30,8 +30,12 @@ const TOKEN = "approval-session-token";
 const run = promisify(execFile);
 
 async function cli(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  // Deterministic regardless of the developer's shell: the Keychain migration
+  // is an explicit operator opt-in, never something a test inherits.
+  const env = { ...process.env };
+  delete env["IGPLAN_APPROVAL_KEYCHAIN"];
   try {
-    const { stdout, stderr } = await run(process.execPath, ["src/cli.ts", ...args]);
+    const { stdout, stderr } = await run(process.execPath, ["src/cli.ts", ...args], { env });
     return { code: 0, stdout, stderr };
   } catch (error) {
     const e = error as { code?: number; stdout?: string; stderr?: string };
@@ -97,6 +101,7 @@ interface ApprovalRow {
   account_id: string | null;
   revision: number;
   policy_state: string;
+  signer: string;
   created_at: string;
 }
 
@@ -106,7 +111,7 @@ function approvalRow(f: Fixture, id: string): ApprovalRow {
 
 function patchApproval(f: Fixture, id: string, patch: Partial<ApprovalRow>): void {
   for (const [column, value] of Object.entries(patch)) {
-    if (!["payload_json", "signature", "media_hashes_json", "account_id", "revision", "policy_state"].includes(column)) {
+    if (!["payload_json", "signature", "media_hashes_json", "account_id", "revision", "policy_state", "signer"].includes(column)) {
       throw new Error(`unsupported approval column ${column}`);
     }
     f.repo.db.prepare(`UPDATE approvals SET ${column} = ? WHERE id = ?`).run(value, id);
@@ -201,6 +206,22 @@ test("createApproval signs canonical bytes, verifies and creates the right job s
     assert.deepEqual(created.payload.mediaHashes, [expectedHash]);
     assert.equal(f.repo.getJob(created.jobId).state, "approved");
     assert.deepEqual(verifyApproval(f.repo, f.config, created.approvalId), { ok: true, reasons: [] });
+
+    // Migrating the same key to a stronger signer must not invalidate the
+    // approval that was signed under the earlier label (append-only labels).
+    const publicKeyPem = readFileSync(archivedPublicPath(f.config.dataDir, created.fingerprint), "utf8");
+    archiveSignerPublicKey(f.config.dataDir, {
+      fingerprint: created.fingerprint,
+      publicKeyPem,
+      label: `keychain-prompt:${created.fingerprint}`,
+    });
+    const migrated = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(migrated.ok, true, migrated.reasons.join(" "));
+    // Both labels are accepted for this key, an unrecorded one is not.
+    patchApproval(f, created.approvalId, { signer: `keychain-prompt:${created.fingerprint}` });
+    assert.equal(verifyApproval(f.repo, f.config, created.approvalId).ok, true);
+    patchApproval(f, created.approvalId, { signer: `keychain-secure-enclave:${created.fingerprint}` });
+    assert.equal(verifyApproval(f.repo, f.config, created.approvalId).ok, false);
     assert.equal(approvalPayload(approval).draftId, f.draftId);
     // Approval metadata is set explicitly without bumping the draft revision.
     const approvedDraft = f.repo.getDraft(f.draftId);
@@ -831,7 +852,14 @@ test("CLI approve signs on a seeded DB and status/stop-all read the overview", a
 test("the file signer is one implementation of the platform-neutral boundary", () => {
   const f = fixture();
   try {
-    const signer = loadApprovalSigner(f.config);
+    // Deterministic: no real Keychain lookup, so a migrated login Keychain on
+    // the developer machine can never prompt or change the outcome.
+    const exec = (): never => {
+      throw Object.assign(new Error("not found"), {
+        stderr: "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.",
+      });
+    };
+    const signer = loadApprovalSigner(f.config, { exec });
     assert.equal(signer.kind, "local-key");
     assert.equal(signer.label, `local-key:${signer.fingerprint}`);
     assert.deepEqual(signer.capabilities, { userPresence: false, exportable: true });

@@ -9,7 +9,9 @@ import { createHash, createPublicKey, verify } from "node:crypto";
  *
  * Increments (see docs/decisions.md):
  * 1. this interface + the file key (host-file boundary, no user presence);
- * 2. macOS Secure Enclave / Touch ID, Linux Secret Service, Windows DPAPI
+ * 2. the macOS Keychain-confirmed signer (`keychain-prompt`: the OS dialog
+ *    authorizes each key load), plus Secure Enclave/Touch ID (needs an Apple
+ *    Developer provisioning profile), Linux Secret Service and Windows DPAPI
  *    backends, each failing closed when the OS store is unavailable.
  */
 /**
@@ -17,12 +19,16 @@ import { createHash, createPublicKey, verify } from "node:crypto";
  * verifying existing approvals, so new kinds are additive only. The array is
  * the single source of truth; the union is derived from it.
  */
-const SIGNER_KINDS = ["local-key", "keychain-secure-enclave", "secret-service", "dpapi"] as const;
+const SIGNER_KINDS = ["local-key", "keychain-secure-enclave", "keychain-prompt", "secret-service", "dpapi"] as const;
 
 export type SignerKind = (typeof SIGNER_KINDS)[number];
 
 export interface SignerCapabilities {
-  /** The OS proves the operator's presence before every signature. */
+  /**
+   * The OS authorizes access to the key: a confirmation before the key is
+   * loaded (macOS `keychain-prompt`), or per signature where the hardware
+   * proves presence (Secure Enclave/Touch ID).
+   */
   userPresence: boolean;
   /** The private key can leave its store (false = non-exportable). */
   exportable: boolean;

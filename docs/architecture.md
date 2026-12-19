@@ -379,8 +379,10 @@ public entry point for this callback.
   host-terminal commands; the loopback HTTP API has only the read-only
   `GET /api/v1/operator` overview. The UI session token is not an approval
   credential, so no dangerous action is reachable from the browser or an agent
-  token. This is a host-file boundary, **not** the pending macOS user-presence
-  proof; see docs/security-model.md for the explicit limitation.
+  token. The Ed25519 file key is a host-file boundary; on macOS the optional
+  Keychain-confirmed signer adds an OS authorization on every key access
+  (#31), while Secure Enclave/Touch ID remains open; see
+  docs/security-model.md for the explicit limits.
 - The central **stop publishing** action locks all not-yet-sent jobs and targets and closes
   only this tool's image routes; it never deletes originals, album content or
   already published posts.

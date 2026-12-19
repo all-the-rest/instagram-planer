@@ -373,7 +373,7 @@ propTest("a target only publishes through its own lease and a verified approval"
   );
 });
 
-const KNOWN_SIGNER_KINDS = ["local-key", "keychain-secure-enclave", "secret-service", "dpapi"];
+const KNOWN_SIGNER_KINDS = ["local-key", "keychain-secure-enclave", "keychain-prompt", "secret-service", "dpapi"];
 
 propTest("signerMatches accepts only a known kind with the exact fingerprint", () => {
   return property(

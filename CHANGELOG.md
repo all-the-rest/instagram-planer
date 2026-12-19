@@ -7,6 +7,16 @@ All notable changes to this project are documented here. Format based on
 
 ### Changed
 
+- **Keychain-confirmed approval signer (#31)**: on macOS,
+  `IGPLAN_APPROVAL_KEYCHAIN=1` migrates the Ed25519 approval key into a login
+  Keychain item (namespaced per data directory) with an ACL that trusts no
+  readable application, so every read shows the OS confirmation dialog (Touch
+  ID or keychain credential). An existing file key is imported and the plain
+  file removed. A public marker then keeps the item authoritative: a missing
+  item fails closed and an unmarked item is refused instead of adopted. This
+  is the alternative to the Secure-Enclave backend, which needs an Apple
+  Developer provisioning profile (ad-hoc signing fails with
+  `errSecMissingEntitlement`).
 - **Image-child confinement decided (#30)**: App Sandbox was evaluated on
   macOS 27 and rejected as the sole boundary because it does not deny the login
   Keychain (a sandboxed probe read a generic password); `keychain-access-groups`
