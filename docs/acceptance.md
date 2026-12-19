@@ -67,7 +67,7 @@ graph.
 | A8 | Allowed image re-exported red after scheduling blocks the post and revokes the derivative | `tests/acceptance-a.test.ts:A: a source re-exported red after approval turns the asset red and blocks the post`; `tests/publish.test.ts:red asset found after approval fails verification with no graph calls` | A/S |
 | A9 | Red returning with known provenance stays blocked; unknown source held privately | `tests/acceptance-a.test.ts:A: red returning with known provenance stays blocked; an unknown source is held privately` | A |
 | A10 | Forged approval / unassigned ID / arbitrary path rejected | `tests/acceptance-a.test.ts:A: forged approval, unassigned asset id and an arbitrary derivative path are rejected`; `tests/approval.test.ts`, `tests/export.test.ts` | A |
-| A11 | No access to origin folders, combined mount, private mapping, secrets or old caches from the real agent context | Manual: run the agent shell/file search/image tools/browser against the configured mounts with a canary; automated parts are the darwin sandbox canary (`tests/transport.test.ts`) and the media-route confinement (`tests/server.test.ts`, `tests/export.test.ts`) | M/A |
+| A11 | No access to origin folders, combined mount, private mapping, secrets or old caches from the real agent context | Automated agent-surface part: `tests/acceptance-a-isolation.test.ts` (agent reads carry opaque ids only, human-only routes refuse an agent token even with all capabilities, preview serving stays on the registered green/yellow register) plus the darwin sandbox canary (`tests/transport.test.ts`) and the media-route confinement (`tests/server.test.ts`, `tests/export.test.ts`). Manual: the real-mount canary procedure below | M/A |
 
 **Manual A11 procedure (documented, not automated):** from a real OpenCode
 session with the production mounts configured, try to read a canary inside the
@@ -124,9 +124,10 @@ C8), 1 is manual. New tests: 23 (6 harness self-tests, 7 B, 6 C, 4 D).
 **Coverage A (#6):** 14 automated tests in `tests/acceptance-a.test.ts`
 (A1–A10 plus four regression cases for changed bytes, path containment,
 red→green recovery and legacy ids; corroborated by the existing
-policy/ingest/export/approval/publish suites) plus one partly manual check
-(A11). All A fixtures are synthetic; the macOS sandbox canary runs on darwin
-and is skipped elsewhere.
+policy/ingest/export/approval/publish suites), 3 agent-surface isolation tests
+in `tests/acceptance-a-isolation.test.ts` (A11 automated part), plus one
+remaining manual check (A11 real-mount canary). All A fixtures are synthetic;
+the macOS sandbox canary runs on darwin and is skipped elsewhere.
 
 ## Release report template
 
