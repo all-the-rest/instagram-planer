@@ -14,7 +14,7 @@ export const STYLES = `
     --card: #fffdf9;
     --accent: #0f5563;
     --accent-soft: #e4f0f1;
-    --yellow: #b47b16;
+    --yellow: #8a5a00;
     --yellow-soft: #fff4d6;
     --red: #b42318;
     --red-soft: #fdecea;
