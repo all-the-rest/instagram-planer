@@ -176,6 +176,34 @@
 - **One social rights use case:** the rights model has `instagram` as its only
   social use case, so Facebook Page targets are evaluated under it until a
   separate use case exists.
+- **Proposed answers to the #29 open questions (2026-12-19, technical
+  proposals for amendment, NOT user-confirmed; #29 stays open until the
+  operator confirms them):**
+  - **Page token:** derive it from the stored long-lived user token via
+    `GET /me/accounts`; no separate Page connection in this increment. Only
+    the Page id is persisted as the target destination. The Page token itself
+    is never written to the Keychain or the DB: it is held in an in-memory
+    client map for the duration of a `run-due` pass and re-derived at the
+    start of every run (there is no expiry check yet). Only the long-lived
+    user token lives in the Keychain-backed store. A missing Page currently
+    leases the target and settles it as `failed`; a pre-lease refusal would be
+    a proposed behavior change, not current behavior. A separate Page
+    connection is revisited only if another portfolio's Pages must be
+    reached.
+  - **Captions:** mirror the draft caption only. A per-target override stays
+    unusable until the approval payload binds the target caption (per-target
+    hash); today's fail-closed refusal remains.
+  - **Formats:** Instagram feed photo/carousel/story and Facebook
+    single-photo feed are the first scope; video/Reels need their own
+    permissions, container flow, processing time and consent, so they are a
+    separate increment. Unsupported formats fail closed with an explicit
+    message.
+  - **Public media URL:** short-lived, unguessable tunnel route only, one code
+    path for both targets; no public object storage. The route lives only for
+    container creation/poll and closes on success, abort or deadline; the URL
+    is never logged or persisted. Residual risk: during the window anyone with
+    the URL can fetch the image (Meta must fetch it, so auth is impossible);
+    mitigated by a short TTL, no listing and no reuse across revisions.
 
 ## Approval signing boundary (#31, decided 2026-12-18)
 
