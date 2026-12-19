@@ -16,7 +16,7 @@ import {
 } from "../src/publish/pipeline.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository, type DraftFormat, type PublishJob } from "../src/store/repository.ts";
-import { SimulatedTunnelProvider } from "../src/transport/tunnel.ts";
+import { SimulatedTunnelProvider, type TunnelProvider } from "../src/transport/tunnel.ts";
 import { grantRights } from "./harness/fixtures.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
@@ -803,6 +803,67 @@ test("no tunnel public URL, opaque image id or http URL is persisted", async () 
     assert.equal(serialised.includes(imageUrl), false);
     assert.equal(serialised.includes("http"), false);
     assert.equal(job.error, null);
+  } finally {
+    s.close();
+  }
+});
+
+test("source revalidation rejects before any graph call or tunnel connection", async () => {
+  const s = seed();
+  const graph = new FakeGraph();
+  let tunnelConnects = 0;
+  const tunnelProvider: TunnelProvider = {
+    async connect(args) {
+      tunnelConnects += 1;
+      return { urls: { [args.routeName]: `http://127.0.0.1:${args.localPort}` }, close: async () => {} };
+    },
+  };
+  try {
+    const seen: string[] = [];
+    const job = await runPublishJob(s.jobId, deps(s, graph, {
+      tunnelProvider,
+      revalidateDraft: (draftId) => {
+        seen.push(draftId);
+        return { ok: false, message: "volume_mismatch for asset as_x (unknown)" };
+      },
+    }));
+    assert.equal(job.state, "failed");
+    assert.match(job.error ?? "", /source_revalidation_blocked: volume_mismatch/u);
+    assert.deepEqual(seen, [s.draftId]);
+    assert.equal(graph.calls.length, 0);
+    assert.equal(tunnelConnects, 0);
+  } finally {
+    s.close();
+  }
+});
+
+test("a throwing revalidation hook holds the job closed", async () => {
+  const s = seed();
+  const graph = new FakeGraph();
+  try {
+    const job = await runPublishJob(s.jobId, deps(s, graph, {
+      revalidateDraft: () => { throw new Error("volume unreadable"); },
+    }));
+    assert.equal(job.state, "failed");
+    assert.match(job.error ?? "", /source_revalidation_blocked: source revalidation unreadable/u);
+    assert.equal(graph.calls.length, 0);
+  } finally {
+    s.close();
+  }
+});
+
+test("a passing revalidation hook does not block a green publish", async () => {
+  const s = seed();
+  const graph = new FakeGraph();
+  graph.statusCodes = ["IN_PROGRESS", "FINISHED"];
+  graph.details["/media_1"] = { permalink: "perm-feed-1", timestamp: "2026-01-10T12:30:00Z" };
+  try {
+    let calls = 0;
+    const job = await runPublishJob(s.jobId, deps(s, graph, {
+      revalidateDraft: () => { calls += 1; return { ok: true }; },
+    }));
+    assert.equal(calls, 1);
+    assert.equal(job.state, "published");
   } finally {
     s.close();
   }
