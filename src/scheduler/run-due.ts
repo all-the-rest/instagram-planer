@@ -70,6 +70,8 @@ export interface SchedulerDeps {
   leaseMs?: number | undefined;
   owner?: string | undefined;
   killSwitch?: (() => boolean) | undefined;
+  /** Host-side source revalidation, passed through to the publish job (#33). */
+  revalidateDraft?: ((draftId: string) => { ok: true } | { ok: false; message: string }) | undefined;
 }
 
 type Outcome = "published" | "published_with_warnings" | "failed" | "status_unknown" | "conflict";
@@ -402,6 +404,7 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
               leaseOwner: owner,
               leaseMs: deps.leaseMs,
               ...(deps.now === undefined ? {} : { now: deps.now }),
+              ...(deps.revalidateDraft === undefined ? {} : { revalidateDraft: deps.revalidateDraft }),
             });
         result.ran.push({ jobId: job.id, draftId: job.draftId, outcome: outcomeOf(done.state) });
       } catch (error) {

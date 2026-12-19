@@ -89,6 +89,12 @@ export interface PublishDeps {
   limits?: PublishLimits | undefined;
   leaseOwner?: string | undefined;
   hooks?: PublishHooks | undefined;
+  /**
+   * Host-supplied source revalidation (#33). It runs before any graph call or
+   * image session; the plugin/profile and volume root stay in the host closure
+   * and never reach the agent. A rejecting result fails the job closed.
+   */
+  revalidateDraft?: ((draftId: string) => { ok: true } | { ok: false; message: string }) | undefined;
 }
 
 function productTypeOf(format: DraftFormat): string {
@@ -348,6 +354,18 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
     }
     if (draft.accountId !== null && draft.accountId !== deps.accountId) {
       throw new AppError(ERROR_CODES.conflict, "draft account does not match the publishing account", { jobId });
+    }
+    // Source revalidation before anything leaves the host (#33): a re-exported
+    // red asset or an ejected volume fails here with zero graph calls and no
+    // tunnel session. A throwing host hook is a hold, never a silent skip.
+    if (deps.revalidateDraft) {
+      let verdict: { ok: true } | { ok: false; message: string };
+      try {
+        verdict = deps.revalidateDraft(draft.id);
+      } catch (error) {
+        verdict = { ok: false, message: `source revalidation unreadable: ${errorMessage(error)}` };
+      }
+      if (!verdict.ok) fail(`source_revalidation_blocked: ${verdict.message}`);
     }
     // Shared with the target pipeline: export, hash binding, gate and rights.
     const prepared = preparePublishMedia({

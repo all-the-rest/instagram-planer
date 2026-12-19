@@ -90,7 +90,7 @@ Commands
   stop-all                       Park unsent jobs in the DB; closes image routes
                                   only when run in the same process as the server
                                   (a CLI invocation has no live routes)
-  run-due [--json] [--tolerance-minutes <n>] [--once]
+  run-due [--json] [--tolerance-minutes <n>] [--once] [--volume-root <r> --profile <json>]
                                    Publish due approved jobs and publish targets,
                                    mark late runs as missed (one pass; --once is
                                    the default — continuous triggering is
@@ -892,6 +892,14 @@ async function main(argv: string[]): Promise<number> {
         }
         return value * 60_000;
       })();
+      // Optional source revalidation before each publish (#33). The profile
+      // and volume root stay in this process; only a verdict crosses into the
+      // scheduler, so the agent never sees the plugin.
+      const volumeRoot = stringFlag(args, "volume-root");
+      const profilePath = stringFlag(args, "profile");
+      if ((volumeRoot === undefined) !== (profilePath === undefined)) {
+        throw new AppError(ERROR_CODES.usage, "--volume-root and --profile must be given together");
+      }
       // No Meta token in args or plist: credentials come from the user
       // session. Without them the scheduler still marks missed runs and
       // reports warnings, but skips due jobs.
@@ -901,6 +909,24 @@ async function main(argv: string[]): Promise<number> {
       const db = openDatabase(config.databasePath);
       try {
         const repo = new Repository(db);
+        const revalidateDraft = volumeRoot === undefined || profilePath === undefined
+          ? undefined
+          : (() => {
+              const profile = JSON.parse(readFileSync(profilePath, "utf8")) as ExportProfile;
+              const plugin = new ReferenceProtectPlugin(profile);
+              return (draftId: string): { ok: true } | { ok: false; message: string } => {
+                for (const image of repo.listDraftImages(draftId)) {
+                  const outcome = revalidateAsset(
+                    { repo, plugin, mediaDir: config.mediaDir },
+                    { assetId: image.assetId, volumeRoot },
+                  );
+                  if (outcome.status !== "unchanged") {
+                    return { ok: false, message: `${outcome.reasonCode} for asset ${outcome.assetId} (${outcome.classification})` };
+                  }
+                }
+                return { ok: true };
+              };
+            })();
         // Tunnel + first external transfer are consequential. Gate before
         // constructing any graph client: only the scheduler library stays
         // non-interactive, this CLI boundary requires both grants (sticky).
@@ -959,6 +985,7 @@ async function main(argv: string[]): Promise<number> {
           }),
           accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",
           ...(toleranceMs === undefined ? {} : { toleranceMs }),
+          ...(revalidateDraft === undefined ? {} : { revalidateDraft }),
         });
         if (json) {
           process.stdout.write(`${JSON.stringify(result)}\n`);
