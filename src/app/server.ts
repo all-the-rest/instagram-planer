@@ -69,6 +69,17 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
       },
     },
     {
+      // Browsers still probe /favicon.ico even when the document links an
+      // icon; answer it so the console stays free of 404 noise. The actual
+      // icon is the inline data URI in the document head.
+      method: "GET",
+      path: "/favicon.ico",
+      handler: (_req, res) => {
+        res.writeHead(204, { "cache-control": "max-age=86400" });
+        res.end();
+      },
+    },
+    {
       method: "GET",
       path: "/api/health",
       handler: (_req, res) => {
