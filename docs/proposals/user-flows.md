@@ -112,9 +112,9 @@ rare setup; creating a draft is a core task.
 - **Per draft:** the target account belongs on the gallery card, in the image
   stage and prominently in the release summary; changing it must be explicit
   and invalidate approvals.
-- **F1 war der Blocker (P1)** – historischer Astra-Bullet vom 2026-12-18: damals
-  fehlte die Anlage-Route. Sie ist jetzt in #35 umgesetzt (Galerie-Formular und
-  Serien-Shortcut), einschließlich der ehrlichen Beschriftung.
+- **F1 was the blocker (P1)** – historical Astra note from 2026-12-18: the
+  creation route was missing then. It is now implemented in #35 (gallery form
+  and series shortcut), including the honest labelling.
 - **F2:** a dedicated, always reachable agent panel that separates setup from
   daily example prompts. "Installationsanleitung kopieren" instead of "Skill
   installieren" while the button installs nothing. The agent contract cannot
