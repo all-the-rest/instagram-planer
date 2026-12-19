@@ -321,7 +321,7 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.locator("#account-panel:not(.hidden) .account-detail").first().waitFor();
   const accountDetails = await page.locator("#account-panel").innerText();
   assert.match(accountDetails, /igplan accounts refresh/u);
-  assert.match(accountDetails, /igplan accounts disconnect/u);
+  assert.match(accountDetails, /Trennen …/u);
   assert.match(accountDetails, /Login:/u);
   await page.locator("#account-chip").click();
 
