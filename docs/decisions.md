@@ -176,9 +176,8 @@
 - **One social rights use case:** the rights model has `instagram` as its only
   social use case, so Facebook Page targets are evaluated under it until a
   separate use case exists.
-- **Proposed answers to the #29 open questions (2026-12-19, technical
-  proposals for amendment, NOT user-confirmed; #29 stays open until the
-  operator confirms them):**
+- **Answers to the #29 open questions (confirmed by the operator
+  2026-12-19):**
   - **Page token:** derive it from the stored long-lived user token via
     `GET /me/accounts`; no separate Page connection in this increment. Only
     the Page id is persisted as the target destination. The Page token itself
