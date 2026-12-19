@@ -120,7 +120,9 @@ export const STYLES = `
   .nd-error { margin: 0; color: var(--orange, #b45309); font-weight: 600; }
   .new-draft-grid { display: grid; grid-template-columns: max-content minmax(8rem, 16rem); gap: .4rem .7rem; align-items: center; }
   .new-draft-grid textarea { grid-column: 1 / -1; }
-  .nd-media-head { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
+  .nd-media-head { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap;
+    border: 0; padding: 0; margin: 0; }
+  .nd-media-head legend { font-size: .8rem; color: var(--muted); padding: 0; }
   .nd-media-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: .4rem; max-height: 12rem; overflow: auto; }
   .nd-media { display: flex; align-items: center; gap: .35rem; border: 1px solid var(--line); border-radius: 8px; padding: .25rem; }
   .nd-media img { width: 32px; height: 32px; object-fit: cover; border-radius: 4px; }

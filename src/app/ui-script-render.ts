@@ -52,7 +52,7 @@ export const RENDER = `
     if (count) count.textContent = state.drafts.length + (state.drafts.length === 1 ? " Entwurf" : " Entwürfe");
     if (!state.drafts.length) {
       host.innerHTML = '<div class="gallery-empty"><strong>Noch keine Entwürfe</strong>' +
-        '<p class="muted">Sobald du mit einer Bildserie arbeitest, erscheint sie hier.</p></div>';
+        '<p class="muted">Sobald du einen Entwurf anlegst, erscheint er hier.</p></div>';
       return;
     }
     host.innerHTML = state.drafts.map((draft) => {

@@ -5,7 +5,8 @@
  */
 export const DRAFTS = `
   const NEW_FORMATS = Object.keys(LABELS.format);
-  let newDraft = { open: false, format: "feed", caption: "", accountId: "", assetIds: [], extra: "", error: null };
+  // accountId null = no choice yet (default once); "" = deliberate "Kein Konto".
+  let newDraft = { open: false, format: "feed", caption: "", accountId: null, assetIds: [], extra: "", error: null };
 
   /** Known asset ids: confirmed archive photo links plus images already in drafts. */
   function availableAssetIds() {
@@ -52,7 +53,7 @@ export const DRAFTS = `
     if (!host) return;
     if (!force && host.contains(document.activeElement)) return;
     const accounts = state.operator && !state.operatorError ? state.operator.accounts : [];
-    if (!newDraft.accountId && accounts.length) newDraft.accountId = accounts[0].id;
+    if (newDraft.accountId === null && accounts.length) newDraft.accountId = accounts[0].id;
     const ids = availableAssetIds();
     const picked = new Set(newDraft.assetIds);
     const error = newDraft.error;
@@ -80,8 +81,8 @@ export const DRAFTS = `
           '<label for="nd-caption">Caption <span class="public-label">öffentlich</span></label>' +
           '<textarea id="nd-caption" rows="2" placeholder="Worum geht es?"' + invalid("nd-caption") + '>' + esc(newDraft.caption) + '</textarea>' +
         '</div>' +
-        '<div class="nd-media-head"><strong>Bilder auswählen</strong>' +
-          '<span class="muted small">Bekannte Bilder und Aufnahmen aus Archiv-Serien</span></div>' + media +
+        '<fieldset class="nd-media-head"><legend>Bilder auswählen</legend>' +
+          '<span class="muted small">Bekannte Bilder und Aufnahmen aus Archiv-Serien</span>' + media + '</fieldset>' +
         '<label for="nd-extra">Weitere Bild-IDs <span class="muted small">eine pro Zeile</span></label>' +
         '<textarea id="nd-extra" rows="2" placeholder="as_…"' + invalid("nd-extra") + '>' + esc(newDraft.extra) + '</textarea>' +
         '<div class="nd-actions"><button class="btn primary" id="nd-create">Entwurf anlegen</button>' +
@@ -167,6 +168,14 @@ export const DRAFTS = `
       newDraft.error = null;
       renderNewDraftForm(true);
       if (newDraft.open) {
+        // The media picker reads confirmed archive links, which are only
+        // loaded when the archive is opened. Fetch them lazily on first open;
+        // the form state survives the forced re-render.
+        if (state.archiveLinks.length === 0) {
+          api("/api/v1/archive/links")
+            .then((links) => { state.archiveLinks = links.links; renderNewDraftForm(true); })
+            .catch(() => {});
+        }
         const format = $("#nd-format");
         if (format) format.focus({ preventScroll: true });
       } else {
