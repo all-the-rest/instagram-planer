@@ -30,7 +30,13 @@ test("health endpoint answers on loopback with host check", async () => {
 
     const index = await fetch(`${running.url}/`);
     assert.equal(index.status, 200);
-    assert.match(await index.text(), /Instagram-Planer/);
+    const html = await index.text();
+    assert.match(html, /Instagram-Planer/);
+    // The favicon is linked inline and the legacy probe is answered, so no
+    // page load logs a 404 for it.
+    assert.match(html, /<link rel="icon" href="data:image\/svg\+xml,/);
+    const favicon = await fetch(`${running.url}/favicon.ico`);
+    assert.equal(favicon.status, 204);
 
     const missing = await fetch(`${running.url}/api/nope`);
     assert.equal(missing.status, 404);

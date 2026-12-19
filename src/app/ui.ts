@@ -2,6 +2,16 @@ import { STYLES } from "./ui-styles.ts";
 import { CLIENT_SCRIPT } from "./ui-script.ts";
 
 /**
+ * Inline SVG favicon as a data URI: a neutral camera aperture on the accent
+ * colour. No external asset, no extra request beyond the document itself.
+ */
+export const FAVICON_DATA_URI =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E" +
+  "%3Crect width='32' height='32' rx='7' fill='%230f5563'/%3E" +
+  "%3Ccircle cx='16' cy='16' r='6' fill='none' stroke='%23fff' stroke-width='2'/%3E" +
+  "%3Ccircle cx='16' cy='16' r='2' fill='%23fff'/%3E%3C/svg%3E";
+
+/**
  * Embedded HTML/JS. No build step, no development server, no copied
  * Instagram assets: previews are composed from neutral shapes and local
  * derivative images. German labels, English code. The client lives in the
@@ -14,6 +24,7 @@ export function renderIndex(options: { sessionToken: string }): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="session-token" content="${options.sessionToken}">
+<link rel="icon" href="${FAVICON_DATA_URI}">
 <title>Instagram-Planer · Leuchttisch</title>
 <style>
 ${STYLES}
