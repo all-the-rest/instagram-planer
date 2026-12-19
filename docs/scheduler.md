@@ -49,6 +49,12 @@ unchanged draft publishes normally. The profile and volume root stay in the
 CLI process and never reach the agent. Without the flags the behaviour is
 unchanged.
 
+The installed LaunchAgent passes neither flag, so the operator has to add them
+to the plist for automatic revalidation. One `--volume-root` is checked for
+every image: a draft that mixes images from several volumes is blocked
+(fail closed), so revalidate such drafts per volume or leave the check off
+deliberately.
+
 ## Install (operator Mac)
 
 1. Copy `ops/launchd/com.all-the-rest.instagram-planer.scheduler.plist` to
