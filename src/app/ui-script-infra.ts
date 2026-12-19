@@ -124,12 +124,26 @@ export const INFRA = `
     }
     return "";
   }
+  const avatarRequested = new Set();
+  function ensureAvatar(account) {
+    if (!account || !account.id || avatarRequested.has(account.id) || avatarUrl(account)) return;
+    avatarRequested.add(account.id);
+    api("/api/v1/accounts/" + encodeURIComponent(account.id) + "/avatar")
+      .then((data) => {
+        const url = data && typeof data.avatarUrl === "string" ? data.avatarUrl : "";
+        const row = url ? accountById(account.id) : null;
+        if (!row) return;
+        row.avatarUrl = url;
+        renderAccountChip();
+      }).catch(() => {});
+  }
   function chipState() {
     if (state.operatorError) return { initials: "?", name: "Kontostatus unbekannt", symbol: "?", text: "unbekannt", tone: "unknown", avatar: "" };
     if (!state.operatorLoaded) return { initials: "…", name: "Konto wird geprüft", symbol: "…", text: "lädt", tone: "pending", avatar: "" };
     const accounts = state.operator.accounts;
     if (!accounts.length) return { initials: "?", name: "Konto verbinden", symbol: "○", text: "nicht verbunden", tone: "empty", avatar: "" };
     const current = (state.draft && accountById(state.draft.accountId)) || accounts[0];
+    ensureAvatar(current);
     const parts = current.username.replace(/^@/, "").split(/[._-]/).filter(Boolean);
     const initials = (parts[0] ? parts[0][0] : "?") + (parts[1] ? parts[1][0] : "");
     return { initials, name: "@" + current.username, symbol: "✓", avatar: avatarUrl(current),

@@ -603,3 +603,35 @@ test("ambiguous local schedule time is rejected instead of picking a candidate",
     assert.equal(repo.getDraft(draftId).scheduleLocal, null);
   });
 });
+
+test("account avatar route exposes only the public url, caches it and degrades on failure", async () => {
+  const calls: { path: string; params: Record<string, string> }[] = [];
+  const graph: GraphClient = {
+    async get(path, params = {}) {
+      calls.push({ path, params });
+      return { data: [{ profile_picture_url: "https://cdn.example/ig/pic.jpg", username: "studio" }] };
+    },
+    async post() { throw new Error("unexpected post"); },
+  };
+  await withServer(async ({ url, repo }) => {
+    repo.upsertAccount({ id: "acc", loginMethod: "instagram_login", externalAccountId: "ig-avatar-ok", username: "studio" });
+    const response = await client(url)("/api/v1/accounts/acc/avatar");
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { avatarUrl: "https://cdn.example/ig/pic.jpg" });
+    assert.equal(calls[0]?.path, "/ig-avatar-ok");
+    assert.equal(calls[0]?.params.fields, "profile_picture_url,username");
+    // The second read comes from the cache, not the graph.
+    await client(url)("/api/v1/accounts/acc/avatar");
+    assert.equal(calls.length, 1);
+  }, { graph, igUserId: "ig-avatar-ok", accountId: "acc" });
+
+  const failing: GraphClient = {
+    async get() { throw new Error("token expired"); },
+    async post() { throw new Error("unexpected post"); },
+  };
+  await withServer(async ({ url }) => {
+    const response = await client(url)("/api/v1/accounts/acc/avatar");
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { avatarUrl: null });
+  }, { graph: failing, igUserId: "ig-avatar-fail", accountId: "acc" });
+});
