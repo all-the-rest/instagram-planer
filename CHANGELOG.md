@@ -13,6 +13,16 @@ All notable changes to this project are documented here. Format based on
   returns a revision-0 draft. The gallery form selects format, caption, account
   and media; archive series cards offer "Aus Serie Entwurf erstellen" linked to
   the series. The agent still cannot create drafts.
+- **Source revalidation before publish (#33)**: the publish job and target
+  pipelines accept a host-supplied revalidation hook and run it before any
+  graph call or image session. `run-due --volume-root <r> --profile
+  <profile.json>` re-checks every draft image against its mounted source,
+  path containment and stored hash; red/unknown/ejected sources fail closed,
+  a green unchanged draft publishes. The profile never reaches the agent.
+- **Account avatar route (#37)**: `GET /api/v1/accounts/:id/avatar` resolves
+  the profile picture through the server-side Graph client, caches the URL for
+  an hour and degrades to initials on failure. Only the public CDN URL reaches
+  the browser; the account chip shows it.
 - **Target publish pipeline**: `runPublishTarget` (approval verified before
   lease/Graph, CAS lease, persisted intent before every publish POST, ambiguous
   outcomes parked as `needs_reconcile`) with Instagram feed/carousel/story via
@@ -55,6 +65,19 @@ All notable changes to this project are documented here. Format based on
   wrap instead of clipping, draft captions truncate with an ellipsis, and an
   externally changed draft auto-reloads while no field is focused (otherwise a
   banner offers "Neu laden").
+
+### Fixed
+
+- **Modal keyboard behaviour (#39)**: Escape closes the agent and approval
+  sheets, Tab/Shift+Tab stay inside the open dialog, and focus returns to the
+  trigger.
+- **Favicon 404 (#38)**: the document links an inline PNG icon and
+  `/favicon.ico` answers 204, so page loads no longer log a 404.
+- **Badge contrast (#40)**: the yellow badge token is darkened to 5.41:1 on
+  its soft background; red, orange and white-on-red already met WCAG AA.
+- **Archive series counts**: the "Weitere Aufnahmen verfügbar" badge and the
+  "ungenutzt" thumbnails now count per article and per asset instead of
+  globally, so carousel photos are not marked unused.
 
 ## [0.1.2] - 2026-12-17
 
