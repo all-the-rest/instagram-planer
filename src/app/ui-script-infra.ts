@@ -190,24 +190,23 @@ export const INFRA = `
     const host = $("#account-panel-content");
     if (!host) return;
     if (state.operatorError) {
-      host.innerHTML = '<p class="warn">Server nicht erreichbar – Kontostatus unbekannt. Es gibt hier keinen Abmelden-Button.</p>' +
+      host.innerHTML = '<p class="warn">Server nicht erreichbar – Kontostatus unbekannt.</p>' +
         '<button class="btn small-btn" data-retry>Erneut versuchen</button>';
       return;
     }
     if (!state.operatorLoaded) { host.innerHTML = '<p class="muted">Konten werden geladen …</p>'; return; }
     const accounts = state.operator.accounts;
+    const oauthSection = renderOAuthSection(accounts);
     if (!accounts.length) {
-      const connect = "igplan accounts connect --login-method unified_login --app-id <APP-ID> --app-secret-env <SECRET-ENV>";
-      host.innerHTML = '<p>Kein Konto verbunden. Verbindung im Terminal herstellen:</p>' +
-        '<div class="cmd-row"><code>' + esc(connect) + '</code>' +
-        '<button class="btn small-btn" data-copy="' + esc(connect) + '">' + COPY_ICON + 'Kopieren</button></div>' +
-        '<p class="muted small">APP-ID und SECRET-ENV stehen in deiner Operator-Konfiguration; Parameter und Tokenstatus: igplan accounts status. Die Oberfläche meldet weder an noch ab.</p>';
+      host.innerHTML = oauthSection +
+        '<p class="muted small">Parameter und Tokenstatus: igplan accounts status.</p>';
       return;
     }
     const draftId = state.draft ? state.draft.accountId : null;
     host.innerHTML = '<div class="account-head"><strong>' + accounts.length + ' verbundene Konto(s)</strong>' +
       '<span class="muted small">Cache: /api/v1/operator · technische Details im Betrieb</span>' +
       '<button class="btn small-btn" data-open-operator>Betrieb öffnen</button></div>' +
+      oauthSection +
       accounts.map((account) => {
         ensureAvatar(account);
         const avatar = avatarUrl(account);
@@ -219,13 +218,127 @@ export const INFRA = `
         ' · externe ID: ' + esc(account.externalAccountId) + ' · ID: ' + esc(account.id) + '</div>' +
         '<div class="cmd-row"><code>igplan accounts refresh ' + esc(account.id) + '</code>' +
         '<button class="btn small-btn" data-copy="igplan accounts refresh ' + esc(account.id) + '">' + COPY_ICON + 'Kopieren</button></div>' +
-        '<div class="cmd-row"><code>igplan accounts disconnect ' + esc(account.id) + '</code>' +
-        '<button class="btn small-btn" data-copy="igplan accounts disconnect ' + esc(account.id) + '">' + COPY_ICON + 'Kopieren</button></div>' +
+        '<button class="btn small-btn" data-disconnect="' + esc(account.id) + '">Trennen …</button>' +
         '</div>';
       }).join("") +
       '<div class="cmd-row"><code>igplan accounts status</code>' +
       '<button class="btn small-btn" data-copy="igplan accounts status">' + COPY_ICON + 'Kopieren</button></div>' +
       '<p class="muted small">Ablaufdaten und aktives Konto nennt der Operator-Endpunkt nicht – dafür igplan accounts status.</p>';
+  }
+
+  // ------------------------------------------------------- account oauth (#36)
+  // One background flow on the server; the page polls its non-secret status.
+  // The app secret and the token never reach this script or the DOM.
+  function stopOAuthPolling() {
+    if (state.oauthTimer) { clearTimeout(state.oauthTimer); state.oauthTimer = null; }
+  }
+  async function loadOAuthStatus(force) {
+    if (state.oauthLoaded && !force) return state.oauth;
+    try {
+      state.oauth = await api("/api/v1/accounts/oauth/status");
+    } catch (error) {
+      state.oauth = { state: "error", configured: false, message: "Kontologin-Status nicht erreichbar" };
+    }
+    state.oauthLoaded = true;
+    return state.oauth;
+  }
+  function scheduleOAuthPoll() {
+    stopOAuthPolling();
+    if (!state.oauth || state.oauth.state !== "pending") return;
+    state.oauthTimer = setTimeout(function () { void pollOAuth(); }, 2000);
+  }
+  async function pollOAuth() {
+    try {
+      state.oauth = await api("/api/v1/accounts/oauth/status");
+    } catch (error) { /* transient: keep the last state and retry */ }
+    if (state.oauth && state.oauth.state === "done") {
+      // The new account must appear in chip, panel and draft form.
+      state.operatorLoaded = false;
+      state.operatorError = false;
+      await loadOperator();
+      toast("Konto verbunden");
+    } else if (state.oauth && state.oauth.state === "error") {
+      toast(state.oauth.message || "Login fehlgeschlagen", true);
+    }
+    renderAccountPanel();
+    scheduleOAuthPoll();
+  }
+  async function startOAuthConnect() {
+    const button = $("#account-panel [data-oauth-start]");
+    if (button) button.disabled = true;
+    try {
+      const result = await api("/api/v1/accounts/oauth/start", { method: "POST", body: "{}" });
+      state.oauth = {
+        state: "pending", configured: true, authorizeUrl: result.authorizeUrl,
+        message: "Warte auf Bestätigung im Browser …",
+      };
+      state.oauthLoaded = true;
+      if (result.authorizeUrl) window.open(result.authorizeUrl, "_blank", "noopener");
+      renderAccountPanel();
+      scheduleOAuthPoll();
+    } catch (error) {
+      state.oauth = { state: "error", configured: true, message: error.message };
+      state.oauthLoaded = true;
+      renderAccountPanel();
+      toast("Login konnte nicht gestartet werden", true);
+    }
+  }
+  async function cancelOAuthConnect() {
+    stopOAuthPolling();
+    try { state.oauth = await api("/api/v1/accounts/oauth/cancel", { method: "POST", body: "{}" }); }
+    catch (error) { toast(error.message, true); }
+    renderAccountPanel();
+  }
+  async function disconnectAccountFromUi(account) {
+    const typed = window.prompt("Zum Trennen @" + account.username + " eintippen:");
+    if (typed === null) return;
+    try {
+      await api("/api/v1/accounts/" + encodeURIComponent(account.id) + "/disconnect", {
+        method: "POST", body: JSON.stringify({ confirm: typed }),
+      });
+      state.oauthLoaded = false;
+      state.operatorLoaded = false;
+      state.operatorError = false;
+      await loadOperator();
+      toast("Konto @" + account.username + " getrennt");
+      renderAccountPanel();
+    } catch (error) { toast(error.message, true); setStatus(error.message, true); }
+  }
+  function renderOAuthSection(accounts) {
+    const oauth = state.oauth;
+    if (!state.oauthLoaded) {
+      void loadOAuthStatus().then(function () { renderAccountPanel(); });
+      return '<div class="account-detail"><p class="muted small">Kontologin wird geprüft …</p></div>';
+    }
+    const canConnect = !!(oauth && oauth.configured);
+    const connectLabel = accounts.length ? "Verbindung erneuern" : "Instagram verbinden";
+    const connect = "igplan accounts connect --login-method unified_login --app-id <APP-ID> --app-secret-env <SECRET-ENV>";
+    if (oauth && oauth.state === "pending") {
+      return '<div class="account-detail"><strong>Instagram-Login läuft</strong>' +
+        '<p class="muted small">' + esc(oauth.message || "Bestätige den Login im geöffneten Tab.") + '</p>' +
+        (oauth.authorizeUrl
+          ? '<p class="muted small"><a href="' + esc(oauth.authorizeUrl) + '" target="_blank" rel="noopener">Login-Seite erneut öffnen</a></p>'
+          : "") +
+        '<button class="btn small-btn" data-oauth-cancel>Abbrechen</button></div>';
+    }
+    if (oauth && oauth.state === "done") {
+      return '<div class="account-detail"><strong>Verbunden' +
+        (oauth.account ? ": @" + esc(oauth.account.username) : "") + '</strong>' +
+        '<p class="muted small">' + esc(oauth.message || "Das Konto ist verbunden.") + '</p>' +
+        (canConnect ? '<button class="btn small-btn" data-oauth-start>' + connectLabel + '</button>' : "") + '</div>';
+    }
+    if (oauth && oauth.state === "error") {
+      return '<div class="account-detail"><strong>Login fehlgeschlagen</strong>' +
+        '<p class="muted small">' + esc(oauth.message || "Unbekannter Fehler.") + '</p>' +
+        (canConnect ? '<button class="btn small-btn" data-oauth-start>Erneut versuchen</button>' : "") + '</div>';
+    }
+    if (canConnect) {
+      return '<div class="account-detail"><button class="btn small-btn" data-oauth-start>' + connectLabel + '</button>' +
+        '<p class="muted small">Öffnet den offiziellen Instagram-Login in einem neuen Tab. App-Secret und Token bleiben auf dem Server.</p></div>';
+    }
+    return '<div class="account-detail"><p class="muted small">Login in der Oberfläche deaktiviert: IGPLAN_APP_ID und IGPLAN_APP_SECRET fehlen beim Start von igplan serve. Verbinden im Terminal:</p>' +
+      '<div class="cmd-row"><code>' + esc(connect) + '</code>' +
+      '<button class="btn small-btn" data-copy="' + esc(connect) + '">' + COPY_ICON + 'Kopieren</button></div></div>';
   }
 
   function renderAgentPanel() {
@@ -379,6 +492,13 @@ export const INFRA = `
     if (button && button.id === "agent-close") { closeAgent(); return true; }
     if (el && el.id === "agent-sheet") { closeAgent(); return true; }
     if (button && button.hasAttribute("data-retry")) { void retryInfra(); return true; }
+    if (button && button.hasAttribute("data-oauth-start")) { void startOAuthConnect(); return true; }
+    if (button && button.hasAttribute("data-oauth-cancel")) { void cancelOAuthConnect(); return true; }
+    if (button && button.dataset.disconnect) {
+      const account = accountById(button.dataset.disconnect);
+      if (account) void disconnectAccountFromUi(account);
+      return true;
+    }
     if (button && button.hasAttribute("data-copy-agent")) { copyIds(agentInstructions(), "Installationsanleitung kopiert"); return true; }
     if (button && button.hasAttribute("data-agent-manage")) { openAgent(); return true; }
     if (button && button.hasAttribute("data-agent-inline-toggle")) {

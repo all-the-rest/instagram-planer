@@ -15,6 +15,9 @@ import { generateIdeas, ideaArticlesFromArchive, loadIdeaDecisions } from "../ar
 import { runMatching } from "../archive/matching.ts";
 import { syncInstagram } from "../archive/sync.ts";
 import type { GraphClient } from "../archive/meta-graph.ts";
+import { disconnectAccount } from "../accounts/service.ts";
+import type { TokenStore } from "../accounts/token-store.ts";
+import { OAUTH_DISABLED_MESSAGE, type AccountOAuthFlow } from "./oauth-flow.ts";
 
 /**
  * Local API with two separate clients:
@@ -43,6 +46,10 @@ export interface ApiContext {
   graph?: GraphClient;
   igUserId?: string;
   accountId?: string;
+  /** Secure token storage for the account connect/disconnect routes (#36). */
+  tokenStore?: TokenStore;
+  /** Background OAuth flow for the UI login (#36); absent = disabled. */
+  accountOAuth?: AccountOAuthFlow;
 }
 
 export type ActorKind = "human" | "agent";
@@ -791,6 +798,58 @@ const routes: Route[] = [
     pattern: /^\/api\/v1\/operator$/,
     handler: ({ res, api }) => {
       sendJson(res, 200, operatorOverview(api.repo));
+    },
+  },
+  // ----------------------------------------------------------------- accounts
+  // OAuth from the web UI (#36): human-only (no agent capability), POSTs keep
+  // the origin check. The app secret and the token never leave the process;
+  // the browser gets the authorize URL and the non-secret AccountView.
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/accounts\/oauth\/start$/,
+    handler: async ({ res, api }) => {
+      if (!api.accountOAuth) throw new AppError(ERROR_CODES.unavailable, OAUTH_DISABLED_MESSAGE);
+      sendJson(res, 200, await api.accountOAuth.start());
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/accounts\/oauth\/status$/,
+    handler: ({ res, api }) => {
+      sendJson(res, 200, api.accountOAuth?.status() ?? { state: "idle", configured: false, message: OAUTH_DISABLED_MESSAGE });
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/accounts\/oauth\/cancel$/,
+    handler: ({ res, api }) => {
+      sendJson(res, 200, api.accountOAuth?.cancel() ?? { state: "idle", configured: false, message: OAUTH_DISABLED_MESSAGE });
+    },
+  },
+  {
+    // Irreversible for this tool's stored token: the typed username is the
+    // confirmation, and drafts/jobs keep their account id afterwards.
+    method: "POST",
+    pattern: /^\/api\/v1\/accounts\/([^/]+)\/disconnect$/,
+    handler: async ({ req, res, api, url }) => {
+      if (!api.tokenStore) throw new AppError(ERROR_CODES.unavailable, "token storage is not available in this server");
+      let id = "";
+      try {
+        id = decodeURIComponent(url.pathname.split("/")[4] ?? "");
+      } catch {
+        throw new AppError(ERROR_CODES.notFound, "account not found");
+      }
+      const account = api.repo.getAccount(id);
+      const body = await readJson(req);
+      const confirm = typeof body["confirm"] === "string"
+        ? body["confirm"].trim().replace(/^@/u, "")
+        : "";
+      if (confirm === "" || confirm.toLowerCase() !== account.username.replace(/^@/u, "").toLowerCase()) {
+        throw new AppError(ERROR_CODES.validation, "confirmation does not match the account username");
+      }
+      const result = await disconnectAccount(api.repo, api.tokenStore, account.id);
+      api.accountOAuth?.reset();
+      sendJson(res, 200, result);
     },
   },
   {
