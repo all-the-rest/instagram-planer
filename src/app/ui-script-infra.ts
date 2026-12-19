@@ -290,6 +290,40 @@ export const INFRA = `
     $("#operator-panel").classList.add("hidden");
     $("#agent-close").focus({ preventScroll: true });
   }
+  function openModal() {
+    if (state.agentOpen) return $("#agent-sheet");
+    if (state.sheetOpen) return $("#approval-sheet");
+    return null;
+  }
+  function modalFocusables(modal) {
+    return Array.from(modal.querySelectorAll(
+      "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), " +
+      "textarea:not([disabled]), summary, [tabindex]:not([tabindex='-1'])",
+    )).filter((el) => el instanceof HTMLElement && el.getClientRects().length > 0);
+  }
+  // Escape closes the open sheet; Tab stays inside it while aria-modal claims
+  // a modal. closeAgent/closeSheet already hand focus back to the trigger.
+  document.addEventListener("keydown", (event) => {
+    const modal = openModal();
+    if (!modal) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (state.agentOpen) closeAgent(); else closeSheet();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const items = modalFocusables(modal);
+    if (items.length === 0) { event.preventDefault(); return; }
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    const inside = active instanceof Node && modal.contains(active);
+    if (event.shiftKey && (active === first || !inside)) {
+      event.preventDefault(); last.focus({ preventScroll: true });
+    } else if (!event.shiftKey && (active === last || !inside)) {
+      event.preventDefault(); first.focus({ preventScroll: true });
+    }
+  });
   function toggleAccountPanel() {
     const panel = $("#account-panel");
     const open = panel.classList.toggle("hidden") === false;
