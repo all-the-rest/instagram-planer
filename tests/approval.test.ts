@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
-import { createHash, createPrivateKey, sign } from "node:crypto";
+import { createHash, createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { approvalPayload, createApproval, verifyApproval } from "../src/approval/approve.ts";
 import { FileKeyStore } from "../src/approval/keystore.ts";
 import { loadApprovalSigner } from "../src/approval/signer-factory.ts";
-import { signerMatches } from "../src/approval/signer.ts";
+import { signerMatches, verifyWithPublicKey } from "../src/approval/signer.ts";
 import { archivedPublicPath } from "../src/approval/signer-archive.ts";
 import { operatorOverview, stopAll } from "../src/approval/stop-all.ts";
 import type { AgentToken } from "../src/app/routes.ts";
@@ -955,4 +955,20 @@ test("a crafted signer label is never used as a path", () => {
   } finally {
     f.close();
   }
+});
+
+test("approval verification accepts a P-256 signer and stays fail-closed", () => {
+  const ecdsa = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const ecdsaPem = ecdsa.publicKey.export({ type: "spki", format: "pem" }).toString();
+  const payload = JSON.stringify({ v: 1, draftId: "draft", revision: 0 });
+  const signature = sign("sha256", Buffer.from(payload, "utf8"), ecdsa.privateKey).toString("base64");
+  assert.equal(verifyWithPublicKey(payload, signature, ecdsaPem), true);
+  // A changed payload no longer verifies, even with a valid signature value.
+  assert.equal(verifyWithPublicKey(`${payload} `, signature, ecdsaPem), false);
+  // The scheme follows the key: an Ed25519 key never accepts an ECDSA signature.
+  const ed = generateKeyPairSync("ed25519");
+  const edPem = ed.publicKey.export({ type: "spki", format: "pem" }).toString();
+  assert.equal(verifyWithPublicKey(payload, signature, edPem), false);
+  // Unknown or malformed inputs fail closed instead of throwing.
+  assert.equal(verifyWithPublicKey(payload, "not-base64", "not-a-pem"), false);
 });
