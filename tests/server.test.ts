@@ -34,7 +34,7 @@ test("health endpoint answers on loopback with host check", async () => {
     assert.match(html, /Instagram-Planer/);
     // The favicon is linked inline and the legacy probe is answered, so no
     // page load logs a 404 for it.
-    assert.match(html, /<link rel="icon" href="data:image\/svg\+xml,/);
+    assert.match(html, /<link rel="icon" href="data:image\/png;base64,/);
     const favicon = await fetch(`${running.url}/favicon.ico`);
     assert.equal(favicon.status, 204);
 
