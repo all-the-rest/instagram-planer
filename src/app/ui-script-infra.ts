@@ -248,19 +248,28 @@ export const INFRA = `
     state.oauthTimer = setTimeout(function () { void pollOAuth(); }, 2000);
   }
   async function pollOAuth() {
+    let status = null;
     try {
-      state.oauth = await api("/api/v1/accounts/oauth/status");
+      status = await api("/api/v1/accounts/oauth/status");
     } catch (error) { /* transient: keep the last state and retry */ }
-    if (state.oauth && state.oauth.state === "done") {
-      // The new account must appear in chip, panel and draft form.
-      state.operatorLoaded = false;
-      state.operatorError = false;
-      await loadOperator();
-      toast("Konto verbunden");
-    } else if (state.oauth && state.oauth.state === "error") {
-      toast(state.oauth.message || "Login fehlgeschlagen", true);
+    if (status) {
+      // Merge instead of replace: the server status has no authorizeUrl, and
+      // the page keeps its popup-blocker fallback link while pending.
+      const before = state.oauth ? state.oauth.state + "|" + (state.oauth.message || "") : "";
+      state.oauth = Object.assign({}, state.oauth, status);
+      const after = state.oauth.state + "|" + (state.oauth.message || "");
+      if (state.oauth.state === "done") {
+        // The new account must appear in chip, panel and draft form.
+        state.operatorLoaded = false;
+        state.operatorError = false;
+        await loadOperator();
+        toast("Konto verbunden");
+      } else if (state.oauth.state === "error") {
+        toast(state.oauth.message || "Login fehlgeschlagen", true);
+      }
+      // Re-rendering steals focus: only when the visible state really moved.
+      if (before !== after || state.oauth.state === "done") renderAccountPanel();
     }
-    renderAccountPanel();
     scheduleOAuthPoll();
   }
   async function startOAuthConnect() {

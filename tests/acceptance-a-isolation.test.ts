@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -67,7 +67,10 @@ test("A: agent reads expose opaque ids only, never private origin data", async (
       originalName: "Privates_Shooting_Meier.jpg",
       relativePath: "/origin/Kundin_Meier/IMG_0042.jpg",
     });
-    const draft = repo.createDraft({ format: "feed", sourceKind: "article", caption: "Abend", accountId: null });
+    const draft = repo.createDraft({
+      format: "feed", sourceKind: "article",
+      sourceRef: "/origin/Kundin_Meier/artikel.html", caption: "Abend", accountId: null,
+    });
     repo.addDraftImage(draft.id, assetId, { altText: "Szene" });
 
     const call = agent(url);
@@ -100,6 +103,11 @@ test("A: an agent token cannot reach human-only routes, even with all capabiliti
     for (const [path, options] of attempts) {
       const response = await call(path, options);
       assert.equal(response.status, 403, `${options?.method ?? "GET"} ${path} must be refused for an agent`);
+      const body = (await response.json()) as { error?: { code?: string; message?: string } };
+      // A policy refusal, not a missing capability: the route itself is
+      // human-only, so even an all-capable token is turned away.
+      assert.equal(body.error?.code, "policy", `${path} must be a policy refusal`);
+      assert.match(body.error?.message ?? "", /agent may not perform this action/u);
     }
   });
 });
@@ -107,10 +115,11 @@ test("A: an agent token cannot reach human-only routes, even with all capabiliti
 test("A: preview serving stays confined to registered green/yellow assets", async () => {
   await withWorld(async ({ url, repo, config }) => {
     const call = human(url);
-    // An unregistered id, even with a leftover derivative directory on disk,
-    // is not served: the trusted register decides, not the filesystem.
-    mkdirSync(join(config.mediaDir, "as_orphan"), { recursive: true });
-    assert.equal((await call("/api/v1/media/as_orphan/preview")).status, 404);
+    // An unregistered id, even with a real derivative file on disk, is not
+    // served: the trusted register decides, not the filesystem.
+    mkdirSync(join(config.mediaDir, "as_0bad"), { recursive: true });
+    writeFileSync(join(config.mediaDir, "as_0bad", "preview.jpg"), Buffer.from("leftover"));
+    assert.equal((await call("/api/v1/media/as_0bad/preview")).status, 404);
 
     repo.registerAsset({ id: "as_red", classification: "red", contentHash: "h-red" });
     assert.equal((await call("/api/v1/media/as_red/preview")).status, 403);

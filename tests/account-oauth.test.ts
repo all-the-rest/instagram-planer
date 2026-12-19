@@ -7,6 +7,7 @@
  */
 
 import { strict as assert } from "node:assert";
+import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,7 +16,7 @@ import { resolveConfig } from "../src/core/config.ts";
 import { startAppServer } from "../src/app/server.ts";
 import type { AgentToken } from "../src/app/routes.ts";
 import type { AccountOAuthSettings } from "../src/app/oauth-flow.ts";
-import type { LoopbackCallbackOptions } from "../src/accounts/oauth.ts";
+import { startLoopbackCallback, type LoopbackCallbackOptions } from "../src/accounts/oauth.ts";
 import { MemoryTokenStore, type StoredToken } from "../src/accounts/token-store.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
@@ -62,6 +63,7 @@ async function withServer(
   } finally {
     await running.close();
     db.close();
+    rmSync(dataDir, { recursive: true, force: true });
   }
 }
 
@@ -168,6 +170,34 @@ test("oauth start is human-only and a repeated call returns the same authorize U
 
       // Leave no waiting listener behind.
       await call("/api/v1/accounts/oauth/cancel", { method: "POST", body: "{}" });
+    }, { oauth: settings(oauth.url), agentTokens });
+  } finally {
+    await oauth.close();
+  }
+});
+
+test("every account oauth route refuses an agent token and a foreign origin", async () => {
+  const oauth = await startOAuthMock();
+  const agentTokens = new Map([["agent-token", { capabilities: ["draft:read", "archive:read"] }]]);
+  try {
+    await withServer(async ({ url }) => {
+      const call = client(url);
+      const agentCall = (path: string, options: RequestInit = {}) => fetch(`${url}${path}`, {
+        ...options,
+        headers: { authorization: "Bearer agent-token", "content-type": "application/json" },
+      });
+      const routes: [string, RequestInit][] = [
+        ["/api/v1/accounts/oauth/status", { method: "GET" }],
+        ["/api/v1/accounts/oauth/cancel", { method: "POST", body: "{}" }],
+        ["/api/v1/accounts/acc/disconnect", { method: "POST", body: JSON.stringify({ confirm: "x" }) }],
+      ];
+      for (const [path, options] of routes) {
+        assert.equal((await agentCall(path, options)).status, 403, `agent must not call ${path}`);
+      }
+      for (const [path, options] of routes.filter(([, options]) => options.method === "POST")) {
+        const response = await call(path, { ...options, headers: { origin: "https://evil.example" } });
+        assert.equal(response.status, 403, `foreign origin must not call ${path}`);
+      }
     }, { oauth: settings(oauth.url), agentTokens });
   } finally {
     await oauth.close();
@@ -326,4 +356,11 @@ test("disconnect requires the typed username and removes the stored token", asyn
     assert.equal(await store.get("ac_ui"), null);
     assert.equal(repo.getAccount("ac_ui").status, "disconnected");
   });
+});
+
+test("aborting the callback signal closes the listener and rejects the wait", async () => {
+  const controller = new AbortController();
+  const callback = await startLoopbackCallback({ port: 0, state: "s", signal: controller.signal });
+  controller.abort();
+  await assert.rejects(callback.waitForCode(), /cancelled/u);
 });

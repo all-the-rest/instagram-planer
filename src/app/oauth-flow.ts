@@ -120,6 +120,11 @@ export class AccountOAuthFlow {
     this.current = idleStatus(this.settings !== undefined);
   }
 
+  /** Read the running flow without letting TS narrow the field to never. */
+  private pendingFlow(): ActiveFlow | null {
+    return this.active;
+  }
+
   status(): AccountOAuthStatus {
     return { ...this.current, configured: this.settings !== undefined };
   }
@@ -144,7 +149,13 @@ export class AccountOAuthFlow {
       flow.fail(new AppError(ERROR_CODES.unavailable, "Login abgebrochen"));
       this.current = this.settings === undefined
         ? idleStatus(false)
-        : { state: "idle", configured: true, message: "Login abgebrochen" };
+        : {
+          state: "idle",
+          configured: true,
+          // The callback may already be past the code: cancelling the wait
+          // cannot undo a token exchange that is already running.
+          message: "Login abgebrochen – ein laufender Token-Tausch kann noch abschließen",
+        };
     }
     return this.status();
   }
@@ -154,11 +165,19 @@ export class AccountOAuthFlow {
     if (settings === undefined) {
       throw new AppError(ERROR_CODES.unavailable, OAUTH_DISABLED_MESSAGE);
     }
-    if (this.active !== null) {
-      return { authorizeUrl: await this.active.authorizeUrl, loginMethod: this.active.loginMethod };
+    const running = this.pendingFlow();
+    if (running !== null) {
+      return { authorizeUrl: await running.authorizeUrl, loginMethod: running.loginMethod };
     }
     if ((await this.tokenStore.status()) === "unsupported") {
       throw new AppError(ERROR_CODES.unavailable, UNSUPPORTED_TOKEN_STORE_MESSAGE);
+    }
+    // Re-check after the await: a parallel start may have created a flow in
+    // the meantime. Between this check and the assignment below there is no
+    // await, so only one flow can ever own the callback listener.
+    const raced = this.pendingFlow();
+    if (raced !== null) {
+      return { authorizeUrl: await raced.authorizeUrl, loginMethod: raced.loginMethod };
     }
 
     let resolveUrl: (url: string) => void = () => undefined;

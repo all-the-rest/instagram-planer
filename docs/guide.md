@@ -106,6 +106,12 @@ private filenames, paths or tokens appear here.
    call `POST /api/v1/archive/sync`. `serve` itself never syncs or opens a
    tunnel. Note: account linking/token handling is mock-tested (#9); the env
    variables are the current Graph credential path for sync.
+
+   The web UI can also connect and disconnect the account (#36) when `serve`
+   starts with `IGPLAN_APP_ID` and `IGPLAN_APP_SECRET` (optional
+   `IGPLAN_OAUTH_LOGIN_METHOD`, `IGPLAN_OAUTH_REDIRECT_URI`,
+   `IGPLAN_OAUTH_CONFIG_ID`). Without them the account panel falls back to the
+   terminal commands above; the secret never reaches the browser.
 6. **Review matching and ideas.** `POST /api/v1/archive/matching` proposes
    links; a human confirms or rejects them (agents cannot claim
    `confirmed`/`manual`/`own_publish` evidence). The UI's `Archiv` tab shows
