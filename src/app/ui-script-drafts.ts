@@ -7,6 +7,10 @@ export const DRAFTS = `
   const NEW_FORMATS = Object.keys(LABELS.format);
   // accountId null = no choice yet (default once); "" = deliberate "Kein Konto".
   let newDraft = { open: false, format: "feed", caption: "", accountId: null, assetIds: [], extra: "", error: null };
+  // One create at a time: a second click while the first request runs would
+  // make a duplicate draft, and a post-success navigation error looks like a
+  // failed creation.
+  let creating = false;
 
   /** Known asset ids: confirmed archive photo links plus images already in drafts. */
   function availableAssetIds() {
@@ -85,7 +89,7 @@ export const DRAFTS = `
           '<span class="muted small">Bekannte Bilder und Aufnahmen aus Archiv-Serien</span>' + media + '</fieldset>' +
         '<label for="nd-extra">Weitere Bild-IDs <span class="muted small">eine pro Zeile</span></label>' +
         '<textarea id="nd-extra" rows="2" placeholder="as_…"' + invalid("nd-extra") + '>' + esc(newDraft.extra) + '</textarea>' +
-        '<div class="nd-actions"><button class="btn primary" id="nd-create">Entwurf anlegen</button>' +
+        '<div class="nd-actions"><button class="btn primary" id="nd-create"' + (creating ? " disabled" : "") + '>Entwurf anlegen</button>' +
           '<span class="muted small">Gelb: Sichtprüfung folgt. Rot und unbekannt werden abgewiesen.</span></div>' +
       '</div></div>';
   }
@@ -97,6 +101,7 @@ export const DRAFTS = `
   }
 
   async function createFromForm() {
+    if (creating) return;
     const extra = String(newDraft.extra || "").split(/\\r?\\n/).map((line) => line.trim()).filter(Boolean);
     const assetIds = [...new Set([...newDraft.assetIds, ...extra])];
     if (!assetIds.length) {
@@ -107,6 +112,8 @@ export const DRAFTS = `
       setStatus(newDraft.error.message, true);
       return;
     }
+    creating = true;
+    renderNewDraftForm(true);
     try {
       const created = await api("/api/v1/drafts", {
         method: "POST", body: JSON.stringify(newDraftPayload(assetIds, newDraft.caption)),
@@ -126,10 +133,14 @@ export const DRAFTS = `
       if (retry) retry.focus({ preventScroll: true });
       setStatus(failure.message, true);
       toast(failure.message, true);
+    } finally {
+      creating = false;
+      renderNewDraftForm(true);
     }
   }
 
   async function createFromSeries(articleId) {
+    if (creating) return;
     const assetIds = assetIdsFor(articleId);
     if (!assetIds.length) {
       setStatus("Für diese Serie sind keine bestätigten Bilder verknüpft", true);
@@ -144,6 +155,8 @@ export const DRAFTS = `
     };
     const accounts = state.operator && !state.operatorError ? state.operator.accounts : [];
     if (accounts.length) payload.accountId = accounts[0].id;
+    creating = true;
+    renderSeries();
     try {
       const created = await api("/api/v1/drafts", { method: "POST", body: JSON.stringify(payload) });
       await loadDrafts();
@@ -157,6 +170,9 @@ export const DRAFTS = `
       renderNewDraftForm(true);
       setStatus(failure.message, true);
       toast(failure.message, true);
+    } finally {
+      creating = false;
+      renderSeries();
     }
   }
 
@@ -173,7 +189,22 @@ export const DRAFTS = `
         // the form state survives the forced re-render.
         if (state.archiveLinks.length === 0) {
           api("/api/v1/archive/links")
-            .then((links) => { state.archiveLinks = links.links; renderNewDraftForm(true); })
+            .then((links) => {
+              state.archiveLinks = links.links;
+              // The forced re-render replaces the DOM: keep focus and the
+              // caret where the operator already was.
+              const active = document.activeElement;
+              const focusId = active && active.id;
+              const start = active && typeof active.selectionStart === "number" ? active.selectionStart : null;
+              const end = active && typeof active.selectionEnd === "number" ? active.selectionEnd : null;
+              renderNewDraftForm(true);
+              const restored = focusId ? document.getElementById(focusId) : null;
+              if (!restored) return;
+              restored.focus({ preventScroll: true });
+              if (start !== null && typeof restored.setSelectionRange === "function") {
+                try { restored.setSelectionRange(start, end); } catch { /* not a text control */ }
+              }
+            })
             .catch(() => {});
         }
         const format = $("#nd-format");

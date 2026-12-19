@@ -799,7 +799,12 @@ const routes: Route[] = [
     method: "GET",
     pattern: /^\/api\/v1\/accounts\/[^/]+\/avatar$/,
     handler: async ({ res, url, api }) => {
-      const id = decodeURIComponent(url.pathname.split("/")[4] ?? "");
+      let id = "";
+      try {
+        id = decodeURIComponent(url.pathname.split("/")[4] ?? "");
+      } catch {
+        throw new AppError(ERROR_CODES.notFound, "account not found");
+      }
       // Resolve the requested account; an unknown id is a 404, not the
       // picture of whichever account happens to be active.
       const account = api.repo.getAccount(id);
@@ -817,16 +822,23 @@ const routes: Route[] = [
       let avatarUrl: string | null = null;
       try {
         const page = await api.graph.get("/" + encodeURIComponent(externalId), {
-          fields: "profile_picture_url,username",
+          fields: "profile_picture_url,picture,username",
         });
-        const raw = page.data[0]?.["profile_picture_url"];
+        const first = page.data[0] ?? {};
+        // Instagram exposes profile_picture_url; a Page exposes picture,
+        // sometimes nested as { data: { url } }.
+        const picture = first["picture"];
+        const raw = first["profile_picture_url"] ??
+          (typeof picture === "string" ? picture : (picture as { data?: { url?: unknown } } | undefined)?.data?.url);
         // Only a plain https URL reaches the page; never a token or a data blob.
         if (typeof raw === "string" && /^https:\/\//i.test(raw)) avatarUrl = raw;
       } catch {
         // A token/graph failure degrades to initials; it must not surface an error.
         avatarUrl = null;
       }
-      avatarCache.set(key, { url: avatarUrl, at: Date.now() });
+      // Cache only successes: a transient failure should be retried, not
+      // pinned for an hour.
+      if (avatarUrl !== null) avatarCache.set(key, { url: avatarUrl, at: Date.now() });
       sendJson(res, 200, { avatarUrl });
     },
   },

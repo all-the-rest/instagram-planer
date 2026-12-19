@@ -920,8 +920,10 @@ async function main(argv: string[]): Promise<number> {
                     { repo, plugin, mediaDir: config.mediaDir },
                     { assetId: image.assetId, volumeRoot },
                   );
-                  if (outcome.status !== "unchanged") {
-                    return { ok: false, message: `${outcome.reasonCode} for asset ${outcome.assetId} (${outcome.classification})` };
+                  // A green reclassification (e.g. a new policy version) is
+                  // still safe to publish; anything else blocks.
+                  if (outcome.status !== "unchanged" && outcome.classification !== "green") {
+                    return { ok: false, message: `${outcome.status}: ${outcome.reasonCode} for asset ${outcome.assetId} (${outcome.classification})` };
                   }
                 }
                 return { ok: true };

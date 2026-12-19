@@ -72,6 +72,7 @@ export const STYLES = `
     border-bottom: 1px solid var(--line); padding: .8rem 1.4rem; max-height: 46vh; overflow: auto; }
   .account-head { display: flex; gap: .8rem; align-items: baseline; flex-wrap: wrap; }
   .account-detail { border: 1px solid var(--line); border-radius: 10px; padding: .5rem .6rem; margin: .4rem 0; }
+  .panel-avatar { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: .45rem; }
   .cmd-row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: .25rem 0; }
   .cmd-row code { background: var(--paper); border: 1px solid var(--line); border-radius: 6px;
     padding: .2rem .4rem; font-size: .76rem; overflow-wrap: anywhere; }

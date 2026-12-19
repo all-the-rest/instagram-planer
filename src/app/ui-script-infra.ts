@@ -124,10 +124,14 @@ export const INFRA = `
     }
     return "";
   }
-  const avatarRequested = new Set();
+  // Retry at most every five minutes: the server caches only successes, so a
+  // transient failure is worth another try without hammering the graph.
+  const avatarTried = new Map();
+  const AVATAR_RETRY_MS = 5 * 60 * 1000;
   function ensureAvatar(account) {
-    if (!account || !account.id || avatarRequested.has(account.id) || avatarUrl(account)) return;
-    avatarRequested.add(account.id);
+    if (!account || !account.id || avatarUrl(account)) return;
+    if (Date.now() - (avatarTried.get(account.id) || 0) < AVATAR_RETRY_MS) return;
+    avatarTried.set(account.id, Date.now());
     api("/api/v1/accounts/" + encodeURIComponent(account.id) + "/avatar")
       .then((data) => {
         const url = data && typeof data.avatarUrl === "string" ? data.avatarUrl : "";
@@ -135,6 +139,7 @@ export const INFRA = `
         if (!row) return;
         row.avatarUrl = url;
         renderAccountChip();
+        renderAccountPanel();
       }).catch(() => {});
   }
   function chipState() {
@@ -203,7 +208,12 @@ export const INFRA = `
     host.innerHTML = '<div class="account-head"><strong>' + accounts.length + ' verbundene Konto(s)</strong>' +
       '<span class="muted small">Cache: /api/v1/operator · technische Details im Betrieb</span>' +
       '<button class="btn small-btn" data-open-operator>Betrieb öffnen</button></div>' +
-      accounts.map((account) => '<div class="account-detail"><strong>@' + esc(account.username) + '</strong>' +
+      accounts.map((account) => {
+        ensureAvatar(account);
+        const avatar = avatarUrl(account);
+        return '<div class="account-detail">' +
+        (avatar ? '<img class="panel-avatar" src="' + esc(avatar) + '" alt="Profilbild von @' + esc(account.username) + '" onerror="this.remove()">' : '') +
+        '<strong>@' + esc(account.username) + '</strong>' +
         (draftId === account.id ? ' <span class="badge">Konto dieses Entwurfs</span>' : '') +
         '<div class="muted small">Login: ' + esc(label(LABELS.login, account.loginMethod)) +
         ' · externe ID: ' + esc(account.externalAccountId) + ' · ID: ' + esc(account.id) + '</div>' +
@@ -211,7 +221,8 @@ export const INFRA = `
         '<button class="btn small-btn" data-copy="igplan accounts refresh ' + esc(account.id) + '">' + COPY_ICON + 'Kopieren</button></div>' +
         '<div class="cmd-row"><code>igplan accounts disconnect ' + esc(account.id) + '</code>' +
         '<button class="btn small-btn" data-copy="igplan accounts disconnect ' + esc(account.id) + '">' + COPY_ICON + 'Kopieren</button></div>' +
-        '</div>').join("") +
+        '</div>';
+      }).join("") +
       '<div class="cmd-row"><code>igplan accounts status</code>' +
       '<button class="btn small-btn" data-copy="igplan accounts status">' + COPY_ICON + 'Kopieren</button></div>' +
       '<p class="muted small">Ablaufdaten und aktives Konto nennt der Operator-Endpunkt nicht – dafür igplan accounts status.</p>';
