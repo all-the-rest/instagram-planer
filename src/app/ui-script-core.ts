@@ -66,6 +66,7 @@ export const CORE = `
     tagMode: false, pureImage: false, showRisk: false, riskZones: store.riskZones, zoom: 100, fitFor: null,
     captionExpanded: false, conflict: null, pollTimer: null,
     operator: null, operatorLoaded: false, operatorError: false, globalError: false, agentOpen: false,
+    oauth: null, oauthLoaded: false, oauthTimer: null,
     agentCompactOpen: false, reviewed: {}, markAllowed: {},
     undoStack: [], pendingRemovals: {}, coverageRows: [], ideas: [],
     decisions: [], decisionSuggestions: {}, decisionFilters: { kind: "all", draft: "all", state: "all" },

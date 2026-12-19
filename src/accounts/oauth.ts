@@ -207,6 +207,12 @@ export interface LoopbackCallbackOptions {
    * the original Host (the public hostname), so an HTTPS redirect needs this.
    */
   allowedHosts?: readonly string[];
+  /**
+   * Aborts a waiting flow (UI cancel, server shutdown): the pending
+   * waitForCode() rejects and the listener closes. A stranger's request can
+   * never settle the flow, so closing it needs an explicit local signal.
+   */
+  signal?: AbortSignal;
 }
 
 export interface LoopbackCode {
@@ -285,6 +291,7 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
     }
     settled = true;
     if (timer !== undefined) clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
     if (res !== null) {
       // Let the page flush before stopping the listener; closing with
       // closeAllConnections() here could cut off the response to the browser.
@@ -295,6 +302,10 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
     }
     if (code !== null) resolveCode(code);
     else rejectCode(error ?? new AppError(ERROR_CODES.unavailable, "oauth callback failed"));
+  }
+
+  function onAbort(): void {
+    finish(null, new AppError(ERROR_CODES.unavailable, "oauth callback cancelled"), null, 400, "Cancelled.");
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -355,6 +366,12 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
   timer = setTimeout(() => {
     finish(null, new AppError(ERROR_CODES.unavailable, "oauth callback timed out"), null, 400, "Timed out.");
   }, timeoutMs);
+  if (options.signal !== undefined) {
+    // Wiring after listen: an already-aborted signal still settles the flow,
+    // and a listener that started is also closed again.
+    if (options.signal.aborted) onAbort();
+    else options.signal.addEventListener("abort", onAbort, { once: true });
+  }
 
   return { redirectUri, waitForCode: () => pending, close };
 }

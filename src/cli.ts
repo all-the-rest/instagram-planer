@@ -10,6 +10,7 @@ import { GRAPH_API_BASE } from "./core/meta.ts";
 import { DEFAULT_TIMEZONE, scheduleWarnings } from "./core/time.ts";
 import { startAppServer } from "./app/server.ts";
 import type { AgentToken } from "./app/routes.ts";
+import type { AccountOAuthSettings } from "./app/oauth-flow.ts";
 import { HttpGraphClient } from "./archive/meta-graph.ts";
 import { openDatabase } from "./store/db.ts";
 import { Repository, type RightsScopeKind } from "./store/repository.ts";
@@ -134,6 +135,17 @@ serve environment (values are operator secrets, never logged)
   IGPLAN_AGENT_TOKEN       One bearer token with all six agent capabilities
   IGPLAN_AGENT_TOKENS      JSON object mapping bearer tokens to capability arrays;
                            takes precedence over IGPLAN_AGENT_TOKEN
+  IGPLAN_APP_ID            Meta app id for the "Instagram verbinden" button
+  IGPLAN_APP_SECRET        App secret for that login; stays in the server
+                           process, never in the browser. Both missing =
+                           the UI login stays disabled with a clear message
+  IGPLAN_OAUTH_LOGIN_METHOD
+                           instagram_login (default) or unified_login
+  IGPLAN_OAUTH_REDIRECT_URI Exact redirect URI registered at Meta (loopback
+                           or an HTTPS tunnel); without it the loopback
+                           callback uses port 8090
+  IGPLAN_OAUTH_CONFIG_ID   Facebook Login for Business configuration id
+                           (unified_login only)
   IGPLAN_IG_USER_ID        Meta IG user id; enable sync with the next variable
   IGPLAN_META_ACCESS_TOKEN Meta Graph access token (jobs also need
                            IGPLAN_IG_USER_ID; Page targets do not)
@@ -217,6 +229,41 @@ function agentTokensFromEnv(): Map<string, AgentToken> {
     : new Map([[token, { capabilities: [...ALL_AGENT_CAPABILITIES] }]]);
 }
 
+/**
+ * OAuth settings for the UI login (#36). The app secret is read once from the
+ * serve environment and only passed along as a value; it is never printed.
+ * Missing app id/secret keeps the UI login disabled instead of failing.
+ */
+function oauthSettingsFromEnv(): AccountOAuthSettings | undefined {
+  const appId = process.env["IGPLAN_APP_ID"];
+  const appSecret = process.env["IGPLAN_APP_SECRET"];
+  if (appId === undefined && appSecret === undefined) return undefined;
+  if (!appId || !appSecret) {
+    throw new AppError(ERROR_CODES.usage, "IGPLAN_APP_ID and IGPLAN_APP_SECRET must both be set (or both unset)");
+  }
+  const rawMethod = process.env["IGPLAN_OAUTH_LOGIN_METHOD"] ?? "instagram_login";
+  if (!(LOGIN_METHODS as readonly string[]).includes(rawMethod)) {
+    throw new AppError(ERROR_CODES.usage, `unknown IGPLAN_OAUTH_LOGIN_METHOD: ${rawMethod}`);
+  }
+  const loginMethod = rawMethod as LoginMethod;
+  const configId = process.env["IGPLAN_OAUTH_CONFIG_ID"];
+  if (configId !== undefined && configId !== "" && loginMethod !== "unified_login") {
+    throw new AppError(ERROR_CODES.usage,
+      "IGPLAN_OAUTH_CONFIG_ID is only supported with IGPLAN_OAUTH_LOGIN_METHOD=unified_login");
+  }
+  const redirectRaw = process.env["IGPLAN_OAUTH_REDIRECT_URI"];
+  const redirectUri = redirectRaw === undefined || redirectRaw === ""
+    ? undefined
+    : assertRedirectUri(redirectRaw, true).toString();
+  return {
+    appId,
+    appSecret,
+    loginMethod,
+    ...(configId === undefined || configId === "" ? {} : { configId }),
+    ...(redirectUri === undefined ? {} : { redirectUri }),
+  };
+}
+
 /** Interactive consent prompt on stderr; answers on stdin. Never logs tokens. */
 async function askInteractive(question: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
@@ -257,14 +304,20 @@ async function main(argv: string[]): Promise<number> {
         : undefined;
       const db = openDatabase(config.databasePath);
       const repo = new Repository(db);
+      const oauth = oauthSettingsFromEnv();
       const running = await startAppServer({
         config,
         repo,
         agentTokens,
+        tokenStore: createTokenStore("auto"),
+        ...(oauth === undefined ? {} : { oauth }),
         ...(graph === undefined || igUserId === undefined ? {} : { graph, igUserId }),
         accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",
       });
       process.stdout.write(`Local review: ${running.url}\n`);
+      if (oauth === undefined) {
+        process.stdout.write("UI-Login deaktiviert: IGPLAN_APP_ID/IGPLAN_APP_SECRET nicht gesetzt.\n");
+      }
       const shutdown = (): void => {
         void running.close().then(() => {
           db.close();

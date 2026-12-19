@@ -7,6 +7,17 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Account login and disconnect in the web UI (#36)**: `igplan serve` reads
+  `IGPLAN_APP_ID`/`IGPLAN_APP_SECRET` (plus optional
+  `IGPLAN_OAUTH_LOGIN_METHOD`, `IGPLAN_OAUTH_REDIRECT_URI`,
+  `IGPLAN_OAUTH_CONFIG_ID`) into the process only. The human session gets
+  `POST /api/v1/accounts/oauth/start|cancel`, `GET
+  /api/v1/accounts/oauth/status` and `POST
+  /api/v1/accounts/:id/disconnect` (typed username as confirmation), backed by
+  one background `connectAccount` flow with a loopback callback (port 8090) or
+  the registered HTTPS tunnel URI. The browser never receives the app secret
+  or a token; without the app credentials the routes stay disabled with a
+  clear message.
 - **Draft creation in the UI (#35)**: human-session-only `POST /api/v1/drafts`
   validates format, account, series reference and asset ids against the trusted
   register (red/unknown blocked, yellow keeps the post-wide handle rule) and

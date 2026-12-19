@@ -3,7 +3,9 @@ import type { AddressInfo } from "node:net";
 import type { AppConfig } from "../core/config.ts";
 import type { GraphClient } from "../archive/meta-graph.ts";
 import type { Repository } from "../store/repository.ts";
+import type { TokenStore } from "../accounts/token-store.ts";
 import { renderIndex } from "./ui.ts";
+import { AccountOAuthFlow, type AccountOAuthSettings } from "./oauth-flow.ts";
 import { handleApiRequest, newSessionToken, type AgentToken } from "./routes.ts";
 
 export interface AppServerOptions {
@@ -21,6 +23,10 @@ export interface AppServerOptions {
   graph?: GraphClient;
   igUserId?: string;
   accountId?: string;
+  /** Secure token storage for account connect/disconnect (#36). */
+  tokenStore?: TokenStore;
+  /** OAuth app credentials and redirect settings from the serve environment. */
+  oauth?: AccountOAuthSettings;
 }
 
 export interface RunningAppServer {
@@ -53,6 +59,15 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
  */
 export function createAppServer(options: AppServerOptions): RunningAppServer {
   const sessionToken = options.sessionToken ?? newSessionToken();
+  // One background login flow per server; without oauth settings it only
+  // answers "disabled" (the UI shows the terminal fallback).
+  const accountOAuth = options.repo !== undefined && options.tokenStore !== undefined
+    ? new AccountOAuthFlow({
+      repo: options.repo,
+      tokenStore: options.tokenStore,
+      ...(options.oauth === undefined ? {} : { settings: options.oauth }),
+    })
+    : undefined;
   const routes: Route[] = [
     {
       method: "GET",
@@ -104,6 +119,8 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
         ...(options.graph === undefined ? {} : { graph: options.graph }),
         ...(options.igUserId === undefined ? {} : { igUserId: options.igUserId }),
         ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
+        ...(options.tokenStore === undefined ? {} : { tokenStore: options.tokenStore }),
+        ...(accountOAuth === undefined ? {} : { accountOAuth }),
       }).then((handled) => {
         if (!handled) sendJson(res, 404, { error: { code: "not_found", message: "no such route" } });
       });
@@ -123,11 +140,14 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
   return {
     server,
     url: "",
-    close: () =>
-      new Promise((resolveClose, rejectClose) => {
+    close: () => {
+      // A waiting login keeps a callback listener (and a 10-minute timer) open.
+      accountOAuth?.cancel();
+      return new Promise((resolveClose, rejectClose) => {
         server.close((err) => (err ? rejectClose(err) : resolveClose()));
         server.closeAllConnections();
-      }),
+      });
+    },
   };
 }
 

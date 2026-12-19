@@ -1,10 +1,10 @@
 # User flows – connection status, draft creation and agent control
 
-**Status:** Teilweise umgesetzt (Konto-Chip, Agenten-Panel, Entwurfsanlage #35) · Login-Route: Empfehlung, nicht implementiert (#36)
+**Status:** Teilweise umgesetzt (Konto-Chip, Agenten-Panel, Entwurfsanlage #35) · Konto-Login/-Trennung in der Oberfläche umgesetzt (#36)
 
 Basis: the current routes in
-`src/app/routes.ts` (no account/login route; draft-create route added in #35)
-and the running app.
+`src/app/routes.ts` (account OAuth/disconnect routes added in #36;
+draft-create route added in #35) and the running app.
 
 ## Actors
 
@@ -33,9 +33,11 @@ the served page.
 3. The operations panel stays the detail view (accounts, token states,
    attention items).
 
-**Constraint:** there is no API route for login, so the UI can only
-instruct. A real "Mit Instagram anmelden" button needs a new server route
-(OAuth from the web UI) – a separate, security-relevant decision.
+**Update (#36):** the account panel now starts the official OAuth flow from
+the web UI when the server has `IGPLAN_APP_ID`/`IGPLAN_APP_SECRET`; the app
+secret and the token stay in the server process. Without those variables the
+UI keeps the terminal instructions above. Approval, export and publishing
+stay terminal-only.
 
 ## F1 – Create a draft
 
@@ -81,8 +83,17 @@ Archive → ideas first → series cards with filters → `Serie merken` /
 
 ## F5 – Login, logout, expiry
 
-- No logout in the UI; `accounts disconnect <id>` is a terminal action. The
-  chip links to that hint.
+**Implemented (#36):** the account panel offers `Instagram verbinden` /
+`Verbindung erneuern` (one background OAuth flow at a time; progress and
+result are polled from `GET /api/v1/accounts/oauth/status`, `Abbrechen`
+closes the callback listener) and `Trennen` with a typed-username
+confirmation (`POST /api/v1/accounts/:id/disconnect`). The routes are
+human-session only and reuse the accounts service; the browser never sees
+the app secret or a token. They need `IGPLAN_APP_ID`/`IGPLAN_APP_SECRET`
+(optionally `IGPLAN_OAUTH_LOGIN_METHOD`, `IGPLAN_OAUTH_REDIRECT_URI`,
+`IGPLAN_OAUTH_CONFIG_ID`) in the `igplan serve` environment – otherwise the
+panel shows the terminal fallback.
+
 - Expired token: the operations panel attention state is authoritative; the
   chip should show `Konto abgelaufen – igplan accounts refresh`.
 
@@ -91,10 +102,9 @@ Archive → ideas first → series cards with filters → `Serie merken` /
 | Gap | Unlocks | Risk |
 | --- | --- | --- |
 | ~~`POST /api/v1/drafts`~~ | done in #35: "Neuer Entwurf", "Serie → Entwurf" | low, human session only |
-| Account/login route | Instagram login/logout from the UI | high, OAuth + secrets |
+| ~~Account/login route~~ | done in #36: connect/refresh/cancel and confirmed disconnect | high, OAuth + secrets, human session only |
 
-Both belong in separate issues; until then the UI must instruct honestly
-instead of pretending.
+Both were delivered as separate issues (#35, #36).
 
 ## Astra review (2026-12-18)
 
