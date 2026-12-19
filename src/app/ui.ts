@@ -35,6 +35,8 @@ ${STYLES}
   </div>
 </header>
 <div id="global-hint" class="global-hint hidden" role="status" aria-live="polite"></div>
+<div id="toast" class="toast idle" role="status" aria-live="polite"></div>
+<div id="copy-fallback" class="copy-fallback idle"></div>
 <section id="account-panel" class="info-panel hidden" aria-label="Kontodetails"><div id="account-panel-content"></div></section>
 <section id="decision-panel" class="decision-panel hidden" aria-label="Entscheidungen über alle Entwürfe">
   <div class="decision-head"><h2>Was braucht deine Aufmerksamkeit?</h2><span class="muted small">Eine Aufgabe nach der anderen · alle Entwürfe · Hindernisse vor Vorschlägen</span></div>

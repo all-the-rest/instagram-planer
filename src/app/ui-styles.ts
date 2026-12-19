@@ -78,6 +78,21 @@ export const STYLES = `
   .global-hint { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; background: var(--yellow-soft);
     border-bottom: 1px solid var(--yellow); padding: .5rem 1.4rem; font-size: .85rem; }
   .hint-symbol { font-weight: 700; }
+  .toast { position: fixed; left: 50%; bottom: 1.4rem; transform: translateX(-50%); z-index: 300;
+    background: var(--ink); color: #fff; border-radius: 999px; padding: .45rem .95rem; font-size: .86rem;
+    box-shadow: 0 8px 24px #0003; max-width: min(90vw, 40rem); text-align: center; }
+  .toast.error { background: var(--red); color: #fff; }
+  .copy-fallback { position: fixed; left: 50%; bottom: 4.2rem; transform: translateX(-50%); z-index: 301;
+    width: min(92vw, 46rem); max-height: 40vh; overflow: auto; background: var(--card);
+    border: 1px solid var(--red); border-radius: 10px; padding: .6rem .8rem; box-shadow: 0 8px 24px #0003; }
+  /* Idle = rendered but visually hidden: the live region must stay in the
+     accessibility tree, otherwise text changes are not announced. */
+  .toast.idle, .copy-fallback.idle { width: 1px; height: 1px; padding: 0; border: 0; margin: -1px;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap; background: transparent;
+    box-shadow: none; color: transparent; }
+  .copy-fallback-head { display: flex; gap: .6rem; justify-content: space-between; align-items: center; margin-bottom: .3rem; }
+  .copy-fallback code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .78rem; }
+  .btn-icon { margin-right: .3rem; font-size: .95em; }
   .agent-sheet { width: min(900px, 96vw); max-height: 86vh; overflow: auto; background: var(--card);
     border-radius: 14px; padding: 1.1rem 1.3rem; box-shadow: 0 18px 50px #0005; }
   .agent-sheet h4 { margin: .9rem 0 .3rem; }

@@ -5,6 +5,7 @@
  */
 export const INFRA = `
   const AGENT_ICONS = ["✦", "✎", "▣", "⌕"];
+  const COPY_ICON = '<span class="btn-icon" aria-hidden="true">⧉</span>';
 
   /** Context tasks: real ids only, never a visible placeholder. */
   function agentTasks() {
@@ -50,7 +51,7 @@ export const INFRA = `
       '<code class="agent-task-prompt">' + esc(task.prompt) + '</code>' +
       '<span class="muted small">' + esc(task.note) + '</span></div>' +
       '<button class="btn small-btn" data-copy-inline="' + index + '" aria-label="Prompt kopieren: ' +
-      esc(task.title) + '">Kopieren</button></div>').join("");
+      esc(task.title) + '">' + COPY_ICON + 'Kopieren</button></div>').join("");
     const head = (extra) => '<div class="agent-inline-head"><strong>Mit deinem Agenten arbeiten</strong>' +
       '<span class="muted small">Der Agent schlägt vor – du entscheidest.</span>' + (extra || "") +
       '<button class="btn small-btn" data-agent-manage>Verwalten …</button></div>';
@@ -71,10 +72,37 @@ export const INFRA = `
     }
   }
 
+  let fallbackTrigger = null;
+  function dismissFallback() {
+    const panel = $("#copy-fallback");
+    if (panel) { panel.className = "copy-fallback idle"; panel.innerHTML = ""; }
+    fallbackTrigger = null;
+  }
   function copyIds(text, note) {
+    // The fallback text is shown outside any live region: two polite regions
+    // would otherwise announce the error and then read the whole prompt aloud.
+    const fallback = () => $("#copy-fallback");
+    const failed = () => {
+      const active = document.activeElement;
+      fallbackTrigger = active instanceof HTMLElement && active !== document.body ? active : null;
+      toast("Kopieren nicht möglich", true);
+      const panel = fallback();
+      if (!panel) return;
+      const host = feedbackHost();
+      if (host && panel.parentNode !== host) host.appendChild(panel);
+      panel.className = "copy-fallback";
+      panel.innerHTML = '<div class="copy-fallback-head"><strong>Manuell kopieren</strong>' +
+        '<button class="btn small-btn" data-copy-fallback-close>Schließen</button></div>' +
+        '<code>' + esc(text) + '</code>';
+    };
+    const done = () => {
+      toast(note);
+      const panel = fallback();
+      if (panel) { panel.className = "copy-fallback idle"; panel.innerHTML = ""; }
+    };
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => setStatus(note)).catch(() => setStatus(text));
-    } else setStatus(text);
+      navigator.clipboard.writeText(text).then(done).catch(failed);
+    } else failed();
   }
 
   function accountById(id) {
@@ -150,7 +178,7 @@ export const INFRA = `
       const connect = "igplan accounts connect --login-method unified_login --app-id <APP-ID> --app-secret-env <SECRET-ENV>";
       host.innerHTML = '<p>Kein Konto verbunden. Verbindung im Terminal herstellen:</p>' +
         '<div class="cmd-row"><code>' + esc(connect) + '</code>' +
-        '<button class="btn small-btn" data-copy="' + esc(connect) + '">Kopieren</button></div>' +
+        '<button class="btn small-btn" data-copy="' + esc(connect) + '">' + COPY_ICON + 'Kopieren</button></div>' +
         '<p class="muted small">APP-ID und SECRET-ENV stehen in deiner Operator-Konfiguration; Parameter und Tokenstatus: igplan accounts status. Die Oberfläche meldet weder an noch ab.</p>';
       return;
     }
@@ -163,18 +191,19 @@ export const INFRA = `
         '<div class="muted small">Login: ' + esc(label(LABELS.login, account.loginMethod)) +
         ' · externe ID: ' + esc(account.externalAccountId) + ' · ID: ' + esc(account.id) + '</div>' +
         '<div class="cmd-row"><code>igplan accounts refresh ' + esc(account.id) + '</code>' +
-        '<button class="btn small-btn" data-copy="igplan accounts refresh ' + esc(account.id) + '">Kopieren</button></div>' +
+        '<button class="btn small-btn" data-copy="igplan accounts refresh ' + esc(account.id) + '">' + COPY_ICON + 'Kopieren</button></div>' +
         '<div class="cmd-row"><code>igplan accounts disconnect ' + esc(account.id) + '</code>' +
-        '<button class="btn small-btn" data-copy="igplan accounts disconnect ' + esc(account.id) + '">Kopieren</button></div>' +
+        '<button class="btn small-btn" data-copy="igplan accounts disconnect ' + esc(account.id) + '">' + COPY_ICON + 'Kopieren</button></div>' +
         '</div>').join("") +
       '<div class="cmd-row"><code>igplan accounts status</code>' +
-      '<button class="btn small-btn" data-copy="igplan accounts status">Kopieren</button></div>' +
+      '<button class="btn small-btn" data-copy="igplan accounts status">' + COPY_ICON + 'Kopieren</button></div>' +
       '<p class="muted small">Ablaufdaten und aktives Konto nennt der Operator-Endpunkt nicht – dafür igplan accounts status.</p>';
   }
 
   function renderAgentPanel() {
     const host = $("#agent-content");
     if (!host) return;
+    rescueFeedback();
     host.innerHTML = '<div class="sheet-top"><div><h2>Unterstützung durch den Agenten</h2>' +
       '<p class="muted small">Der Agent bereitet vor und schlägt vor. Du prüfst und entscheidest – er gibt nie frei und veröffentlicht nie.</p></div>' +
       '<button class="btn" id="agent-close">Schließen</button></div>' +
@@ -182,10 +211,10 @@ export const INFRA = `
       agentTasks().map((task, index) => '<div class="prompt-card"><strong>' + esc(task.title) + '</strong>' +
         '<code>' + esc(task.prompt) + '</code>' +
         '<button class="btn small-btn" data-copy-prompt="' + index + '" aria-label="Prompt kopieren: ' +
-        esc(task.title) + '">Kopieren</button></div>').join("") +
+        esc(task.title) + '">' + COPY_ICON + 'Kopieren</button></div>').join("") +
       '<h4>Technische Einrichtung</h4>' +
       '<div class="prompt-card"><code>.opencode/skills/instagram-planer/SKILL.md · ' + esc(location.origin) + '</code>' +
-      '<button class="btn small-btn" data-copy-agent>Installationsanleitung kopieren</button></div>' +
+      '<button class="btn small-btn" data-copy-agent>' + COPY_ICON + 'Installationsanleitung kopieren</button></div>' +
       '<p class="muted small">Die Anleitung nennt die Skill-Datei, die Server-Basis-URL, IGPLAN_AGENT_TOKEN / IGPLAN_AGENT_TOKENS und die Regel, dass der Agent nie freigibt. Entwürfe kann er nicht anlegen.</p>';
   }
 
@@ -199,9 +228,31 @@ export const INFRA = `
       : "";
   }
 
+  /**
+   * The toast and the manual-copy panel are permanently rendered live regions.
+   * While the agent dialog is open they live inside it (aria-modal), so they
+   * must be rescued before any re-render of that subtree destroys them.
+   */
+  function rescueFeedback() {
+    const toastEl = $("#toast");
+    if (toastEl && toastEl.parentNode !== document.body) {
+      toastEl.textContent = "";
+      toastEl.className = "toast idle";
+      document.body.appendChild(toastEl);
+    }
+    const panel = $("#copy-fallback");
+    if (panel && panel.parentNode !== document.body) document.body.appendChild(panel);
+  }
+
   function closeAgent() {
     if (!state.agentOpen) return;
     state.agentOpen = false;
+    rescueFeedback();
+    // An open manual-copy panel belongs to the dialog: do not leave it as an
+    // orphan overlay whose close button would drop focus to <body>.
+    const panel = $("#copy-fallback");
+    if (panel) { panel.className = "copy-fallback idle"; panel.innerHTML = ""; }
+    fallbackTrigger = null;
     $("#agent-sheet").classList.add("hidden");
     setAgentExpanded(false);
     const trigger = state.agentTrigger && state.agentTrigger.isConnected
@@ -223,6 +274,9 @@ export const INFRA = `
   }
   function openAgent() {
     if (document.activeElement && document.activeElement !== document.body) state.agentTrigger = document.activeElement;
+    // A manual-copy panel from the page must not survive as an overlay
+    // outside the modal that is about to open.
+    dismissFallback();
     state.agentOpen = true;
     updateDecisionBadge();
     renderAgentPanel();
@@ -283,6 +337,21 @@ export const INFRA = `
       return true;
     }
     if (button && button.hasAttribute("data-copy")) { copyIds(button.getAttribute("data-copy"), "Befehl kopiert"); return true; }
+    if (button && button.hasAttribute("data-copy-fallback-close")) {
+      const panel = $("#copy-fallback");
+      if (panel) { panel.className = "copy-fallback idle"; panel.innerHTML = ""; }
+      // The activated close button disappears with the panel: hand focus back
+      // to the copy button that opened it, or to a visible control of the
+      // modal that is open right now.
+      const modal = state.agentOpen ? "#agent-sheet" : state.sheetOpen ? "#approval-sheet" : null;
+      const visible = (el) => el instanceof HTMLElement && el !== document.body &&
+        el.isConnected && el.getClientRects().length > 0 && (!modal || !!el.closest(modal));
+      const back = [fallbackTrigger, state.sheetOpen ? $("#sheet-close") : null,
+        $("#agent-close"), $("#agent-toggle"), $("#agent-toggle-empty")].find(visible);
+      fallbackTrigger = null;
+      if (back) back.focus({ preventScroll: true });
+      return true;
+    }
     if (button && button.hasAttribute("data-open-operator")) {
       closeAccountPanel();
       $("#operator-panel").classList.remove("hidden");

@@ -100,6 +100,33 @@ export const CORE = `
     if (text) setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 4000);
   }
 
+  // Short-lived confirmation toast: visible feedback for actions whose effect
+  // is otherwise invisible (copy) or easy to miss in the small header status.
+  // The element stays rendered as a visually hidden live region when idle, so
+  // a text change is a real live-region update for screen readers.
+  let toastTimer = null;
+  function feedbackHost() {
+    const sheet = $("#agent-sheet");
+    return sheet && !sheet.classList.contains("hidden") ? $("#agent-content") : document.body;
+  }
+  function toast(text, isError) {
+    const el = $("#toast");
+    if (!el) return;
+    // Feedback from inside a modal must live inside that modal's subtree.
+    const host = feedbackHost();
+    if (host && el.parentNode !== host) {
+      // Never relocate a live region while it still holds its previous
+      // message: insertion would announce that old message again.
+      el.textContent = "";
+      el.className = "toast idle";
+      host.appendChild(el);
+    }
+    el.className = "toast" + (isError ? " error" : "");
+    el.textContent = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.textContent = ""; el.className = "toast idle"; }, 2600);
+  }
+
   function previewUrl(assetId) { return "/api/v1/media/" + encodeURIComponent(assetId) + "/preview"; }
 
   // One pending caption edit, shared by the debounce timer and explicit flushes.

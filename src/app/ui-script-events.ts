@@ -179,7 +179,7 @@ export const EVENTS = `
   }
 
   function openSheet() {
-    if (!state.draft) return;
+    dismissFallback(); if (!state.draft) return;
     if (!state.sheetTrigger) {
       const active = document.activeElement;
       state.sheetTrigger = active && active !== document.body && active.id ? "#" + active.id : "#sheet-open";
