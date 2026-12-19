@@ -5,6 +5,18 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Image-child confinement decided (#30)**: App Sandbox was evaluated on
+  macOS 27 and rejected as the sole boundary because it does not deny the login
+  Keychain (a sandboxed probe read a generic password); `keychain-access-groups`
+  without a team-signed provisioning profile aborts at exec. The `sandbox-exec`
+  profile now explicitly denies `com.apple.securityd`,
+  `com.apple.securityd.xpc`, `com.apple.trustd`, `com.apple.trustd.agent` and
+  `com.apple.SecurityServer` mach lookups after the broad grant. The Keychain
+  deny is policy-level, not yet runtime-proven. Residual risk (deprecated
+  `sandbox-exec`) is documented.
+
 ### Added
 
 - **Account login and disconnect in the web UI (#36)**: `igplan serve` reads

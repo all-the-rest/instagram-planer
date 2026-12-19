@@ -275,8 +275,9 @@ stderr are `<code>: <message>`; API errors are
   production post during development.
 - **Open prerequisites:** real Meta/OpenTunnel consent and domain-reachability
   test, and a Keychain/Secure Enclave user-presence signing key (#31). The
-  image-child `sandbox-exec` canary passed on macOS 27 (#3); stronger
-  confinement is #30. The current Ed25519 file key is a host-file boundary,
+  image-child `sandbox-exec` canary passed on macOS 27 (#3); #30 is decided
+  (App Sandbox rejected for Keychain exposure, `sandbox-exec` kept with
+  explicit Keychain/trust denies and a documented residual risk). The current Ed25519 file key is a host-file boundary,
   **not** an OS user-presence proof.
 - **Six consent actions** (`pnpm cli consent list`): `link_meta_account`,
   `start_tunnel`, `first_external_transfer`, `mount_source`,

@@ -83,8 +83,9 @@ export interface ImageChild {
 /**
  * Spawn the isolated child with a scrubbed environment: only PATH is passed.
  * No Meta/agent tokens, home directory or app state reaches the child. On
- * macOS a best-effort sandbox-exec profile is applied (see sandbox.ts); the
- * runtime canary is verified on macOS 27 (#3), stronger confinement is #30.
+ * macOS a sandbox-exec profile is applied (see sandbox.ts); the $HOME runtime
+ * canary is verified on macOS 27 (#3) and the Keychain IPC deny is documented
+ * as policy-level in docs/security-model.md (#30).
  */
 export async function spawnImageChild(input: ImageChildInput, timeoutMs = READY_TIMEOUT_MS): Promise<ImageChild> {
   const entry = fileURLToPath(new URL("./image-child.ts", import.meta.url));
