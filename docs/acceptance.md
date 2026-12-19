@@ -181,7 +181,8 @@ Deviation: <none, or list with rationale>
   cannot read a `$HOME` file and the child serves loopback. #30 is decided:
   App Sandbox was rejected (it does not deny the login Keychain), so
   `sandbox-exec` stays with explicit Keychain/trust denies and a documented
-  residual risk; the Keychain deny is policy-level, not yet runtime-proven.
+  residual risk; the Keychain deny is runtime-proven by the darwin keychain
+  canary.
 - **Meta/OpenTunnel consent test.** A one-time real account/relay reachability
   check (domain acceptance and SNI metadata) must be signed off by the operator.
 - **Keychain (#9).** OAuth tokens and account linking are not implemented yet;

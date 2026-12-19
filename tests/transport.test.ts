@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer, request } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -697,5 +697,56 @@ test("darwin canary: the sandboxed image child cannot read a file in $HOME", { s
     assert.ok(!sandboxed.stdout.includes(marker));
   } finally {
     rmSync(canary, { force: true });
+  }
+});
+
+test("darwin canary: the Keychain IPC denies block a sandboxed keychain read", { skip: process.platform !== "darwin" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-kc-canary-"));
+  const keychain = join(dir, "canary.keychain-db");
+  const service = `com.igplan.canary.${process.pid}`;
+  const secret = `canary-secret-${process.pid}`;
+  const security = (args: string[]) => {
+    const result = spawnSync("/usr/bin/security", args, { encoding: "utf8", timeout: 30_000 });
+    assert.equal(result.status, 0, result.stderr);
+    return result;
+  };
+  try {
+    // Empty password: the throwaway keychain is never entered by a human.
+    security(["create-keychain", "-p", "", keychain]);
+    // -A: any application may read the item, so a denial below comes from the
+    // sandbox and never from a Keychain ACL prompt.
+    security(["add-generic-password", "-a", "canary", "-s", service, "-w", secret, "-A", keychain]);
+    const entry = fileURLToPath(new URL("../src/transport/image-child.ts", import.meta.url));
+    const profile = childSandboxProfile(process.execPath, entry);
+    // The probe stands in for compromised child code. Full read access and
+    // exec for the read-only `security` query isolate the IPC deny: the file
+    // boundary is proven by the $HOME canary above.
+    const grants = [
+      '(allow process-exec (literal "/usr/bin/security"))',
+      '(allow file-read* (subpath "/"))',
+    ].join("\n");
+    const deniedServices = [
+      "com.apple.securityd", "com.apple.securityd.xpc", "com.apple.trustd",
+      "com.apple.trustd.agent", "com.apple.SecurityServer",
+    ];
+    const probe = (profileText: string) => spawnSync(
+      "/usr/bin/sandbox-exec",
+      ["-p", profileText, "/usr/bin/security", "find-generic-password", "-s", service, "-w", keychain],
+      { encoding: "utf8", cwd: dir, timeout: 30_000 },
+    );
+    // Control: without the Keychain/trust denies the same sandboxed command
+    // reads the secret, so a later failure is the deny rules, not the probe.
+    const controlProfile = profile
+      .split("\n")
+      .filter((line) => !deniedServices.some((name) => line.includes(`global-name "${name}"`)))
+      .join("\n");
+    const control = probe(`${controlProfile}\n${grants}\n`);
+    assert.equal(control.status, 0);
+    assert.equal(control.stdout.trim(), secret);
+    const denied = probe(`${profile}\n${grants}\n`);
+    assert.notEqual(denied.status, 0);
+    assert.ok(!denied.stdout.includes(secret));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

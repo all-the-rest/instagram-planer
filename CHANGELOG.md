@@ -13,9 +13,10 @@ All notable changes to this project are documented here. Format based on
   without a team-signed provisioning profile aborts at exec. The `sandbox-exec`
   profile now explicitly denies `com.apple.securityd`,
   `com.apple.securityd.xpc`, `com.apple.trustd`, `com.apple.trustd.agent` and
-  `com.apple.SecurityServer` mach lookups after the broad grant. The Keychain
-  deny is policy-level, not yet runtime-proven. Residual risk (deprecated
-  `sandbox-exec`) is documented.
+  `com.apple.SecurityServer` mach lookups after the broad grant; a darwin
+  canary proves a throwaway-keychain item is readable without those denies and
+  unreachable with them. Residual risk (deprecated `sandbox-exec`) is
+  documented.
 
 ### Added
 
