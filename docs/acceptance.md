@@ -176,7 +176,12 @@ Deviation: <none, or list with rationale>
   uncritical 1080×1080 JPEG was served through the real OpenTunnel, Meta
   created and finished an `IMAGE` container (and accepted a `STORIES`
   container), and the session was torn down without `media_publish`. The live
-  post check remains the operator's first posting attempt.*
+  post check remains the operator's first posting attempt. Reproduced
+  2026-12-19 with a CoreGraphics-generated synthetic 1080×1350 JPEG: the
+  `IMAGE` container reached `FINISHED` over the real OpenTunnel, again without
+  `media_publish`. Note: the minimal JPEG from `tests/helpers/jpeg.ts` is not
+  decodable by Meta (or macOS `sips`), so it is fine for mocks but unsuitable
+  for real-service checks; use a properly encoded synthetic image there.*
 - **Mac sandbox canary (#3).** Verified on macOS 27 (2026-12-17): the canary
   cannot read a `$HOME` file and the child serves loopback. #30 is decided:
   App Sandbox was rejected (it does not deny the login Keychain), so
