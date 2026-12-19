@@ -47,9 +47,9 @@ const USAGE = `Usage: igplan <command> [options]
 
 Commands
   serve                          Start the local preview/API server (loopback only)
-  ingest --path <p> --volume-root <r> --volume-label <l> --profile <json>
+  ingest --path <p> --volume-root <r> --volume-label <l> --profile <profile.json>
                                  Check, sanitize and register assets (host only)
-  ingest revalidate --asset <id> --volume-root <r> --profile <json>
+  ingest revalidate --asset <id> --volume-root <r> --profile <profile.json>
                                  Re-check one asset against its source; a red
                                  decision revokes the derivative, changed bytes
                                  or an unknown source are held
@@ -90,7 +90,7 @@ Commands
   stop-all                       Park unsent jobs in the DB; closes image routes
                                   only when run in the same process as the server
                                   (a CLI invocation has no live routes)
-  run-due [--json] [--tolerance-minutes <n>] [--once] [--volume-root <r> --profile <json>]
+  run-due [--json] [--tolerance-minutes <n>] [--once] [--volume-root <r> --profile <profile.json>]
                                    Publish due approved jobs and publish targets,
                                    mark late runs as missed (one pass; --once is
                                    the default — continuous triggering is
@@ -981,6 +981,7 @@ async function main(argv: string[]): Promise<number> {
               graphFor,
               tunnelProvider,
               leaseOwner: owner,
+              ...(revalidateDraft === undefined ? {} : { revalidateDraft }),
             }),
           }),
           accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",

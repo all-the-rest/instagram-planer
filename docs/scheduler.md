@@ -38,6 +38,17 @@ simply is not triggered during that time.
 No image session, tunnel or Meta container is created while a job is merely
 waiting; those exist only inside the publish pipeline for a run that is due.
 
+## Source revalidation before publish (#33)
+
+With `--volume-root <r> --profile <profile.json>` the runner re-checks every
+draft image against its mounted source volume, path containment and stored
+content hash before any graph call or tunnel session (`run-due` passes the
+same hook to jobs and publish targets). A red, unknown, mismatched or ejected
+source fails the unit with a `source_revalidation_blocked` message; a green,
+unchanged draft publishes normally. The profile and volume root stay in the
+CLI process and never reach the agent. Without the flags the behaviour is
+unchanged.
+
 ## Install (operator Mac)
 
 1. Copy `ops/launchd/com.all-the-rest.instagram-planer.scheduler.plist` to

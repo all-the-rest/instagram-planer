@@ -71,6 +71,12 @@ export interface TargetPublishDeps {
   leaseOwner?: string | undefined;
   limits?: PublishLimits | undefined;
   hooks?: { afterStep?: ((step: string) => void | Promise<void>) | undefined } | undefined;
+  /**
+   * Host-supplied source revalidation (#33). Runs before any graph call or
+   * image session; the plugin/profile stay in the host closure. A rejecting
+   * result parks the target as failed instead of publishing.
+   */
+  revalidateDraft?: ((draftId: string) => { ok: true } | { ok: false; message: string }) | undefined;
 }
 
 /**
@@ -149,6 +155,23 @@ export async function runPublishTarget(targetId: string, deps: TargetPublishDeps
   }
   if (draft.accountId !== null && draft.accountId !== target.accountId) {
     throw new AppError(ERROR_CODES.conflict, "draft account does not match the target account", { targetId });
+  }
+  // Source revalidation before any graph call or image session (#33). A
+  // throwing host hook is a hold, never a silent skip.
+  if (deps.revalidateDraft) {
+    let verdict: { ok: true } | { ok: false; message: string };
+    try {
+      verdict = deps.revalidateDraft(draft.id);
+    } catch (error) {
+      verdict = { ok: false, message: `source revalidation unreadable: ${errorMessage(error)}` };
+    }
+    if (!verdict.ok) {
+      const parked = repo.parkPublishTarget(targetId, "failed", sanitize(`source_revalidation_blocked: ${verdict.message}`));
+      if (parked === null) {
+        throw new AppError(ERROR_CODES.conflict, "target is owned by another publisher or already settled", { targetId });
+      }
+      return parked;
+    }
   }
   if (JSON.stringify(approval.mediaHashes) !== JSON.stringify(parseStringArray(target.mediaHashesJson))) {
     throw new AppError(ERROR_CODES.conflict, "approval media does not match the target media", { targetId });
