@@ -478,3 +478,24 @@ test("an unsupported facebook format fails before the image session", async () =
     f.close();
   }
 });
+
+test("source revalidation parks the target failed before any graph call", async () => {
+  const f = fixture();
+  try {
+    const graph = new FakeGraph();
+    const target = createTarget(f);
+    let seen = "";
+    const done = await runPublishTarget(target.id, deps(f, graph, {
+      revalidateDraft: (draftId) => {
+        seen = draftId;
+        return { ok: false, message: "volume_mismatch for as_x (unknown)" };
+      },
+    }));
+    assert.equal(done.state, "failed");
+    assert.match(done.lastError ?? "", /source_revalidation_blocked: volume_mismatch/u);
+    assert.equal(seen, target.draftId);
+    assert.equal(graph.calls.length, 0);
+  } finally {
+    f.close();
+  }
+});
