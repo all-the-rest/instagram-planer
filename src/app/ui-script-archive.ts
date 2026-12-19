@@ -63,12 +63,21 @@ export const ARCHIVE = `
     return [...ids];
   }
 
-  function contactSheet(articleId, row) {
+  function contactSheet(articleId) {
     const assets = assetIdsFor(articleId);
     if (!assets.length) return '<p class="muted small">Keine verknüpften Aufnahmen vorhanden.</p>';
-    const unused = row ? Math.max(0, row.linkedPhotoCount - row.linkedPostCount) : 0;
-    return '<div class="contact-sheet">' + assets.slice(0, 6).map((assetId, index) => {
-      const spare = index >= assets.length - unused;
+    // Per asset, not by count: a carousel attaches several photos to one post,
+    // so photoCount - postCount would mark a used photo as spare.
+    const confirmed = state.archiveLinks.filter((link) => link.status === "confirmed");
+    const postedMedia = new Set(confirmed
+      .filter((link) => link.kind === "article_post" && link.articleId === articleId)
+      .map((link) => link.mediaId));
+    const used = new Set(confirmed
+      .filter((link) => link.kind === "photo_media" && link.assetId &&
+        (link.articleId === articleId || (link.mediaId && postedMedia.has(link.mediaId))))
+      .map((link) => link.assetId));
+    return '<div class="contact-sheet">' + assets.slice(0, 6).map((assetId) => {
+      const spare = !used.has(assetId);
       return '<div class="contact-cell' + (spare ? ' unused' : '') + '"><img src="' + previewUrl(assetId) + '" alt="">' +
         (spare ? '<span>ungenutzt</span>' : '') + '</div>';
     }).join("") + '</div>';
@@ -96,7 +105,7 @@ export const ARCHIVE = `
       const context = (row.eventDate ? "Anlass " + fmtDate(row.eventDate) : "ohne Anlassdatum") +
         (row.lastInstagramUse ? " · zuletzt " + fmtDate(row.lastInstagramUse) : " · keine Nutzung im geprüften Bereich");
       return '<article class="series-card' + (picked ? ' picked' : '') + '" data-series="' + esc(row.articleId) + '">' +
-        '<div class="series-thumb">' + contactSheet(row.articleId, row) + '</div>' +
+        '<div class="series-thumb">' + contactSheet(row.articleId) + '</div>' +
         '<div class="series-body"><strong>' + esc(row.title) + '</strong>' +
         '<span class="badge">' + esc(seriesLabel(row)) + '</span>' +
         '<span class="muted small">' + esc(context) + '</span>' +

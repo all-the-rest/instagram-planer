@@ -64,8 +64,15 @@ export function computeCoverage(
 
   return articles.map((article) => {
     const articleLinks = links.filter((link) => link.kind === "article_post" && link.articleId === article.id);
-    const photoLinks = links.filter((link) => link.kind === "photo_media");
     const confirmed = articleLinks.filter((link) => link.status === "confirmed");
+    // A photo belongs to this article only through one of its confirmed posts;
+    // counting every confirmed photo link would badge every series. Carousel
+    // children hang off the post by parent_id, so include them too.
+    const articleMediaIds = new Set(confirmed.map((link) => link.mediaId).filter((id): id is string => id !== null));
+    for (const row of mediaRows) {
+      const parent = row["parent_id"];
+      if (parent != null && articleMediaIds.has(String(parent))) articleMediaIds.add(String(row["id"]));
+    }
     const open = articleLinks.filter((link) => link.status === "proposed" || link.status === "recheck");
 
     const mediaFor = (ids: string[]): Record<string, unknown>[] =>
@@ -136,7 +143,8 @@ export function computeCoverage(
       covered,
       dataQuality,
       linkedPostCount: articleLinks.filter((link) => link.status === "confirmed").length,
-      linkedPhotoCount: photoLinks.filter((link) => link.status === "confirmed").length,
+      linkedPhotoCount: links.filter((link) => link.kind === "photo_media" && link.status === "confirmed" &&
+        link.mediaId !== null && articleMediaIds.has(link.mediaId)).length,
       lastInstagramUse: lastUse,
       plannedJobs: planned,
       drafts: articleDrafts.length,

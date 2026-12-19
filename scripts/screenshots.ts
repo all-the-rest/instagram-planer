@@ -434,7 +434,7 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   assert.equal(await page.locator("#inspector .mini-preview").count(), 0, "proposed caption is not repeated three times");
 
   await page.locator("#tab-archive").click();
-  await page.locator("#series-grid .series-card").first().waitFor(); assert.ok(await page.locator("#series-grid [data-series-draft]").count() > 0, "series card can start a draft");
+  await page.locator("#series-grid .series-card").first().waitFor(); assert.ok(await page.locator("#series-grid [data-series-draft]").count() > 0, "series card can start a draft"); await page.locator("#series-grid .series-menu").first().evaluate((node) => { node.open = true; });
   await shoot(page, "10-archiv-serien.png");
   assert.match(await page.locator("#series-grid").innerText(), /Kein Treffer im geprüften Bereich/u, "coverage reason must be German");
   await page.locator("#series-filter").selectOption("unclear");
