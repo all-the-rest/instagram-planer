@@ -40,17 +40,20 @@ and the rest are corroborating existing suites.
 ### A — Protection (#6)
 
 All A fixtures are synthetic JPEGs; no real shoot is read. `revalidateAsset`
-(`ingest revalidate --asset <id> --volume-root <r> --profile <json>`) re-checks
+(`ingest revalidate --asset <id> --volume-root <r> --profile <profile.json>`) re-checks
 one asset against its source, its volume identity, the resolved path
 containment and its stored content hash; a red decision revokes the derivative,
 a hold keeps it but blocks every use through the unknown classification, and a
 later green result rebuilds a missing derivative.
 
-Revalidation is currently an explicit host-side step: it is not yet called
-automatically before a publish. Until #33 lands, the operator (or a scheduler
-hook) must run it; a source change without it is not detected. The A8 test
-proves that *once recorded* the red state blocks export, publish and approval
-verification.
+Revalidation runs automatically before a publish when the scheduler is started
+with `--volume-root <r> --profile <profile.json>` (#33): the publish job and the
+publish target call it before any graph call or image session and fail closed on
+a red, unknown, mismatched or ejected source. Without the flags it stays an
+explicit host-side step, so a source change is not detected. The A8 test proves
+that *once recorded* the red state blocks export, publish and approval
+verification, and the publish tests prove the automatic hook blocks before the
+graph.
 
 | # | Criterion | Automated test | Mode |
 | --- | --- | --- | --- |
