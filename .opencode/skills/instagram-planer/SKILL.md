@@ -129,7 +129,8 @@ All paths are under the base URL above.
 | POST | `/api/v1/archive/matching` | `archive:propose` |
 | POST | `/api/v1/archive/sync` | `archive:sync` |
 
-Human-only (no agent capability): `PATCH /api/v1/drafts/:id`,
+Human-only (no agent capability): `POST /api/v1/drafts` (create, UI form),
+`PATCH /api/v1/drafts/:id`,
 `POST /api/v1/drafts/:id/reorder`, `PATCH|DELETE /api/v1/drafts/:id/images/:asset`,
 `POST /api/v1/drafts/:id/people`, `PATCH /api/v1/people/:id/confirm`,
 `DELETE /api/v1/people/:id`, `POST /api/v1/suggestions/:id/accept|discard`,

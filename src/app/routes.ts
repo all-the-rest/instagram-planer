@@ -6,10 +6,10 @@ import { operatorOverview } from "../approval/stop-all.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import type { AppConfig } from "../core/config.ts";
 import { localToUtc } from "../core/time.ts";
-import type { Repository } from "../store/repository.ts";
-import { acceptSuggestion } from "../editor/workspace.ts";
+import type { Draft, Repository } from "../store/repository.ts";
+import { acceptSuggestion, startDraft } from "../editor/workspace.ts";
 import { hasConsent } from "../policy/consent.ts";
-import { containsHandle } from "../policy/gate.ts";
+import { assertYellowHandleAllowed } from "../policy/gate.ts";
 import { computeCoverage, type CoverageDefinition } from "../archive/coverage.ts";
 import { generateIdeas, ideaArticlesFromArchive, loadIdeaDecisions } from "../archive/ideas.ts";
 import { runMatching } from "../archive/matching.ts";
@@ -252,6 +252,67 @@ function draftHasYellow(repo: Repository, draftId: string): boolean {
 const routes: Route[] = [
   // ------------------------------------------------------------------ drafts
   {
+    // Human-only: a draft is a real action, never an agent capability. The
+    // body is small on purpose; the trusted asset register decides policy.
+    method: "POST",
+    pattern: /^\/api\/v1\/drafts$/,
+    handler: async ({ req, res, api }) => {
+      const body = await readJson(req);
+      const format = body["format"];
+      if (typeof format !== "string" || !FORMATS.has(format)) {
+        throw new AppError(ERROR_CODES.validation, `unknown format: ${String(format)}`);
+      }
+      const assetIds = body["assetIds"];
+      if (!Array.isArray(assetIds) || assetIds.length === 0 ||
+          !assetIds.every((id): id is string => typeof id === "string" && id.trim() !== "")) {
+        throw new AppError(ERROR_CODES.validation, "assetIds must be a non-empty list of asset IDs");
+      }
+      if (new Set(assetIds).size !== assetIds.length) {
+        throw new AppError(ERROR_CODES.validation, "assetIds must not contain duplicates");
+      }
+      if (body["caption"] !== undefined && typeof body["caption"] !== "string") {
+        throw new AppError(ERROR_CODES.validation, "caption must be a string");
+      }
+      const caption = typeof body["caption"] === "string" ? body["caption"] : "";
+
+      const rawAccount = body["accountId"];
+      let accountId: string | null = null;
+      if (rawAccount !== undefined && rawAccount !== null && rawAccount !== "") {
+        if (typeof rawAccount !== "string") throw new AppError(ERROR_CODES.validation, "accountId must be a string");
+        accountId = rawAccount;
+        api.repo.getAccount(accountId); // unknown account -> 404, never a silent default
+      }
+      const sourceRef = typeof body["sourceRef"] === "string" && body["sourceRef"] !== "" ? body["sourceRef"] : null;
+      if (sourceRef !== null && !api.repo.hasArticle(sourceRef)) {
+        throw new AppError(ERROR_CODES.notFound, "series not found");
+      }
+
+      // Classification comes from the trusted checker. Red/unknown may never
+      // start a draft; yellow may, but its post-wide handle rule applies here.
+      const assets = assetIds.map((id) => api.repo.getAsset(id));
+      const blocked = assets.filter((asset) => asset.classification === "red" || asset.classification === "unknown");
+      if (blocked.length > 0) {
+        throw new AppError(ERROR_CODES.policy, "red or unknown assets cannot start a draft", {
+          assetIds: blocked.map((asset) => asset.id),
+        });
+      }
+      assertYellowHandleAllowed(assets.some((asset) => asset.classification === "yellow"), [
+        { value: caption, field: "caption" },
+      ]);
+
+      const draft = startDraft(api.repo, {
+        format: format as Draft["format"],
+        assetIds,
+        sourceKind: sourceRef === null ? "manual" : "article",
+        ...(sourceRef === null ? {} : { sourceRef }),
+        caption,
+        ...(accountId === null ? {} : { accountId }),
+        revision: 0,
+      });
+      sendJson(res, 201, draftProjection(api.repo, draft.id), { etag: `"${draft.revision}"` });
+    },
+  },
+  {
     method: "GET",
     pattern: /^\/api\/v1\/drafts$/,
     agent: ["draft:read"],
@@ -289,9 +350,7 @@ const routes: Route[] = [
       const patch: Record<string, string> = {};
       if (body["caption"] !== undefined) {
         if (typeof body["caption"] !== "string") throw new AppError(ERROR_CODES.validation, "caption must be a string");
-        if (draftHasYellow(api.repo, id) && containsHandle(body["caption"])) {
-          throw new AppError(ERROR_CODES.policy, "yellow post must not mention a handle");
-        }
+        assertYellowHandleAllowed(draftHasYellow(api.repo, id), [{ value: body["caption"], field: "caption" }]);
         patch["caption"] = body["caption"];
       }
       if (body["format"] !== undefined) {
@@ -488,9 +547,7 @@ const routes: Route[] = [
       const fields: { altText?: string; cropJson?: string } = {};
       if (body["altText"] !== undefined) {
         if (typeof body["altText"] !== "string") throw new AppError(ERROR_CODES.validation, "altText must be a string");
-        if (draftHasYellow(api.repo, draftId) && containsHandle(body["altText"])) {
-          throw new AppError(ERROR_CODES.policy, "yellow post must not mention a handle in alt text");
-        }
+        assertYellowHandleAllowed(draftHasYellow(api.repo, draftId), [{ value: body["altText"], field: "alt text" }]);
         fields.altText = body["altText"];
       }
       if (body["cropJson"] !== undefined) {

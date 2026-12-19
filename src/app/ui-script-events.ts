@@ -172,7 +172,7 @@ export const EVENTS = `
       api("/api/v1/archive/links"),
     ]);
     state.ideas = ideas.ideas;
-    state.archiveLinks = links.links;
+    state.archiveLinks = links.links; renderNewDraftForm();
     renderArchive();
     renderSeries();
     renderPickBar();

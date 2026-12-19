@@ -208,8 +208,8 @@ function seed(images: ReadonlyMap<string, Buffer>): Fixture {
   // Verified photo links give the Jubiläum card a real local preview and show
   // that more shots than posts are available; other series use the honest
   // placeholder (no linked image data).
-  repo.upsertLink({ kind: "photo_media", articleId: "art_jub", assetId: "as_000000000001", mediaId: "ig_1001", status: "confirmed", evidence: "visual", evidenceLevel: 3 });
-  repo.upsertLink({ kind: "photo_media", articleId: "art_jub", assetId: "as_000000000002", mediaId: "ig_1003", status: "confirmed", evidence: "visual", evidenceLevel: 3 });
+  repo.upsertLink({ kind: "photo_media", articleId: null, assetId: "as_000000000001", mediaId: "ig_1001", status: "confirmed", evidence: "visual", evidenceLevel: 3 });
+  repo.upsertLink({ kind: "photo_media", articleId: null, assetId: "as_000000000002", mediaId: "ig_1001", status: "confirmed", evidence: "visual", evidenceLevel: 3 });
   repo.upsertSyncState({ source: "instagram", accountId: "acc_main", lastSuccessAt: "2026-03-10T00:00:00.000Z", status: "success", warnings: [] });
 
   return {
@@ -310,7 +310,7 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   assert.match(await page.locator("#draft-gallery .gallery-card .account-tag").first().innerText(), /@/u, "gallery card shows target account");
   assert.match(await page.locator("#hero h2").innerText(), /\w/u, "hero shows a working title");
   assert.match(await page.locator("#hero .hero-cta").innerText(), /Weiterarbeiten/u, "hero has a single clear main action");
-  assert.equal(await page.locator("#agent-inline .agent-task").count(), 4, "home shows the inline agent tasks");
+  assert.equal(await page.locator("#agent-inline .agent-task").count(), 4, "home shows the inline agent tasks"); assert.equal(await page.locator("#new-draft-toggle").count(), 1, "gallery has a real create entry");
   assert.match(await page.locator("#agent-inline .agent-inline-head strong").innerText(), /Mit deinem Agenten arbeiten/u);
   const homePrompt = await page.locator("#agent-inline .agent-task-prompt").first().innerText();
   assert.match(homePrompt, /Prüfe meine Entwürfe/u, "no draft open uses the general task");
@@ -434,7 +434,7 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   assert.equal(await page.locator("#inspector .mini-preview").count(), 0, "proposed caption is not repeated three times");
 
   await page.locator("#tab-archive").click();
-  await page.locator("#series-grid .series-card").first().waitFor();
+  await page.locator("#series-grid .series-card").first().waitFor(); assert.ok(await page.locator("#series-grid [data-series-draft]").count() > 0, "series card can start a draft");
   await shoot(page, "10-archiv-serien.png");
   assert.match(await page.locator("#series-grid").innerText(), /Kein Treffer im geprüften Bereich/u, "coverage reason must be German");
   await page.locator("#series-filter").selectOption("unclear");
@@ -525,6 +525,7 @@ async function capture(page: Page, baseUrl: string): Promise<void> {
   await page.locator("#hero .hero-cta").waitFor();
   assert.equal(await page.evaluate("document.activeElement?.id"), "gallery-heading", "back returns focus to the gallery");
   assert.match(await page.locator('#draft-gallery .gallery-card[data-draft="dr_green"]').innerText(), /Kurzer Test-Caption/u, "card title follows the saved caption");
+  await (await import("./draft-flow-check.ts")).verifyDraftFlow(page);
 }
 
 /** Minimal world: one connected account, no drafts at all. */
@@ -555,12 +556,11 @@ async function main(browser: Browser): Promise<void> {
     fixture.close();
   }
 
-  const emptyFixture = seedEmpty();
-  const emptyServer = await startAppServer({ config: emptyFixture.config, repo: emptyFixture.repo, sessionToken: SESSION });
+  const emptyFixture = seedEmpty(); const emptyServer = await startAppServer({ config: emptyFixture.config, repo: emptyFixture.repo, sessionToken: SESSION });
   try {
     await page.goto(emptyServer.url);
     await page.addStyleTag({ content: ".topbar, .account-panel, .global-hint, .decision-panel, .operator-panel, .action-bar { position: static !important; }" });
-    await page.locator("#draft-gallery .gallery-empty strong").waitFor();
+    await page.locator("#draft-gallery .gallery-empty strong").waitFor(); assert.equal(await page.locator("#new-draft-toggle").count(), 1, "empty gallery can still create");
     await shoot(page, "13-leere-galerie.png");
     assert.match(await page.locator("#draft-gallery .gallery-empty").innerText(), /Noch keine Entwürfe/u);
     assert.equal(await page.locator("#draft-gallery .gallery-card").count(), 0);

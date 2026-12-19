@@ -1,10 +1,10 @@
 # User flows – connection status, draft creation and agent control
 
-**Status:** Teilweise umgesetzt (Konto-Chip, Agenten-Panel) · Anlage- und Login-Route: Empfehlung, nicht implementiert (#35, #36)
+**Status:** Teilweise umgesetzt (Konto-Chip, Agenten-Panel, Entwurfsanlage #35) · Login-Route: Empfehlung, nicht implementiert (#36)
 
 Basis: the current routes in
-`src/app/routes.ts` (no account/login route, no draft-create route) and the
-running app.
+`src/app/routes.ts` (no account/login route; draft-create route added in #35)
+and the running app.
 
 ## Actors
 
@@ -39,18 +39,17 @@ instruct. A real "Mit Instagram anmelden" button needs a new server route
 
 ## F1 – Create a draft
 
-**Today:** `POST /api/v1/drafts` does not exist. Drafts are created by the
-agent (or CLI) path; the web UI can only edit existing drafts.
+**Implemented (#35):** `POST /api/v1/drafts` is a human-session route;
+`{ format, accountId?, caption?, assetIds, sourceRef? }` returns a revision-0
+draft. Red/unknown assets are rejected, yellow assets keep the post-wide handle
+rule. The gallery has a `Neuer Entwurf` form (format, caption, account, media
+checkboxes plus manual asset IDs) and archive series cards offer
+`Aus Serie Entwurf erstellen`. Draft creation stays a human action; the agent
+still only reads and proposes.
 
-**Proposed:** a `Neuer Entwurf` card at the end of the gallery that opens a
-small sheet:
-
-- "Entwürfe entstehen heute über den Agenten oder die CLI."
-- A copyable example prompt for the agent:
-  `Erstelle einen Entwurf aus den Bildern <IDs> mit Caption …`
-- `Skill-Anleitung kopieren` (see F2).
-- Later, once a create route exists: a real form (caption, account, media
-  picker) and a `Serie → Entwurf` jump from the archive.
+**Known gap:** without a dedicated asset-list route the picker only shows
+confirmed archive photo links and images already used in drafts; other asset
+IDs can be pasted into the manual field.
 
 ## F2 – Control with an agent (Hex pattern)
 
@@ -77,7 +76,8 @@ what is open and who acts (human or agent).
 ## F4 – Archive
 
 Archive → ideas first → series cards with filters → `Serie merken` /
-`IDs kopieren` → the agent creates the draft (F1/F2).
+`IDs kopieren` → `Aus Serie Entwurf erstellen` links the draft to the series
+(F1). The agent may still propose archive links only (F2).
 
 ## F5 – Login, logout, expiry
 
@@ -90,7 +90,7 @@ Archive → ideas first → series cards with filters → `Serie merken` /
 
 | Gap | Unlocks | Risk |
 | --- | --- | --- |
-| `POST /api/v1/drafts` | "Neuer Entwurf", "Serie → Entwurf" | low, no credentials |
+| ~~`POST /api/v1/drafts`~~ | done in #35: "Neuer Entwurf", "Serie → Entwurf" | low, human session only |
 | Account/login route | Instagram login/logout from the UI | high, OAuth + secrets |
 
 Both belong in separate issues; until then the UI must instruct honestly
@@ -112,9 +112,9 @@ rare setup; creating a draft is a core task.
 - **Per draft:** the target account belongs on the gallery card, in the image
   stage and prominently in the release summary; changing it must be explicit
   and invalidate approvals.
-- **F1 is the blocker (P1):** a real draft-creation route and form, from the
-  gallery and from the archive. Until then, label honestly ("Entwurf über CLI
-  erstellen"), never a fake "Neuer Entwurf" button.
+- **F1 war der Blocker (P1)** – historischer Astra-Bullet vom 2026-12-18: damals
+  fehlte die Anlage-Route. Sie ist jetzt in #35 umgesetzt (Galerie-Formular und
+  Serien-Shortcut), einschließlich der ehrlichen Beschriftung.
 - **F2:** a dedicated, always reachable agent panel that separates setup from
   daily example prompts. "Installationsanleitung kopieren" instead of "Skill
   installieren" while the button installs nothing. The agent contract cannot

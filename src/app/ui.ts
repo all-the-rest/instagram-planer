@@ -60,6 +60,7 @@ ${STYLES}
     <section id="agent-inline" class="agent-inline" aria-label="Mit deinem Agenten arbeiten"></section>
     <section id="gallery-section" class="gallery-section" aria-labelledby="gallery-heading">
       <div class="gallery-head"><h2 id="gallery-heading" tabindex="-1">Laufende Arbeiten</h2><span id="gallery-count" class="muted"></span></div>
+      <div id="new-draft-host"></div>
       <div id="draft-gallery" class="draft-gallery"><div class="gallery-empty muted">Entwürfe werden geladen …</div></div>
     </section>
     <section id="draft-editor" class="editor hidden" aria-label="Geöffneter Entwurf"></section>
