@@ -253,12 +253,20 @@ test("non-public feed targets and redirects are refused", async () => {
 });
 
 test("hostile feed input stays linear", () => {
-  // Unclosed CDATA, items and script tags used to rescan to the end for every
-  // opener (quadratic). 300 KB must parse in milliseconds, not tens of seconds.
+  // Unclosed CDATA, items, scripts and title tags used to rescan to the end for
+  // every opener (quadratic). 300 KB must parse in milliseconds, not minutes.
   const hostile = `<rss><channel>${"<![CDATA[".repeat(30_000)}${"<item>".repeat(20_000)}${"<script>".repeat(20_000)}</channel></rss>`;
   const started = performance.now();
   const feed = parseWebsiteFeed(hostile);
   const elapsed = performance.now() - started;
   assert.equal(feed.posts.length, 0);
   assert.ok(elapsed < 5_000, `parsing took ${Math.round(elapsed)} ms`);
+
+  // Repeated unclosed <title> in the channel and in an item: each tag lookup
+  // must stop at the next close tag instead of rescanning the whole input.
+  const titles = `<rss><channel>${"<title>".repeat(25_000)}</channel><channel><item>${"<title>".repeat(25_000)}</item></channel></rss>`;
+  const startedTitles = performance.now();
+  parseWebsiteFeed(titles);
+  const elapsedTitles = performance.now() - startedTitles;
+  assert.ok(elapsedTitles < 5_000, `title parsing took ${Math.round(elapsedTitles)} ms`);
 });

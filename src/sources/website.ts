@@ -110,9 +110,26 @@ function stripMarkup(value: string): string {
 }
 
 function tagText(block: string, names: readonly string[]): string | null {
+  const lower = block.toLowerCase();
   for (const name of names) {
-    const match = new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, "iu").exec(block);
-    if (match) return match[1] ?? "";
+    const lowerName = name.toLowerCase();
+    const open = `<${lowerName}`;
+    const close = `</${lowerName}>`;
+    let index = 0;
+    for (;;) {
+      const start = lower.indexOf(open, index);
+      if (start === -1) break;
+      const after = lower[start + open.length] ?? "";
+      if (after !== ">" && !/\s/u.test(after)) {
+        index = start + open.length;
+        continue;
+      }
+      const openEnd = block.indexOf(">", start);
+      if (openEnd === -1) break;
+      const end = lower.indexOf(close, openEnd + 1);
+      if (end === -1) break;
+      return block.slice(openEnd + 1, end);
+    }
   }
   return null;
 }
@@ -235,11 +252,30 @@ function blocksOf(xml: string, tag: string): string[] {
   }
 }
 
+/** First `tag` text inside the first `container` block, scanned linearly. */
+function containerTagText(xml: string, container: string, tag: string): string | null {
+  const lower = xml.toLowerCase();
+  const open = `<${container}`;
+  let start = lower.indexOf(open);
+  // The old regex required `\b`: `<channels>` or `<feedburner:…>` is not the
+  // real container and must not shadow it.
+  while (start !== -1) {
+    const after = lower[start + open.length] ?? "";
+    if (after === ">" || /\s/u.test(after)) break;
+    start = lower.indexOf(open, start + open.length);
+  }
+  if (start === -1) return null;
+  const openEnd = xml.indexOf(">", start);
+  if (openEnd === -1) return null;
+  const end = lower.indexOf(`</${container}>`, openEnd + 1);
+  const block = end === -1 ? xml.slice(openEnd + 1) : xml.slice(openEnd + 1, end);
+  return tagText(block, [tag]);
+}
+
 /** Parse RSS 2.0 / RSS 1.0 / Atom. Unknown markup yields an empty feed. */
 export function parseWebsiteFeed(xml: string, baseUrl?: string): WebsiteFeed {
-  const titleMatch = /<channel\b[^>]*>[\s\S]*?<title(?:\s[^>]*)?>([\s\S]*?)<\/title>/iu.exec(xml)
-    ?? /<feed\b[^>]*>[\s\S]*?<title(?:\s[^>]*)?>([\s\S]*?)<\/title>/iu.exec(xml);
-  const title = titleMatch ? stripMarkup(titleMatch[1] ?? "") || null : null;
+  const rawTitle = containerTagText(xml, "channel", "title") ?? containerTagText(xml, "feed", "title");
+  const title = rawTitle === null ? null : stripMarkup(rawTitle) || null;
   const blocks = [...blocksOf(xml, "item"), ...blocksOf(xml, "entry")];
   const posts: WebsitePost[] = [];
   const seen = new Set<string>();
