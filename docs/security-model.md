@@ -299,6 +299,19 @@ GitHub Issues.
   keychain explicitly, and a lock produces a `locked` state with
   "keychain locked: unlock or reconnect" instead of a silent publish-time
   failure. The unlock/reconnect remains a user action on the Mac.
+- **Non-macOS hosts (#69, first slice):** with `IGPLAN_TOKEN_KEY_FILE`, a
+  32-byte operator-managed master key outside the data directory enables
+  `EncryptedFileTokenStore`: one file per account named
+  `token-<sha256(accountId)>.json`, AES-256-GCM with a fresh 12-byte nonce and
+  16-byte tag per write, the account id as AAD, 0600 in the 0700 data
+  directory and an atomic temporary-file rename. A missing/short key, unknown envelope version, wrong key or a
+  flipped ciphertext/tag byte all become the same constant `unavailable`
+  error - no plaintext fallback and no automatic key generation. Honest
+  limit: this protects tokens at rest (stolen disk, backup, copied file) and
+  binds a token file to its account; it is not a boundary against code
+  execution in the app process, which can read the key file and the
+  decrypted token in memory. Without the variable the store stays
+  `unsupported`.
 
 ### Stop control
 
