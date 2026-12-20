@@ -11,9 +11,11 @@ private filenames, paths or tokens appear here.
 
 ## 1. Prerequisites and setup
 
-- **macOS** is the target platform: Keychain token storage, `launchd` and the
-  sandbox proof are Mac-specific. Other hosts fail closed for token storage
-  (`unsupported`).
+- **macOS** is the primary platform: Keychain token storage, `launchd` and the
+  sandbox proof are Mac-specific. On other hosts (for example a Linux VPS),
+  token storage works only with the encrypted file store: set
+  `IGPLAN_TOKEN_KEY_FILE` to a 32-byte key file outside the data directory.
+  Without it the token store fails closed (`unsupported`).
 - **Node >= 24** and **pnpm**. No external image tools (ImageMagick, ExifTool,
   RAW converters) are required by the core: JPEG inspection, metadata stripping
   and sanitized derivatives are built in. A private export-profile checker or
@@ -41,15 +43,19 @@ private filenames, paths or tokens appear here.
   | `previews/`, `exports/` | Generated preview images; ordered manual-post bundles. |
   | `staging/`, `scheduler.lock` | Per-job temporary exports and the scheduler lock. |
   | `keys/` | Local Ed25519 approval key (0700 dir, 0600 private key). |
+  | `token-<sha256>.json` | One encrypted token file per account, only with `IGPLAN_TOKEN_KEY_FILE` on non-macOS hosts (AES-256-GCM, 0600 in the 0700 data directory). The key file itself lives outside this directory. |
 
 - **Backup / restore / delete.** Stop `serve` and the LaunchAgent first, then
   copy the whole data directory (e.g. with `cp -a` or `tar`) to a private
   location. For a consistent copy while the app is running, use SQLite's
   `VACUUM INTO` (the library helper is `backupDatabase` in `src/store/db.ts`)
-  and copy `media/` separately. Restore by copying the directory back with the
-  same ownership and 0700 modes; verify with `pnpm cli status` and
-  `pnpm cli check --offline`. To delete everything: remove the data directory
-  (including `keys/`) and each Keychain item via
+  and copy `media/` separately. The token key file is deliberately **not** in
+  the data directory: back it up separately (or accept that encrypted token
+  files become unreadable and accounts must reconnect). Restore by copying the
+  directory back with the same ownership and 0700 modes; verify with
+  `pnpm cli status` and `pnpm cli check --offline`. To delete everything:
+  remove the data directory (including `keys/` and encrypted token files) and
+  each Keychain item via
   `security delete-generic-password -a <accountId> -s com.all-the-rest.instagram-planer`.
   `igplan consent revoke` only removes consent grants; it does not delete data.
   Deletion is irreversible and never touches originals on your source volumes.
@@ -326,7 +332,7 @@ stay terminal Mac actions.
 
 Token states: `ok`, `expiring_soon` (refresh < 7 days before expiry), `expired`,
 `revoked`, `missing`, `locked` (unlock or reconnect). The store state is
-`available`, `locked` or `unsupported` (non-macOS). Tokens are generic Keychain
+`available`, `locked` or `unsupported`. Tokens are generic Keychain
 passwords under service `com.all-the-rest.instagram-planer`, one item per
 account id; non-secret metadata is in the SQLite settings store. **Instagram
 Login** (Graph Instagram) can refresh long-lived tokens with
@@ -334,6 +340,22 @@ Login** (Graph Instagram) can refresh long-lived tokens with
 **Unified Login / BISU** (Graph Facebook) token lifetime is managed through
 Meta's token API and is never refreshed by this tool. Do not mix tokens or
 login paths. Known limitation: headless `security add-generic-password -w` briefly exposes the secret in the process list; `-A` is never used.
+
+On non-macOS hosts (for example the Linux VPS) the store is `available` only
+when `IGPLAN_TOKEN_KEY_FILE` points at a readable 32-byte key file outside the
+data directory; otherwise it stays `unsupported` (fail closed). Create the key
+once and keep it private:
+
+```sh
+umask 077; head -c 32 /dev/urandom > ~/.config/instagram-planer/token.key
+IGPLAN_TOKEN_KEY_FILE=~/.config/instagram-planer/token.key pnpm cli accounts status
+```
+
+Each account token is an AES-256-GCM file named `token-<sha256(accountId)>.json`
+(0600 in the 0700 data directory); the account id is authenticated, so a
+copied token file does not decrypt for another account. There is no plaintext
+fallback and the key is never generated automatically - losing it means
+reconnecting the accounts.
 
 ## 7. Rights (`rights set|import|confirm|reject`)
 
@@ -383,6 +405,10 @@ stderr are `<code>: <message>`; API errors are
 | Symptom | What to do |
 | --- | --- |
 | `keychain locked: unlock or reconnect` | Unlock the login Keychain on the Mac, then `accounts refresh`/reconnect. A LaunchAgent may start locked; the run is skipped, never silently published. |
+| Token store `unsupported` on non-macOS | `IGPLAN_TOKEN_KEY_FILE` is unset or unreadable. Point it at a 32-byte key file outside the data directory; without it the CLI fails closed. |
+| `token key file is missing, unreadable or not exactly 32 bytes` | Restore the key file or create a new one (`umask 077; head -c 32 /dev/urandom > token.key`) and reconnect the accounts. The key is never generated automatically. |
+| `stored token could not be decrypted; reconnect the account or restore the token key` | Key and token file do not match (wrong or rotated key, tampered or copied file). Restore the original key or reconnect the account; there is no plaintext fallback. |
+| `token key file must not live inside the token directory` | Move the key out of the data directory - a backup of the data must not contain its own decryption key. |
 | `expired` / `revoked` token | Run `accounts refresh <id>` where supported; revoked or expired needs a fresh `accounts connect` and `link_meta_account` consent. Instagram Login refresh only for ≥24h old unexpired tokens; BISU is not refreshed here. |
 | Tunnel/Meta failure | No fallback service is used. Keep the draft/export/job intact, check logs and `status`; re-consent with `start_tunnel` / `first_external_transfer` if revoked; remove only this tool's profile with `tunnel remove-profile`. A leaked image URL exposes at most the current job's images; a leaked OAuth redirect URI exposes no token (the code exchange needs the app secret). |
 | Missed schedule | Late beyond tolerance is terminal `missed`; `status` shows it under *Aufmerksamkeit nötig*. The old approval is detached — create a new draft revision/approval/job. |

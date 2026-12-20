@@ -20,6 +20,10 @@
 import { execFile } from "node:child_process";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import type { LoginMethod } from "./oauth.ts";
+import { EncryptedFileTokenStore } from "./token-store-file.ts";
+
+export { EncryptedFileTokenStore };
+export type { EncryptedFileTokenStoreOptions } from "./token-store-file.ts";
 
 export interface StoredToken {
   accessToken: string;
@@ -224,7 +228,7 @@ export class MemoryTokenStore implements TokenStore {
 }
 
 export const UNSUPPORTED_TOKEN_STORE_MESSAGE =
-  "secure token storage requires macOS Keychain (issue #9); use --token-store memory only in tests";
+  "secure token storage requires macOS Keychain or IGPLAN_TOKEN_KEY_FILE (encrypted file store); use --token-store memory only in tests";
 
 /** Non-macOS host: fail closed instead of writing a token somewhere unsafe. */
 export class UnsupportedTokenStore implements TokenStore {
@@ -251,12 +255,30 @@ export class UnsupportedTokenStore implements TokenStore {
 
 export type TokenStoreKind = "auto" | "memory" | "unsupported";
 
-/** Production selection: darwin -> Keychain, everything else -> fail closed. */
+export interface TokenStoreOptions {
+  /** Test seam for the Keychain commands. */
+  exec?: SecurityExec;
+  /**
+   * Platform-neutral encrypted file store (#69) for non-macOS hosts. The
+   * directory is the private data directory; the key file is operator-managed
+   * and must live outside it.
+   */
+  encryptedFile?: { directory: string; keyFile: string };
+  /** Test seam; production uses process.platform. */
+  platform?: NodeJS.Platform;
+}
+
+/**
+ * Production selection: darwin -> Keychain; elsewhere the encrypted file store
+ * when configured, otherwise fail closed. Memory stays test-only.
+ */
 export function createTokenStore(
   kind: TokenStoreKind = "auto",
-  options: { exec?: SecurityExec } = {},
+  options: TokenStoreOptions = {},
 ): TokenStore {
   if (kind === "memory") return new MemoryTokenStore();
   if (kind === "unsupported") return new UnsupportedTokenStore();
-  return process.platform === "darwin" ? new MacKeychainTokenStore(options) : new UnsupportedTokenStore();
+  if ((options.platform ?? process.platform) === "darwin") return new MacKeychainTokenStore(options);
+  if (options.encryptedFile !== undefined) return new EncryptedFileTokenStore(options.encryptedFile);
+  return new UnsupportedTokenStore();
 }

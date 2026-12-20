@@ -37,7 +37,7 @@ import {
   LOGIN_METHODS,
   type LoginMethod,
 } from "./accounts/oauth.ts";
-import { createTokenStore, MemoryTokenStore, UNSUPPORTED_TOKEN_STORE_MESSAGE, type TokenStore } from "./accounts/token-store.ts";
+import { createTokenStore, MemoryTokenStore, UNSUPPORTED_TOKEN_STORE_MESSAGE, type TokenStore, type TokenStoreOptions } from "./accounts/token-store.ts";
 import type { ExportProfile } from "./policy/contract.ts";
 import { ingestFile, revalidateAsset, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
@@ -304,8 +304,19 @@ async function askInteractive(question: string): Promise<boolean> {
   }
 }
 
+/**
+ * Non-macOS hosts use the encrypted file store only when the operator sets
+ * IGPLAN_TOKEN_KEY_FILE (the key must live outside the data directory); without
+ * it the store stays fail-closed. macOS keeps the Keychain.
+ */
+function tokenStoreOptions(dataDir: string): TokenStoreOptions {
+  const keyFile = process.env["IGPLAN_TOKEN_KEY_FILE"];
+  if (keyFile === undefined || keyFile === "") return {};
+  return { encryptedFile: { directory: dataDir, keyFile } };
+}
+
 /** Default: darwin Keychain, fail closed elsewhere. Memory is test-only. */
-function cliTokenStore(args: ParsedArgs): TokenStore {
+function cliTokenStore(args: ParsedArgs, dataDir: string): TokenStore {
   const kind = stringFlag(args, "token-store") ?? "auto";
   if (kind === "memory") {
     if (process.env["IGPLAN_ALLOW_MEMORY_TOKENS"] !== "1") {
@@ -314,7 +325,7 @@ function cliTokenStore(args: ParsedArgs): TokenStore {
     return new MemoryTokenStore();
   }
   if (kind !== "auto") throw new AppError(ERROR_CODES.usage, "--token-store must be auto or memory");
-  return createTokenStore("auto");
+  return createTokenStore("auto", tokenStoreOptions(dataDir));
 }
 
 /** Opt-in reverse-proxy access (#51). No flag/env = the loopback-only default. */
@@ -395,7 +406,7 @@ async function main(argv: string[]): Promise<number> {
         config,
         repo,
         agentTokens,
-        tokenStore: createTokenStore("auto"),
+        tokenStore: createTokenStore("auto", tokenStoreOptions(config.dataDir)),
         ...(oauth === undefined ? {} : { oauth }),
         ...(access === undefined ? {} : { access }),
         ...(upload === undefined ? {} : { upload }),
@@ -668,7 +679,7 @@ async function main(argv: string[]): Promise<number> {
             ask: askInteractive,
           });
         }
-        const tokenStore = cliTokenStore(args);
+        const tokenStore = cliTokenStore(args, config.dataDir);
         if (await tokenStore.status() === "unsupported") {
           throw new AppError(ERROR_CODES.unavailable, UNSUPPORTED_TOKEN_STORE_MESSAGE);
         }

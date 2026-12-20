@@ -66,6 +66,14 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Encrypted token file store for non-macOS hosts (#69, first slice)**:
+  `IGPLAN_TOKEN_KEY_FILE` points at a 32-byte master key outside the data
+  directory; on Linux the CLI and `serve` then store each account token as an
+  AES-256-GCM file (fresh nonce/tag per write, account id as AAD, sha256 file
+  name, 0600 in a 0700 directory, atomic tmp+rename) instead of failing closed.
+  Without the variable the store stays `unsupported`; macOS keeps the Keychain.
+  Missing or short keys, wrong keys and tampered files fail closed with
+  constant errors - no plaintext fallback and no automatic key generation.
 - **Authenticated image upload from another device (#52)**: `POST
   /api/v1/assets/upload` on `serve` (enabled with `--profile <export-profile>`
   or `IGPLAN_EXPORT_PROFILE`) streams one JPEG (max 8 MiB) into a private
