@@ -413,6 +413,32 @@ CREATE INDEX draft_proposals_status_idx ON draft_proposals(status, created_at);
 CREATE INDEX draft_proposals_agent_idx ON draft_proposals(agent_id, created_at);
 `;
 
+/**
+ * Website source snapshots (#56). One row per external post, keyed by the
+ * canonical URL (or the feed guid when no URL exists), so a re-fetch updates
+ * instead of duplicating. `proposal_id` remembers the one proposal this post
+ * ever produced; `content_hash` detects edits.
+ */
+const V7 = `
+CREATE TABLE source_snapshots (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  canonical_url TEXT,
+  title TEXT NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  media_urls_json TEXT NOT NULL DEFAULT '[]',
+  content_hash TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new','unchanged','changed')),
+  proposal_id TEXT REFERENCES draft_proposals(id),
+  first_seen_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (source, external_id)
+);
+CREATE INDEX source_snapshots_state_idx ON source_snapshots(source, state);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
   {
@@ -430,4 +456,5 @@ export const MIGRATIONS: Migration[] = [
     skipIfColumn: { table: "publish_targets", name: "steps_json" },
   },
   { version: 6, name: "draft_proposals", sql: V6 },
+  { version: 7, name: "source_snapshots", sql: V7 },
 ];

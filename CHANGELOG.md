@@ -70,6 +70,15 @@ All notable changes to this project are documented here. Format based on
   only then does a draft exist. Approval, scheduling a publish job and
   publishing remain human Mac actions; policy is re-checked at confirmation,
   and open proposals plus the per-minute rate are bounded per token.
+- **Website posts as a draft-proposal source (#56)**: `igplan sources fetch
+  --url <feed>` reads a public RSS/Atom feed (timeout, size cap, robots.txt,
+  no credentials), normalizes title, text and referenced media URLs into
+  `source_snapshots` (stable key: canonical URL, else guid) and feeds the #55
+  proposal inbox. A re-fetch updates instead of duplicating; an unchanged post
+  is never proposed twice and an edited post updates the same open proposal.
+  A post without locally available archive media is stored with a warning but
+  no proposal, because a media-less proposal could never become a draft.
+  `igplan sources list` shows the stored posts and their proposal state.
 - **Account login and disconnect in the web UI (#36)**: `igplan serve` reads
   `IGPLAN_APP_ID`/`IGPLAN_APP_SECRET` (plus optional
   `IGPLAN_OAUTH_LOGIN_METHOD`, `IGPLAN_OAUTH_REDIRECT_URI`,

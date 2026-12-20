@@ -41,6 +41,8 @@ import type { ExportProfile } from "./policy/contract.ts";
 import { ingestFile, revalidateAsset, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
 import { checkDraftOffline, exportDraft, simulateDraft } from "./export/offline.ts";
+import { fetchWebsiteFeed } from "./sources/website.ts";
+import { listSourceSnapshots, syncWebsiteFeed } from "./sources/website-sync.ts";
 import { openOAuthTunnel, OpenTunnelProvider, type OAuthTunnel } from "./transport/tunnel.ts";
 import { runPublishTarget } from "./publish/target-pipeline.ts";
 import { nextDue, nextDueTarget, runDueJobs } from "./scheduler/run-due.ts";
@@ -103,6 +105,11 @@ Commands
                                    scheduleWarnings)
   archive link-manual --article <id> --media <id>
                                  Link a manual post in the archive (never verified published)
+  sources fetch --url <feed>      Read a website RSS/Atom feed and turn new posts into
+                                  draft proposals (needs local archive media).
+                                  Also IGPLAN_WEBSITE_FEED_URL; --timeout-ms,
+                                  --max-bytes tune the limits
+  sources list                   Show stored website posts and their proposal state
   tunnel remove-profile           Remove this tool's dedicated OpenTunnel profile (never foreign)
   version                        Print the version
   help                           Show this help
@@ -1185,6 +1192,66 @@ async function main(argv: string[]): Promise<number> {
           nextDueTarget: nextDueTarget(repo, new Date()),
           scheduleWarnings: scheduleWarningsForJobs,
         })}\n`);
+      } finally {
+        db.close();
+      }
+      return 0;
+    }
+    case "sources": {
+      const sub = args.positionals[0];
+      if (sub !== "fetch" && sub !== "list") {
+        throw new AppError(ERROR_CODES.usage, "sources requires fetch or list");
+      }
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: sub === "fetch" });
+      if (sub === "list" && !existsSync(config.databasePath)) {
+        throw new AppError(ERROR_CODES.notFound, "no local database yet");
+      }
+      const db = openDatabase(config.databasePath);
+      try {
+        const repo = new Repository(db);
+        if (sub === "list") {
+          const snapshots = listSourceSnapshots(repo);
+          if (json) {
+            process.stdout.write(`${JSON.stringify({ snapshots })}\n`);
+          } else if (snapshots.length === 0) {
+            process.stdout.write("no website posts stored\n");
+          } else {
+            for (const snapshot of snapshots) {
+              process.stdout.write(`${snapshot.state} ${snapshot.externalId} ${snapshot.title} -> ${snapshot.proposalId ?? "-"} (${snapshot.proposalStatus ?? "missing"})\n`);
+            }
+          }
+          return 0;
+        }
+        const url = stringFlag(args, "url") ?? process.env["IGPLAN_WEBSITE_FEED_URL"];
+        if (!url) {
+          throw new AppError(ERROR_CODES.usage, "sources fetch requires --url <feed> (or IGPLAN_WEBSITE_FEED_URL)");
+        }
+        const timeoutRaw = stringFlag(args, "timeout-ms");
+        const maxRaw = stringFlag(args, "max-bytes");
+        const timeoutMs = timeoutRaw === undefined ? undefined : Number(timeoutRaw);
+        const maxBytes = maxRaw === undefined ? undefined : Number(maxRaw);
+        if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+          throw new AppError(ERROR_CODES.usage, "--timeout-ms must be a positive number");
+        }
+        if (maxBytes !== undefined && (!Number.isFinite(maxBytes) || maxBytes <= 0)) {
+          throw new AppError(ERROR_CODES.usage, "--max-bytes must be a positive number");
+        }
+        const feed = await fetchWebsiteFeed({
+          url,
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+          ...(maxBytes === undefined ? {} : { maxBytes }),
+        });
+        const result = syncWebsiteFeed(repo, feed);
+        if (json) {
+          process.stdout.write(`${JSON.stringify(result)}\n`);
+        } else {
+          process.stdout.write(
+            `website: ${result.posts} posts, ${result.created} new, ${result.updated} changed, ` +
+            `${result.unchanged} unchanged, ${result.proposalIds.length} proposal(s)\n`,
+          );
+          for (const warning of result.warnings) process.stdout.write(`warning ${warning}\n`);
+        }
       } finally {
         db.close();
       }

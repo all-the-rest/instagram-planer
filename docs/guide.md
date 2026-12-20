@@ -270,7 +270,20 @@ capability).
    `missed`, `status_unknown`, `failed`, `stopped` and `manual_finish`; a
    `status_unknown` post is never retried automatically.
 
-## 4. Blocking an already scheduled motif
+## 4. Website posts as draft proposals
+
+`pnpm cli sources fetch --url https://example.test/feed.xml` (or
+`IGPLAN_WEBSITE_FEED_URL`) reads a public RSS/Atom feed with polite limits
+(timeout, size cap, robots.txt). Each post is stored once, keyed by its
+canonical URL (or guid), and appears as a proposal when the archive already has
+confirmed media for it. Re-running is safe: unchanged posts are not proposed
+again, an edited post updates its open proposal. A post without local media is
+stored with a warning only - ingest or upload its images first, then fetch
+again. `pnpm cli sources list` shows the stored posts. Proposals are never
+published automatically: you confirm them in the UI, and approval/publishing
+stay terminal Mac actions.
+
+## 5. Blocking an already scheduled motif
 
 1. **Revalidate:** re-ingest the source, run `private list` / `private diagnose`
    and `approval-preview`. A new red/unknown finding removes derivatives and
@@ -293,7 +306,7 @@ capability).
    Stopping a job does not remove the profile, and removing the profile does
    not park jobs. `stop-all` never deletes originals or published posts.
 
-## 5. Accounts
+## 6. Accounts
 
 | Command | Meaning |
 | --- | --- |
@@ -315,7 +328,7 @@ Login** (Graph Instagram) can refresh long-lived tokens with
 Meta's token API and is never refreshed by this tool. Do not mix tokens or
 login paths. Known limitation: headless `security add-generic-password -w` briefly exposes the secret in the process list; `-A` is never used.
 
-## 6. Rights (`rights set|import|confirm|reject`)
+## 7. Rights (`rights set|import|confirm|reject`)
 
 Colour is not permission. Rights are append-only, per asset **and** per
 article/series; only the newest **confirmed** decision counts.
@@ -338,7 +351,7 @@ flag. `approve --rights-unverified` only records that an operator cleared
 *unknown* rights externally; it never overrides a recorded denial,
 restriction, embargo or flag.
 
-## 7. Exit codes and structured errors
+## 8. Exit codes and structured errors
 
 `ERROR_CODES` are stable strings; `EXIT_CODES` are the process exits. Errors on
 stderr are `<code>: <message>`; API errors are
@@ -358,7 +371,7 @@ stderr are `<code>: <message>`; API errors are
 | `unavailable` | 8 | Keychain locked/unsupported, tunnel SDK missing, Graph unavailable. |
 | `unauthorized` | 9 | Missing/invalid session or agent token. |
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Symptom | What to do |
 | --- | --- |
@@ -371,7 +384,7 @@ stderr are `<code>: <message>`; API errors are
 | `conflict: scheduler already running` (exit 5) | Another pass holds `<dataDir>/scheduler.lock`; wait or check `owner.json`. Never run a second trigger; a stale lock is renamed aside after twice the lease. |
 | `policy: operator consent required for …` (exit 6) | `pnpm cli consent grant <action>` or re-run interactively/with `--yes`. An agent cannot grant consent. `run-due` needs `start_tunnel` + `first_external_transfer` when credentials exist. |
 
-## 9. Limitations and consent
+## 10. Limitations and consent
 
 - **Simulated vs real:** all automated acceptance checks use synthetic fixtures
   and mocks — no real credentials, Meta calls, relay traffic or private media

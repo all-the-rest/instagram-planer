@@ -96,19 +96,47 @@ export interface CreateProposalInput {
   sourceRef?: string | null;
   scheduleLocal?: string | null;
   idempotencyKey?: string | null;
+  /**
+   * Agent callers keep the volume limits. The trusted source sync (#56) sets
+   * this to false: it is server-side code, not a capability token, and a feed
+   * with many new posts must not be throttled halfway.
+   */
+  enforceLimits?: boolean;
 }
+
+/**
+ * Content rules shared by creation and in-place updates (#56): the assets must
+ * exist and be usable, and a yellow post must not name a public handle.
+ */
+function validateProposalContent(repo: Repository, assetIds: string[], caption: string): void {
+  const assets = assetIds.map((id) => repo.getAsset(id));
+  const blocked = assets.filter((asset) => asset.classification === "red" || asset.classification === "unknown");
+  if (blocked.length > 0) {
+    throw new AppError(ERROR_CODES.policy, "red or unknown assets cannot be proposed", {
+      assetIds: blocked.map((asset) => asset.id),
+    });
+  }
+  assertYellowHandleAllowed(assets.some((asset) => asset.classification === "yellow"), [
+    { value: caption, field: "caption" },
+  ]);
+}
+
+function assertAssetIdShape(assetIds: string[]): void {
+  if (assetIds.length === 0 || !assetIds.every((id) => typeof id === "string" && id.trim() !== "")) {
+    throw new AppError(ERROR_CODES.validation, "assetIds must be a non-empty list of asset IDs");
+  }
+  if (new Set(assetIds).size !== assetIds.length) {
+    throw new AppError(ERROR_CODES.validation, "assetIds must not contain duplicates");
+  }
+}
+
 
 export function createDraftProposal(repo: Repository, input: CreateProposalInput): DraftProposal {
   if (!(PROPOSAL_FORMATS as readonly string[]).includes(input.format)) {
     throw new AppError(ERROR_CODES.validation, `unknown format: ${input.format}`);
   }
   const format = input.format as ProposalFormat;
-  if (input.assetIds.length === 0 || !input.assetIds.every((id) => typeof id === "string" && id.trim() !== "")) {
-    throw new AppError(ERROR_CODES.validation, "assetIds must be a non-empty list of asset IDs");
-  }
-  if (new Set(input.assetIds).size !== input.assetIds.length) {
-    throw new AppError(ERROR_CODES.validation, "assetIds must not contain duplicates");
-  }
+  assertAssetIdShape(input.assetIds);
   if (input.idempotencyKey != null && input.idempotencyKey.length > 200) {
     throw new AppError(ERROR_CODES.validation, "idempotencyKey is too long");
   }
@@ -129,7 +157,7 @@ export function createDraftProposal(repo: Repository, input: CreateProposalInput
     const open = repo.db
       .prepare("SELECT COUNT(*) AS n FROM draft_proposals WHERE agent_id = ? AND status IN ('open','confirming')")
       .get(input.agentId);
-    if (Number(open?.["n"] ?? 0) >= PROPOSAL_LIMITS.maxOpenPerAgent) {
+    if (input.enforceLimits !== false && Number(open?.["n"] ?? 0) >= PROPOSAL_LIMITS.maxOpenPerAgent) {
       throw new AppError(ERROR_CODES.policy, "too many open draft proposals for this token", {
         maxOpen: PROPOSAL_LIMITS.maxOpenPerAgent,
       });
@@ -138,23 +166,14 @@ export function createDraftProposal(repo: Repository, input: CreateProposalInput
     const recent = repo.db
       .prepare("SELECT COUNT(*) AS n FROM draft_proposals WHERE agent_id = ? AND created_at >= ?")
       .get(input.agentId, since);
-    if (Number(recent?.["n"] ?? 0) >= PROPOSAL_LIMITS.maxPerMinute) {
+    if (input.enforceLimits !== false && Number(recent?.["n"] ?? 0) >= PROPOSAL_LIMITS.maxPerMinute) {
       throw new AppError(ERROR_CODES.policy, "draft proposal rate limit reached", {
         maxPerMinute: PROPOSAL_LIMITS.maxPerMinute,
       });
     }
 
-    const assets = input.assetIds.map((id) => repo.getAsset(id));
-    const blocked = assets.filter((asset) => asset.classification === "red" || asset.classification === "unknown");
-    if (blocked.length > 0) {
-      throw new AppError(ERROR_CODES.policy, "red or unknown assets cannot be proposed", {
-        assetIds: blocked.map((asset) => asset.id),
-      });
-    }
     const caption = input.caption ?? "";
-    assertYellowHandleAllowed(assets.some((asset) => asset.classification === "yellow"), [
-      { value: caption, field: "caption" },
-    ]);
+    validateProposalContent(repo, input.assetIds, caption);
 
     const accountId = input.accountId ?? null;
     if (accountId !== null) repo.getAccount(accountId);
@@ -217,6 +236,34 @@ export function getDraftProposal(repo: Repository, id: string): DraftProposal {
   const row = repo.db.prepare("SELECT * FROM draft_proposals WHERE id = ?").get(id);
   if (!row) throw new AppError(ERROR_CODES.notFound, `draft proposal not found: ${id}`);
   return proposalFrom(row);
+}
+
+export interface UpdateProposalInput {
+  format: string;
+  assetIds: string[];
+  caption: string;
+}
+
+/**
+ * Update a still-open proposal in place after its source changed (#56). Runs
+ * the same content rules as creation; a decided proposal is never rewritten.
+ */
+export function updateOpenDraftProposal(repo: Repository, id: string, input: UpdateProposalInput): DraftProposal {
+  if (!(PROPOSAL_FORMATS as readonly string[]).includes(input.format)) {
+    throw new AppError(ERROR_CODES.validation, `unknown format: ${input.format}`);
+  }
+  assertAssetIdShape(input.assetIds);
+  return repo.transaction(() => {
+    const proposal = getDraftProposal(repo, id);
+    if (proposal.status !== "open" && proposal.status !== "confirming") {
+      throw new AppError(ERROR_CODES.policy, `proposal is already ${proposal.status}`);
+    }
+    validateProposalContent(repo, input.assetIds, input.caption);
+    repo.db
+      .prepare("UPDATE draft_proposals SET format = ?, caption = ?, asset_ids_json = ?, updated_at = ? WHERE id = ?")
+      .run(input.format, input.caption, JSON.stringify(input.assetIds), now(), id);
+    return getDraftProposal(repo, id);
+  });
 }
 
 export function listDraftProposals(repo: Repository, status?: ProposalStatus): DraftProposal[] {

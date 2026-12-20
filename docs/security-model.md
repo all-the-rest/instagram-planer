@@ -162,6 +162,19 @@ GitHub Issues.
 - Limits stated honestly: a fully removed marker in a renamed foreign copy
   cannot always be reconstructed; known provenance keeps the restriction.
 
+### A public website feed
+
+- Feed XML and HTML are untrusted data: they are parsed, never executed; tags
+  are stripped, text is capped, and only http(s) media URLs are kept as
+  references. The fetch has a timeout, a byte cap and a robots.txt check.
+- The fetch uses no Meta credentials and no agent token. It writes snapshots
+  and, only when local archive media already exists, a #55 proposal that a
+  human must still confirm.
+- A post is keyed by its canonical URL (or guid), so a re-fetch updates
+  instead of duplicating and an unchanged post is never proposed twice.
+- Media URLs are references, not downloads: images enter the archive through
+  the normal policy-checked ingest or upload path, never by trusting the site.
+
 ### Yellow/sensitive motifs
 
 - One yellow image makes the whole post sensitive: no person names, handles,
