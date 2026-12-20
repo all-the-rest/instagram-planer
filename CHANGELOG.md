@@ -75,6 +75,24 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Upload-first image flow (#70, first slice)**: uploaded assets now store
+  the sha256 of their sanitized derivative, so `ingest revalidate` can check
+  them: an intact copy stays `unchanged` with its classification, a modified
+  copy is held as `derivative_changed` and a missing one as
+  `derivative_unreadable` - without touching a client path or a mounted
+  volume. A held upload with an intact derivative recovers its last non-hold
+  decision from the private asset history (or is re-evaluated by the policy
+  plugin; a forbidden filename always stays red), and a directory with more
+  than one `.jpg` stays held as ambiguous. Legacy uploads with the old
+  original-bytes hash are repaired once with the human-only
+  `ingest repair-uploads [--dry-run]` (trust-on-first-use, counts only). The
+  upload cap is configurable with `serve --upload-max-bytes <n>` (also
+  `--upload-max-bytes=n`) or `IGPLAN_UPLOAD_MAX_BYTES` (default 8 MiB, an
+  empty env value means unset, invalid values are usage errors) and is
+  re-validated at the request boundary. The UI is installable as a standalone
+  web app via `/manifest.webmanifest` and a small SVG icon; there is
+  deliberately no service worker, so no API response or media is cached on the
+  device.
 - **Encrypted token file store for non-macOS hosts (#69, first slice)**:
   `IGPLAN_TOKEN_KEY_FILE` points at a 32-byte master key outside the data
   directory; on Linux the CLI and `serve` then store each account token as an

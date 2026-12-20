@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { newPrefixedId } from "../core/ids.ts";
-import type { EligibilityPlugin, Classification } from "../policy/contract.ts";
+import { CLASSIFICATION_RANK, type EligibilityDecision, type EligibilityPlugin, type Classification } from "../policy/contract.ts";
 import type { Repository } from "../store/repository.ts";
 import { inspectJpeg, sanitizeJpeg } from "./jpeg.ts";
+import { inspectUploadDerivative, sha256Hex } from "./upload-derivative.ts";
 
 /**
  * Trusted host-side ingest. Files are checked before anything is copied,
@@ -146,6 +147,10 @@ export function ingestFile(options: IngestOptions, request: IngestRequest): Inge
   const assetId = newPrefixedId("as");
   const originalHash = createHash("sha256").update(data).digest("hex");
   const derivativeHash = createHash("sha256").update(sanitized.data).digest("hex");
+  // An upload has no source to re-read later: its only copy is the sanitized
+  // derivative, so the stored hash must describe exactly those bytes. Volume
+  // assets keep the source hash to detect changed source bytes.
+  const contentHash = request.relativePath === null ? derivativeHash : originalHash;
   const assetDir = join(options.mediaDir, assetId);
   const derivativePath = join(assetDir, `${derivativeHash}.jpg`);
 
@@ -165,7 +170,7 @@ export function ingestFile(options: IngestOptions, request: IngestRequest): Inge
       sourceVolumeId: volumeId,
       relativePath: request.relativePath === undefined ? request.sourcePath : request.relativePath,
       originalName: request.originalName ?? basename(request.sourcePath),
-      contentHash: originalHash,
+      contentHash,
       mime: "image/jpeg",
       width: sanitized.info.width,
       height: sanitized.info.height,
@@ -208,6 +213,16 @@ export interface RevalidateOutcome {
 }
 
 /**
+ * Whether a revalidation outcome may proceed to publish. Red and unknown
+ * always block, whatever the status says; otherwise an unchanged asset is
+ * fine and a green reclassification (e.g. a new policy version) is safe.
+ */
+export function revalidationAllowsPublish(outcome: RevalidateOutcome): boolean {
+  if (outcome.classification === "red" || outcome.classification === "unknown") return false;
+  return outcome.status === "unchanged" || outcome.classification === "green";
+}
+
+/**
  * Re-check one registered asset against its source (#6, I15). The caller runs
  * this before an export or publish; automatic revalidation in the publish path
  * is #33. The stored volume identity must still match the mounted volume and
@@ -243,6 +258,92 @@ export function revalidateAsset(options: IngestOptions, request: RevalidateReque
 
   const volume = asset.sourceVolumeId === null ? null : options.repo.getVolume(asset.sourceVolumeId);
   if (volume === null) return hold("source_volume_unknown");
+  if (asset.relativePath === null && volume.identity.startsWith("upload:")) {
+    // An upload has no source path to re-read: the archived sanitized copy is
+    // the only copy, and its hash was stored at ingest. Check that file only -
+    // never a client path and never the synthetic volume root.
+    const inspected = inspectUploadDerivative(options.mediaDir, asset.id);
+    if (inspected.kind === "ambiguous") {
+      // Export serves the first `.jpg`; a second one could mask a manipulated
+      // file behind an intact decoy.
+      return hold("derivative_changed");
+    }
+    if (inspected.kind === "unreadable") return hold("derivative_unreadable");
+    if (asset.contentHash === null) return hold("derivative_unreadable");
+    if (sha256Hex(inspected.bytes) !== asset.contentHash) return hold("derivative_changed");
+    if (asset.classification === "red") {
+      // An intact derivative never clears a red decision: report it as
+      // blocking, not as an unchanged success a scheduler could accept.
+      return {
+        assetId: asset.id,
+        status: "held",
+        classification: "red",
+        reasonCode: asset.classificationReason ?? "classified_red",
+        derivativeRevoked: false,
+      };
+    }
+    if (asset.classification !== "unknown") {
+      return {
+        assetId: asset.id,
+        status: "unchanged",
+        classification: asset.classification,
+        reasonCode: asset.classificationReason ?? "derivative_unchanged",
+        derivativeRevoked: false,
+      };
+    }
+
+    // The bytes are exactly the ones the asset was registered with, but the
+    // asset is held. Recover the last real decision for these bytes; the
+    // plugin runs anyway so a now-forbidden filename can never be restored as
+    // green. A plugin failure is a hold, never a pass.
+    let decision: EligibilityDecision | null = null;
+    try {
+      decision = options.plugin.evaluate({
+        assetId: asset.id,
+        filename: asset.originalName ?? "upload.jpg",
+        metadataLabels: () => inspectJpeg(inspected.bytes).xmpLabels,
+        provenanceKnown: true,
+      });
+    } catch {
+      decision = null;
+    }
+    if (decision === null) return hold("policy_unavailable");
+    if (decision.classification === "red") {
+      record("red", decision.reasonCode, decision.policyVersion, asset.contentHash);
+      return {
+        assetId: asset.id,
+        status: "reclassified",
+        classification: "red",
+        reasonCode: decision.reasonCode,
+        derivativeRevoked: false,
+      };
+    }
+    const previous = options.repo.latestClassifiedAssetVersion(asset.id, asset.contentHash);
+    // Recovery may never weaken the current plugin decision: a historical
+    // version is restored only when it is strictly stricter. On a tie or a
+    // weaker history the current decision wins, so reason and policy version
+    // always describe the classification that was actually set.
+    if (previous !== null && CLASSIFICATION_RANK[previous.classification] > CLASSIFICATION_RANK[decision.classification]) {
+      const reason = previous.reason ?? "derivative_unchanged";
+      record(previous.classification, reason, previous.classificationVersion, asset.contentHash);
+      return {
+        assetId: asset.id,
+        status: "reclassified",
+        classification: previous.classification,
+        reasonCode: reason,
+        derivativeRevoked: false,
+      };
+    }
+    if (decision.classification === "unknown") return hold(decision.reasonCode);
+    record(decision.classification, decision.reasonCode, decision.policyVersion, asset.contentHash);
+    return {
+      assetId: asset.id,
+      status: "reclassified",
+      classification: decision.classification,
+      reasonCode: decision.reasonCode,
+      derivativeRevoked: false,
+    };
+  }
   let identity: string;
   try {
     identity = (options.volumeIdentity ?? defaultVolumeIdentity)(request.volumeRoot);

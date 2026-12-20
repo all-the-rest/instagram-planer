@@ -19,7 +19,7 @@ function freshRepo(): { repo: Repository; close: () => void } {
 test("migrations apply once", () => {
   const db = openDatabase(":memory:");
   const rows = db.prepare("SELECT version FROM schema_migrations").all();
-  assert.deepEqual(rows.map((r) => Number(r["version"])), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(rows.map((r) => Number(r["version"])), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   // V2 adds payload_json to pre-existing approvals; on a fresh DB V1 already
   // has the column and the guarded V2 migration must not duplicate it.
   const columns = db.prepare("PRAGMA table_info('approvals')").all() as { name: string }[];
@@ -31,8 +31,10 @@ test("a legacy V1 approvals table gains the nullable payload column", () => {
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)");
   db.exec("CREATE TABLE approvals (id TEXT PRIMARY KEY, draft_id TEXT, revision INTEGER, signature TEXT)");
+  // V9 alters asset_versions, so the legacy snapshot needs that V1 table too.
+  db.exec("CREATE TABLE asset_versions (asset_id TEXT, version INTEGER, content_hash TEXT, classification TEXT, reason TEXT, created_at TEXT)");
   db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'initial', 'x')").run();
-  assert.equal(migrate(db), 7); // V2 (approval payload) + V3 (rights) + V4 (publish targets) + V5 (target steps) + V6 (draft proposals) + V7 (source snapshots) + V8 (audit events)
+  assert.equal(migrate(db), 8); // V2 (approval payload) + V3 (rights) + V4 (publish targets) + V5 (target steps) + V6 (draft proposals) + V7 (source snapshots) + V8 (audit events) + V9 (asset version policy version)
   const columns = db.prepare("PRAGMA table_info('approvals')").all() as { name: string }[];
   assert.equal(columns.filter((column) => column.name === "payload_json").length, 1);
   assert.equal(migrate(db), 0);

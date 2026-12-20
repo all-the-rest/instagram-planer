@@ -5,6 +5,7 @@ import type { GraphClient } from "../archive/meta-graph.ts";
 import type { Repository } from "../store/repository.ts";
 import type { TokenStore } from "../accounts/token-store.ts";
 import { renderIndex } from "./ui.ts";
+import { APP_ICON_SVG, WEB_MANIFEST } from "./pwa.ts";
 import { AccountOAuthFlow, type AccountOAuthSettings } from "./oauth-flow.ts";
 import { handleApiRequest, type AgentToken } from "./routes.ts";
 import { isLoopbackHost as accessIsLoopbackHost, resolveRequestAccess, type AccessOptions, type RequestAccess } from "./access.ts";
@@ -135,6 +136,33 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
       handler: (_req, res) => {
         res.writeHead(204, { "cache-control": "max-age=86400" });
         res.end();
+      },
+    },
+    {
+      // Installable PWA shell (#70). Public static metadata only - no asset
+      // data, no API response and nothing private ever reaches these routes.
+      method: "GET",
+      path: "/manifest.webmanifest",
+      handler: (_req, res) => {
+        const payload = JSON.stringify(WEB_MANIFEST);
+        res.writeHead(200, {
+          "content-type": "application/manifest+json; charset=utf-8",
+          "content-length": Buffer.byteLength(payload),
+          "cache-control": "no-cache",
+        });
+        res.end(payload);
+      },
+    },
+    {
+      method: "GET",
+      path: "/icon.svg",
+      handler: (_req, res) => {
+        res.writeHead(200, {
+          "content-type": "image/svg+xml; charset=utf-8",
+          "content-length": Buffer.byteLength(APP_ICON_SVG),
+          "cache-control": "max-age=86400",
+        });
+        res.end(APP_ICON_SVG);
       },
     },
     {

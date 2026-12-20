@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -11,6 +12,7 @@ import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
 import { jpegFixture, testClassification } from "./helpers/jpeg.ts";
 import { sanitizeUploadName } from "../src/ingest/upload.ts";
+import { revalidateAsset } from "../src/ingest/ingest.ts";
 
 const TOKEN = "upload-session-token";
 
@@ -128,6 +130,228 @@ test("a JPEG upload becomes a checked archive asset with its own volume identity
   });
 });
 
+test("an upload revalidates against the stored derivative hash, never a client path", async () => {
+  await withWorld(async (world) => {
+    const response = await upload(world.call, "szene.jpg", jpegFixture());
+    assert.equal(response.status, 201);
+    const { assetId } = (await response.json()) as { assetId: string };
+    const asset = world.repo.getAsset(assetId);
+    const derivativeDir = join(world.config.mediaDir, assetId);
+    const derivativeName = readdirSync(derivativeDir).find((entry) => entry.endsWith(".jpg"));
+    assert.ok(derivativeName);
+    const derivativePath = join(derivativeDir, derivativeName);
+    assert.equal(
+      asset.contentHash,
+      createHash("sha256").update(readFileSync(derivativePath)).digest("hex"),
+      "the stored hash describes the sanitized copy, the only remaining copy",
+    );
+
+    const plugin = new ReferenceProtectPlugin(testClassification, false);
+    const options = { repo: world.repo, plugin, mediaDir: world.config.mediaDir };
+    // A volume root that does not exist: an upload never touches a mount.
+    const request = { assetId, volumeRoot: join(world.config.dataDir, "not-mounted") };
+
+    const unchanged = revalidateAsset(options, request);
+    assert.equal(unchanged.status, "unchanged");
+    assert.equal(unchanged.classification, "green");
+    assert.equal(unchanged.reasonCode, "no_labels");
+    assert.equal(unchanged.derivativeRevoked, false);
+
+    writeFileSync(derivativePath, Buffer.from("manipulated derivative"));
+    const changed = revalidateAsset(options, request);
+    assert.equal(changed.status, "held");
+    assert.equal(changed.reasonCode, "derivative_changed");
+    assert.equal(world.repo.getAsset(assetId).classification, "unknown");
+
+    unlinkSync(derivativePath);
+    const missing = revalidateAsset(options, request);
+    assert.equal(missing.status, "held");
+    assert.equal(missing.reasonCode, "derivative_unreadable");
+    assert.equal(existsSync(derivativeDir), true, "a held upload keeps its derivative directory");
+  });
+});
+
+test("a second .jpg in the derivative directory is ambiguous and held", async () => {
+  await withWorld(async (world) => {
+    const response = await upload(world.call, "szene.jpg", jpegFixture());
+    assert.equal(response.status, 201);
+    const { assetId } = (await response.json()) as { assetId: string };
+    const derivativeDir = join(world.config.mediaDir, assetId);
+    const derivativeName = readdirSync(derivativeDir).find((entry) => entry.endsWith(".jpg"));
+    assert.ok(derivativeName);
+    // An intact decoy copy next to the real file: export serves the first
+    // entry, so a matching decoy must not vouch for a manipulated sibling.
+    writeFileSync(join(derivativeDir, "decoy.jpg"), readFileSync(join(derivativeDir, derivativeName)));
+
+    const outcome = revalidateAsset(
+      { repo: world.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: world.config.mediaDir },
+      { assetId, volumeRoot: join(world.config.dataDir, "not-mounted") },
+    );
+    assert.equal(outcome.status, "held");
+    assert.equal(outcome.reasonCode, "derivative_changed");
+    assert.equal(world.repo.getAsset(assetId).classification, "unknown");
+  });
+});
+
+test("a held upload is restored from its history when the derivative is intact again", async () => {
+  await withWorld(async (world) => {
+    const response = await upload(world.call, "szene.jpg", jpegFixture());
+    assert.equal(response.status, 201);
+    const { assetId } = (await response.json()) as { assetId: string };
+    const derivativeDir = join(world.config.mediaDir, assetId);
+    const derivativeName = readdirSync(derivativeDir).find((entry) => entry.endsWith(".jpg"));
+    assert.ok(derivativeName);
+    const derivativePath = join(derivativeDir, derivativeName);
+    const original = readFileSync(derivativePath);
+    const options = { repo: world.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: world.config.mediaDir };
+    const request = { assetId, volumeRoot: join(world.config.dataDir, "not-mounted") };
+    const beforeHold = world.repo.getAsset(assetId);
+
+    writeFileSync(derivativePath, Buffer.from("manipulated derivative"));
+    const held = revalidateAsset(options, request);
+    assert.equal(held.status, "held");
+    assert.equal(world.repo.getAsset(assetId).classification, "unknown");
+
+    writeFileSync(derivativePath, original);
+    const restored = revalidateAsset(options, request);
+    assert.equal(restored.status, "reclassified");
+    assert.equal(restored.classification, "green");
+    assert.equal(restored.reasonCode, "no_labels");
+    const asset = world.repo.getAsset(assetId);
+    assert.equal(asset.classification, "green");
+    assert.equal(asset.classificationReason, "no_labels");
+    assert.equal(asset.classificationVersion, beforeHold.classificationVersion, "the policy version comes back from history");
+  });
+});
+
+test("recovery never restores a forbidden filename as green", async () => {
+  await withWorld(async (world) => {
+    const response = await upload(world.call, "szene.jpg", jpegFixture());
+    assert.equal(response.status, 201);
+    const { assetId } = (await response.json()) as { assetId: string };
+    const derivativeDir = join(world.config.mediaDir, assetId);
+    const derivativeName = readdirSync(derivativeDir).find((entry) => entry.endsWith(".jpg"));
+    assert.ok(derivativeName);
+    const derivativePath = join(derivativeDir, derivativeName);
+    const original = readFileSync(derivativePath);
+    const options = { repo: world.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: world.config.mediaDir };
+    const request = { assetId, volumeRoot: join(world.config.dataDir, "not-mounted") };
+
+    writeFileSync(derivativePath, Buffer.from("manipulated derivative"));
+    assert.equal(revalidateAsset(options, request).status, "held");
+    // The private register now names the asset with a forbidden marker; the
+    // history still has a green decision for the same bytes.
+    world.db.prepare("UPDATE assets SET original_name = ? WHERE id = ?").run("motiv-Rot.jpg", assetId);
+    writeFileSync(derivativePath, original);
+
+    const recovered = revalidateAsset(options, request);
+    assert.equal(recovered.classification, "red");
+    assert.equal(recovered.reasonCode, "filename_forbidden");
+    assert.equal(world.repo.getAsset(assetId).classification, "red");
+  });
+});
+
+test("a held upload without history is re-evaluated by the plugin", async () => {
+  await withWorld(async (world) => {
+    const response = await upload(world.call, "szene.jpg", jpegFixture());
+    assert.equal(response.status, 201);
+    const { assetId } = (await response.json()) as { assetId: string };
+    const derivativeDir = join(world.config.mediaDir, assetId);
+    const derivativeName = readdirSync(derivativeDir).find((entry) => entry.endsWith(".jpg"));
+    assert.ok(derivativeName);
+    const derivativePath = join(derivativeDir, derivativeName);
+    const original = readFileSync(derivativePath);
+    const options = { repo: world.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: world.config.mediaDir };
+    const request = { assetId, volumeRoot: join(world.config.dataDir, "not-mounted") };
+
+    writeFileSync(derivativePath, Buffer.from("manipulated derivative"));
+    assert.equal(revalidateAsset(options, request).status, "held");
+    world.db.prepare("DELETE FROM asset_versions WHERE asset_id = ?").run(assetId);
+    writeFileSync(derivativePath, original);
+
+    const recovered = revalidateAsset(options, request);
+    assert.equal(recovered.status, "reclassified");
+    assert.equal(recovered.classification, "green");
+    assert.equal(recovered.reasonCode, "no_labels");
+  });
+});
+
+test("a failing plugin never turns a held upload green", async () => {
+  await withWorld(async (world) => {
+    const response = await upload(world.call, "szene.jpg", jpegFixture());
+    assert.equal(response.status, 201);
+    const { assetId } = (await response.json()) as { assetId: string };
+    const derivativeDir = join(world.config.mediaDir, assetId);
+    const derivativeName = readdirSync(derivativeDir).find((entry) => entry.endsWith(".jpg"));
+    assert.ok(derivativeName);
+    const derivativePath = join(derivativeDir, derivativeName);
+    const original = readFileSync(derivativePath);
+    const request = { assetId, volumeRoot: join(world.config.dataDir, "not-mounted") };
+
+    writeFileSync(derivativePath, Buffer.from("manipulated derivative"));
+    revalidateAsset(
+      { repo: world.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: world.config.mediaDir },
+      request,
+    );
+    writeFileSync(derivativePath, original);
+
+    const broken = {
+      id: "broken",
+      version: "1",
+      evaluate: () => {
+        throw new Error("plugin failed");
+      },
+    };
+    const outcome = revalidateAsset({ repo: world.repo, plugin: broken, mediaDir: world.config.mediaDir }, request);
+    assert.equal(outcome.status, "held");
+    assert.equal(outcome.reasonCode, "policy_unavailable");
+    assert.equal(world.repo.getAsset(assetId).classification, "unknown");
+  });
+});
+
+test("an upload without a stored hash, an empty derivative or a path-like id stays held", async () => {
+  await withWorld(async (world) => {
+    const response = await upload(world.call, "szene.jpg", jpegFixture());
+    assert.equal(response.status, 201);
+    const { assetId } = (await response.json()) as { assetId: string };
+    const derivativeDir = join(world.config.mediaDir, assetId);
+    const derivativeName = readdirSync(derivativeDir).find((entry) => entry.endsWith(".jpg"));
+    assert.ok(derivativeName);
+    const derivativePath = join(derivativeDir, derivativeName);
+    const options = { repo: world.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: world.config.mediaDir };
+    const request = { assetId, volumeRoot: join(world.config.dataDir, "not-mounted") };
+
+    world.db.prepare("UPDATE assets SET content_hash = NULL WHERE id = ?").run(assetId);
+    const noHash = revalidateAsset(options, request);
+    assert.equal(noHash.status, "held");
+    assert.equal(noHash.reasonCode, "derivative_unreadable");
+
+    world.db.prepare("UPDATE assets SET content_hash = ? WHERE id = ?").run(createHash("sha256").update(Buffer.alloc(0)).digest("hex"), assetId);
+    writeFileSync(derivativePath, Buffer.alloc(0));
+    const empty = revalidateAsset(options, request);
+    assert.equal(empty.status, "held");
+    assert.equal(empty.reasonCode, "derivative_unreadable");
+
+    // A registered id with a path component must never resolve outside the
+    // media directory, even when the target exists and its hash matches.
+    const outside = join(world.config.dataDir, "escape.jpg");
+    writeFileSync(outside, jpegFixture());
+    const outsideHash = createHash("sha256").update(readFileSync(outside)).digest("hex");
+    const volumeId = world.repo.ensureVolume({ label: "Upload", identity: `upload:${world.config.dataDir}`, kind: "other" });
+    const evilId = "as_../../escape";
+    world.repo.registerAsset({
+      id: evilId,
+      sourceVolumeId: volumeId,
+      relativePath: null,
+      contentHash: outsideHash,
+      classification: "green",
+    });
+    const escaped = revalidateAsset(options, { assetId: evilId, volumeRoot: join(world.config.dataDir, "not-mounted") });
+    assert.equal(escaped.status, "held");
+    assert.equal(escaped.reasonCode, "derivative_unreadable");
+  });
+});
+
 test("the client name is metadata only: traversal never becomes a filesystem path", async () => {
   await withWorld(async (world) => {
     const response = await upload(world.call, "../../etc/passwd.jpg", jpegFixture());
@@ -202,6 +426,15 @@ test("the size cap applies to the declared length and to a streamed body", async
 
     assertNothingStored(world);
   }, { upload: { plugin: new ReferenceProtectPlugin(testClassification, false), maxBytes: 100 } });
+});
+
+test("an invalid configured cap is refused instead of disabling the limit", async () => {
+  await withWorld(async (world) => {
+    const response = await upload(world.call, "bild.jpg", jpegFixture());
+    assert.equal(response.status, 400);
+    assert.match(JSON.stringify(await response.json()), /size limit is invalid/u);
+    assertNothingStored(world);
+  }, { upload: { plugin: new ReferenceProtectPlugin(testClassification, false), maxBytes: Number.NaN } });
 });
 
 test("upload needs a session and rejects an agent token even with every capability", async () => {

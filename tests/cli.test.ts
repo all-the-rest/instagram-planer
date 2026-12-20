@@ -1,10 +1,14 @@
 import { strict as assert } from "node:assert";
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { test } from "node:test";
+import { resolveConfig } from "../src/core/config.ts";
+import { openDatabase } from "../src/store/db.ts";
+import { Repository } from "../src/store/repository.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
 const run = promisify(execFile);
@@ -128,6 +132,20 @@ test("classification show/set/hold-unlabeled/reset round-trips through the datab
   }
 });
 
+test("an empty --data-dir is a usage error instead of the current directory", async () => {
+  const equals = await cli(["classification", "show", "--data-dir="]);
+  assert.equal(equals.code, 2);
+  assert.match(equals.stderr, /--data-dir requires a value/u);
+
+  const blank = await cli(["classification", "show", "--data-dir", ""]);
+  assert.equal(blank.code, 2);
+  assert.match(blank.stderr, /--data-dir requires a value/u);
+
+  const valueless = await cli(["classification", "show", "--data-dir"]);
+  assert.equal(valueless.code, 2);
+  assert.match(valueless.stderr, /--data-dir requires a value/u);
+});
+
 test("classification set rejects an invalid file without echoing it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "igplan-classification-bad-"));
   try {
@@ -186,6 +204,177 @@ test("serve activates the operator agent token from the environment", async () =
         resolve();
       });
     });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+async function startServe(
+  args: string[],
+  env: Record<string, string> = {},
+): Promise<{ url: string; stop: () => Promise<void> }> {
+  const child = spawn(process.execPath, ["src/cli.ts", "serve", ...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, ...env },
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString();
+  });
+  let url: string;
+  try {
+    url = await new Promise<string>((resolveUrl, reject) => {
+      const timer = setTimeout(() => reject(new Error(`serve did not print its URL: ${stderr}`)), 10_000);
+      let stdout = "";
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString();
+        const match = /Local review: (http:\/\/\S+)/.exec(stdout);
+        if (match) {
+          clearTimeout(timer);
+          resolveUrl(match[1] as string);
+        }
+      });
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`serve exited early (${code}): ${stderr}`));
+      });
+    });
+  } catch (error) {
+    child.kill("SIGTERM");
+    throw error;
+  }
+  const stop = async (): Promise<void> => {
+    child.kill("SIGTERM");
+    await new Promise<void>((resolveExit) => {
+      if (child.exitCode !== null) {
+        resolveExit();
+        return;
+      }
+      const timer = setTimeout(resolveExit, 5_000);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolveExit();
+      });
+    });
+  };
+  return { url, stop };
+}
+
+async function postUpload(url: string): Promise<Response> {
+  const page = await fetch(`${url}/`);
+  const cookie = String(page.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  const csrf = /<meta name="csrf-token" content="([^"]+)">/u.exec(await page.text())?.[1];
+  assert.ok(csrf);
+  return fetch(`${url}/api/v1/assets/upload?name=bild.jpg`, {
+    method: "POST",
+    headers: { cookie, origin: new URL(url).origin, "content-type": "image/jpeg", "x-csrf-token": csrf },
+    body: jpegFixture(),
+  });
+}
+
+test("serve enforces a configured upload size limit and rejects invalid values", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-serve-upload-cap-"));
+  try {
+    // The `--flag=value` form is parsed, and an empty env value counts as
+    // unset instead of becoming a usage error.
+    const fromFlag = await startServe(["--data-dir", join(dir, "data-a"), "--upload-max-bytes=64"], { IGPLAN_UPLOAD_MAX_BYTES: "" });
+    try {
+      const response = await postUpload(fromFlag.url);
+      assert.equal(response.status, 400);
+      assert.match(JSON.stringify(await response.json()), /size limit/u);
+    } finally {
+      await fromFlag.stop();
+    }
+
+    // A valid env value alone applies the same cap.
+    const fromEnv = await startServe(["--data-dir", join(dir, "data-b")], { IGPLAN_UPLOAD_MAX_BYTES: "64" });
+    try {
+      const response = await postUpload(fromEnv.url);
+      assert.equal(response.status, 400);
+      assert.match(JSON.stringify(await response.json()), /size limit/u);
+    } finally {
+      await fromEnv.stop();
+    }
+
+    const flag = await cli(["serve", "--data-dir", join(dir, "data"), "--upload-max-bytes=8MiB"]);
+    assert.equal(flag.code, 2);
+    assert.match(flag.stderr, /upload-max-bytes/u);
+    const missingValue = await cli(["serve", "--data-dir", join(dir, "data"), "--upload-max-bytes"]);
+    assert.equal(missingValue.code, 2);
+    assert.match(missingValue.stderr, /requires a value/u);
+    const env = await cli(["serve", "--data-dir", join(dir, "data")], { IGPLAN_UPLOAD_MAX_BYTES: "0" });
+    assert.equal(env.code, 2);
+    assert.match(env.stderr, /IGPLAN_UPLOAD_MAX_BYTES/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ingest repair-uploads fixes legacy upload hashes from the archived derivative", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-repair-uploads-"));
+  try {
+    const dataDir = join(dir, "data");
+    const config = resolveConfig({ dataDir, create: true });
+    const db = openDatabase(config.databasePath);
+    const assetId = "as_legacy";
+    const derivative = jpegFixture();
+    const derivativeHash = createHash("sha256").update(derivative).digest("hex");
+    const legacyHash = createHash("sha256").update(jpegFixture({ width: 111 })).digest("hex");
+    try {
+      const repo = new Repository(db);
+      const volumeId = repo.ensureVolume({ label: "Upload", identity: `upload:${dataDir}`, kind: "other" });
+      mkdirSync(join(config.mediaDir, assetId), { recursive: true });
+      writeFileSync(join(config.mediaDir, assetId, "archived.jpg"), derivative);
+      repo.registerAsset({
+        id: assetId,
+        sourceVolumeId: volumeId,
+        relativePath: null,
+        originalName: "alt.jpg",
+        contentHash: legacyHash,
+        classification: "green",
+        classificationReason: "no_labels",
+        classificationVersion: "v1",
+      });
+    } finally {
+      db.close();
+    }
+
+    // Before the repair the legacy hash looks like a changed derivative.
+    const before = await cli(["ingest", "revalidate", "--asset", assetId, "--volume-root", dataDir, "--data-dir", dataDir, "--json"]);
+    assert.equal(before.code, 0);
+    assert.equal((JSON.parse(before.stdout) as { status: string }).status, "held");
+    assert.equal((JSON.parse(before.stdout) as { reasonCode: string }).reasonCode, "derivative_changed");
+
+    const dry = await cli(["ingest", "repair-uploads", "--data-dir", dataDir, "--dry-run", "--json"]);
+    assert.equal(dry.code, 0);
+    assert.deepEqual(JSON.parse(dry.stdout), { dryRun: true, checked: 1, repaired: 1, unchanged: 0, skipped: 0 });
+    const afterDry = openDatabase(config.databasePath);
+    try {
+      assert.equal(new Repository(afterDry).getAsset(assetId).contentHash, legacyHash, "dry-run writes nothing");
+    } finally {
+      afterDry.close();
+    }
+
+    const real = await cli(["ingest", "repair-uploads", "--data-dir", dataDir, "--json"]);
+    assert.equal(real.code, 0);
+    assert.deepEqual(JSON.parse(real.stdout), { dryRun: false, checked: 1, repaired: 1, unchanged: 0, skipped: 0 });
+    assert.equal(/\.jpg|as_legacy/u.test(real.stdout), false, "output carries no names or ids");
+
+    // The pre-repair revalidation held the asset, so the repaired hash is now
+    // re-evaluated by the plugin: with the unlabeled hold off that is green.
+    const holdOff = await cli(["classification", "hold-unlabeled", "off", "--data-dir", dataDir]);
+    assert.equal(holdOff.code, 0);
+    const after = await cli(["ingest", "revalidate", "--asset", assetId, "--volume-root", dataDir, "--data-dir", dataDir, "--json"]);
+    assert.equal(after.code, 0);
+    const outcome = JSON.parse(after.stdout) as { status: string; classification: string; reasonCode: string };
+    assert.equal(outcome.status, "reclassified");
+    assert.equal(outcome.classification, "green");
+    const finalDb = openDatabase(config.databasePath);
+    try {
+      assert.equal(new Repository(finalDb).getAsset(assetId).contentHash, derivativeHash);
+    } finally {
+      finalDb.close();
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
