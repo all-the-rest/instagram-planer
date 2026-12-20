@@ -393,11 +393,14 @@ public entry point for this callback.
   proxy groups and a group mapping (#53): viewer < editor < operator, unmapped
   = viewer, with an append-only audit trail of mutations. Approval and
   publishing stay CLI-only on the Mac for every role.
-- **MCP is a transport adapter, not a second API (#54):** `POST /mcp` speaks
-  MCP Streamable HTTP with the same bearer capability tokens; `tools/list` is
-  filtered by capabilities and every `tools/call` is forwarded to the loopback
-  Agent API. Only read/comment/suggest tools exist - no approval, publish,
-  scheduling, settings or source expansion.
+- **MCP is a transport adapter, not a second API (#54, #66):** `POST /mcp`
+  speaks MCP Streamable HTTP with the same bearer capability tokens (stored
+  hashed in SQLite or from the environment); `tools/list` is filtered by
+  capabilities and every `tools/call` is forwarded to the loopback Agent API.
+  Only read/comment/suggest tools exist - no approval, publish, scheduling,
+  settings or source expansion. Tokens are revocable without a restart, the
+  endpoint is throttled and locked out per source, and every call is audited
+  without arguments.
 - **Upload is an editor ingest path (#52):** `POST /api/v1/assets/upload`
   (the classification config comes from SQLite) streams one JPEG into a
   private temporary file, then reuses the ingest pipeline (filename rules,

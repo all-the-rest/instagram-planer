@@ -464,6 +464,27 @@ CREATE INDEX audit_events_actor_idx ON audit_events(actor_subject, at);
  */
 const V9 = "ALTER TABLE asset_versions ADD COLUMN classification_version TEXT";
 
+/**
+ * Persistent agent/MCP bearer tokens (#66). Only the SHA-256 hash is stored:
+ * the plaintext token is shown once at creation/rotation and never persisted.
+ * `revoked_at` is a hard, immediate switch (no restart); `expires_at` is an
+ * optional hard deadline. The row id is the non-secret identity used in
+ * listings and audit entries.
+ */
+const V10 = `
+CREATE TABLE agent_tokens (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  capabilities_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  last_used_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX agent_tokens_created_idx ON agent_tokens(created_at);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
   {
@@ -489,4 +510,5 @@ export const MIGRATIONS: Migration[] = [
     sql: V9,
     skipIfColumn: { table: "asset_versions", name: "classification_version" },
   },
+  { version: 10, name: "agent_tokens", sql: V10 },
 ];

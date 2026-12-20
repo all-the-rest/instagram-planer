@@ -14,6 +14,7 @@ import type { AccessOptions } from "./app/access.ts";
 import { parseRoleMap } from "./app/roles.ts";
 import type { AccountOAuthSettings } from "./app/oauth-flow.ts";
 import { HttpGraphClient } from "./archive/meta-graph.ts";
+import { AGENT_CAPABILITIES, AgentTokenStore } from "./agent/tokens.ts";
 import { openDatabase } from "./store/db.ts";
 import { Repository, type RightsScopeKind } from "./store/repository.ts";
 import { ReferenceProtectPlugin } from "./policy/reference-plugin.ts";
@@ -112,6 +113,13 @@ Commands
   accounts switch <id>           Select the active account
   accounts disconnect <id>       Delete the stored token/metadata, keep drafts/jobs
   accounts refresh <id>          Refresh a near-expiry token where the login path allows
+  agent token create --name <n> --capability <c> [--capability ...] [--expires-in-days <n>]
+                                 Issue a persistent MCP/Agent bearer token (stored
+                                 as a hash; the token is printed once)
+  agent token list               List stored tokens (id, name, capabilities,
+                                 expiry, last use, revocation - never the token)
+  agent token rotate <id>        Replace the secret; the old token stops working
+  agent token revoke <id>        Revoke immediately, no server restart needed
   stop-all                       Park unsent jobs in the DB; closes image routes
                                   only when run in the same process as the server
                                   (a CLI invocation has no live routes)
@@ -205,12 +213,21 @@ interface ParsedArgs {
   command: string;
   positionals: string[];
   flags: Map<string, string | true>;
+  /** Every occurrence of a flag, in order (the last one wins in `flags`). */
+  flagValues: Map<string, (string | true)[]>;
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
   const [command = "help", ...rest] = argv;
   const positionals: string[] = [];
   const flags = new Map<string, string | true>();
+  const flagValues = new Map<string, (string | true)[]>();
+  const record = (name: string, value: string | true): void => {
+    flags.set(name, value);
+    const values = flagValues.get(name) ?? [];
+    values.push(value);
+    flagValues.set(name, values);
+  };
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (!arg) continue;
@@ -224,23 +241,36 @@ function parseArgs(argv: string[]): ParsedArgs {
     // instead of being silently ignored.
     const equals = raw.indexOf("=");
     if (equals !== -1) {
-      flags.set(raw.slice(0, equals), raw.slice(equals + 1));
+      record(raw.slice(0, equals), raw.slice(equals + 1));
       continue;
     }
     const next = rest[i + 1];
     if (next !== undefined && !next.startsWith("--")) {
-      flags.set(raw, next);
+      record(raw, next);
       i++;
     } else {
-      flags.set(raw, true);
+      record(raw, true);
     }
   }
-  return { command, positionals, flags };
+  return { command, positionals, flags, flagValues };
 }
 
 function stringFlag(args: ParsedArgs, name: string): string | undefined {
   const value = args.flags.get(name);
   return typeof value === "string" ? value : undefined;
+}
+
+/** Every value of a repeatable flag; comma-separated values are split too. */
+function repeatedStringFlag(args: ParsedArgs, name: string): string[] {
+  const values = args.flagValues.get(name) ?? [];
+  const result: string[] = [];
+  for (const value of values) {
+    if (typeof value !== "string" || value === "") {
+      throw new AppError(ERROR_CODES.usage, `--${name} requires a value`);
+    }
+    result.push(...value.split(",").map((entry) => entry.trim()).filter((entry) => entry !== ""));
+  }
+  return result;
 }
 
 /** A flag that needs a value: `--name` alone is a usage error, never silently ignored. */
@@ -283,10 +313,7 @@ function positiveByteCount(raw: string | undefined, label: string): number | und
   return value;
 }
 
-const ALL_AGENT_CAPABILITIES = [
-  "draft:read", "draft:propose", "comment:write", "suggest:write",
-  "archive:read", "archive:propose", "archive:sync",
-];
+const ALL_AGENT_CAPABILITIES = [...AGENT_CAPABILITIES];
 
 /** Operator-issued capability tokens. Never logs token values, even on error. */
 function agentTokensFromEnv(): Map<string, AgentToken> {
@@ -449,6 +476,7 @@ async function main(argv: string[]): Promise<number> {
         : undefined;
       const db = openDatabase(config.databasePath);
       const repo = new Repository(db);
+      const agentTokenStore = new AgentTokenStore(db);
       const oauth = oauthSettingsFromEnv();
       const access = proxyAccessFromArgs(args);
       // An empty environment value means "not set", like IGPLAN_TOKEN_KEY_FILE;
@@ -466,6 +494,7 @@ async function main(argv: string[]): Promise<number> {
         config,
         repo,
         agentTokens,
+        agentTokenStore,
         tokenStore: createTokenStore("auto", tokenStoreOptions(config.dataDir)),
         ...(oauth === undefined ? {} : { oauth }),
         ...(access === undefined ? {} : { access }),
@@ -1047,6 +1076,90 @@ async function main(argv: string[]): Promise<number> {
         const result = await refreshAccount({ repo, tokenStore, accountId: id });
         process.stdout.write(json ? `${JSON.stringify(result)}\n` : `${result.state}: ${result.reason}\n`);
         return 0;
+      } finally {
+        db.close();
+      }
+    }
+    case "agent": {
+      const [kind, action] = args.positionals;
+      if (kind !== "token") {
+        throw new AppError(ERROR_CODES.usage, "agent requires the token subcommand");
+      }
+      const dataDir = dataDirFlag(args);
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
+      const db = openDatabase(config.databasePath);
+      try {
+        const store = new AgentTokenStore(db);
+        if (action === "create") {
+          const name = optionalStringFlag(args, "name");
+          if (name === undefined) {
+            throw new AppError(ERROR_CODES.usage, "agent token create requires --name <n>");
+          }
+          const capabilities = repeatedStringFlag(args, "capability");
+          if (capabilities.length === 0) {
+            throw new AppError(ERROR_CODES.usage, `agent token create requires --capability <c> (one of ${AGENT_CAPABILITIES.join(", ")})`);
+          }
+          const expiresRaw = optionalStringFlag(args, "expires-in-days");
+          if (expiresRaw !== undefined && !/^[0-9]+$/u.test(expiresRaw)) {
+            throw new AppError(ERROR_CODES.usage, "--expires-in-days must be a positive integer");
+          }
+          const expiresInDays = expiresRaw === undefined ? undefined : Number(expiresRaw);
+          const { record, token } = store.create({
+            name,
+            capabilities,
+            ...(expiresInDays === undefined ? {} : { expiresInDays }),
+          });
+          if (json) {
+            process.stdout.write(`${JSON.stringify({ ...record, token })}\n`);
+          } else {
+            process.stdout.write(`created ${record.id} (${record.name})\n`);
+            process.stdout.write(`  capabilities: ${record.capabilities.join(", ")}\n`);
+            process.stdout.write(`  expires: ${record.expiresAt ?? "never"}\n`);
+            process.stdout.write(`  token (shown once, store it now): ${token}\n`);
+          }
+          return 0;
+        }
+        if (action === "list") {
+          const tokens = store.list();
+          if (json) {
+            process.stdout.write(`${JSON.stringify({ tokens })}\n`);
+          } else if (tokens.length === 0) {
+            process.stdout.write("no agent tokens\n");
+          } else {
+            for (const record of tokens) {
+              process.stdout.write(
+                `${record.id}  ${record.name}  ${record.capabilities.join("+") || "-"}  ` +
+                `expires=${record.expiresAt ?? "-"}  last-used=${record.lastUsedAt ?? "-"}  ` +
+                `${record.revokedAt === null ? "active" : `revoked=${record.revokedAt}`}\n`,
+              );
+            }
+          }
+          return 0;
+        }
+        if (action === undefined) {
+          throw new AppError(ERROR_CODES.usage, "agent token requires create, list, rotate <id> or revoke <id>");
+        }
+        const id = args.positionals[2];
+        if (id === undefined) {
+          throw new AppError(ERROR_CODES.usage, `agent token ${action} requires a token id`);
+        }
+        if (action === "rotate") {
+          const rotated = store.rotate(id);
+          if (rotated === null) throw new AppError(ERROR_CODES.notFound, `agent token not found: ${id}`);
+          if (json) {
+            process.stdout.write(`${JSON.stringify({ ...rotated.record, token: rotated.token })}\n`);
+          } else {
+            process.stdout.write(`rotated ${rotated.record.id} (${rotated.record.name}); the old token is invalid\n`);
+            process.stdout.write(`  token (shown once, store it now): ${rotated.token}\n`);
+          }
+          return 0;
+        }
+        if (action === "revoke") {
+          if (!store.revoke(id)) throw new AppError(ERROR_CODES.notFound, `agent token not found: ${id}`);
+          process.stdout.write(json ? `${JSON.stringify({ id, revoked: true })}\n` : `revoked ${id}\n`);
+          return 0;
+        }
+        throw new AppError(ERROR_CODES.usage, "agent token requires create, list, rotate <id> or revoke <id>");
       } finally {
         db.close();
       }

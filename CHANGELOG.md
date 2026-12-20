@@ -5,6 +5,19 @@ All notable changes to this project are documented here. Format based on
 
 ## [Unreleased]
 
+### Added
+
+- **Persistent agent/MCP tokens (#66)**: opaque bearer tokens are stored in
+  SQLite (migration V10, `agent_tokens`) as SHA-256 hashes only and managed in
+  the terminal with `agent token create|list|rotate|revoke`; the plaintext is
+  printed once. Revocation and expiry apply on the next request without a
+  restart, `last_used_at` is written at most once a minute, and the existing
+  `IGPLAN_AGENT_TOKEN[S]` environment tokens keep working. `POST /mcp` now
+  throttles per token (60/min, `429` + `Retry-After`), locks out a source
+  address after repeated invalid credentials (both maps bounded), audits every
+  `tools/call` without arguments or content, and never accepts a browser
+  cookie as an MCP credential.
+
 ### Changed
 
 - **Classification config in SQLite (#67, #71)**: the photo classification

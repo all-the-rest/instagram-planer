@@ -11,6 +11,8 @@ import { handleApiRequest, type AgentToken } from "./routes.ts";
 import { isLoopbackHost as accessIsLoopbackHost, resolveRequestAccess, type AccessOptions, type RequestAccess } from "./access.ts";
 import { SESSION_LIMITS, SessionStore, cookieValue } from "./sessions.ts";
 import { handleMcpRequest } from "../mcp/server.ts";
+import { McpGuard } from "../mcp/guard.ts";
+import type { AgentTokenStore } from "../agent/tokens.ts";
 import type { EligibilityPlugin } from "../policy/contract.ts";
 
 export interface AppServerOptions {
@@ -24,6 +26,10 @@ export interface AppServerOptions {
   sessionToken?: string;
   /** Operator-issued capability tokens for the agent (never for the human UI). */
   agentTokens?: Map<string, AgentToken>;
+  /** Persistent agent tokens (#66) from SQLite; resolved after the env map. */
+  agentTokenStore?: AgentTokenStore;
+  /** Test seam; otherwise one throttle/lockout guard per server. */
+  mcpGuard?: McpGuard;
   /** Meta Graph access for archive sync (only when credentials exist). */
   graph?: GraphClient;
   igUserId?: string;
@@ -90,6 +96,9 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
       ...(options.oauth === undefined ? {} : { settings: options.oauth }),
     })
     : undefined;
+  // One guard per server: the throttle/lockout state must not leak between
+  // server instances (tests, or a restart that intentionally clears it).
+  const mcpGuard = options.mcpGuard ?? new McpGuard();
   const routes: Route[] = [
     {
       method: "GET",
@@ -192,8 +201,26 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
     if (url.pathname === "/mcp") {
       void handleMcpRequest(req, res, {
         ...(options.agentTokens === undefined ? {} : { agentTokens: options.agentTokens }),
+        ...(options.agentTokenStore === undefined ? {} : { agentTokenStore: options.agentTokenStore }),
         access,
         port: req.socket.localPort ?? 0,
+        guard: mcpGuard,
+        ...(options.repo === undefined ? {} : {
+          // One non-secret row per tools/call: token id, tool, capability and
+          // result. Arguments and tool output never reach the audit trail.
+          audit: (event) => {
+            options.repo?.appendAuditEvent({
+              actorKind: "agent",
+              actorSubject: `agent:${event.tokenId.slice(0, 12)}`,
+              actorRole: event.capabilities.join("+") || "agent",
+              action: "mcp.tools/call",
+              targetKind: "mcp_tool",
+              targetId: event.tool,
+              outcome: event.outcome,
+              detail: { capability: event.capability, result: event.result },
+            });
+          },
+        }),
       }).catch(() => {
         if (!res.headersSent) sendJson(res, 500, { error: { code: "internal", message: "internal error" } });
         else res.destroy();
@@ -207,6 +234,7 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
         sessions,
         access,
         ...(options.agentTokens === undefined ? {} : { agentTokens: options.agentTokens }),
+        ...(options.agentTokenStore === undefined ? {} : { agentTokenStore: options.agentTokenStore }),
         ...(options.graph === undefined ? {} : { graph: options.graph }),
         ...(options.igUserId === undefined ? {} : { igUserId: options.igUserId }),
         ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
