@@ -27,6 +27,11 @@ fail() {
 [ -f package.json ] || fail "package.json nicht gefunden in $(pwd) - start.command gehoert in den Projekt-Root."
 command -v node >/dev/null 2>&1 || fail "node nicht gefunden (PATH=$PATH)"
 
+# package.json engines: >=24 - zu altes node scheitert sonst erst spaeter
+# mit einer kryptischen Fehlermeldung im Log.
+NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+[ "$NODE_MAJOR" -ge 24 ] 2>/dev/null || fail "node >= 24 noetig (gefunden: $(node --version 2>/dev/null || echo keins))"
+
 DATA_ARGS=()
 [ -n "${IGPLAN_DATA_DIR:-}" ] && DATA_ARGS=(--data-dir "$IGPLAN_DATA_DIR")
 
@@ -67,7 +72,8 @@ else
   cat "$LOG"
 fi
 
-tail -f "$LOG" 2>/dev/null &
+# -n 0: nur neue Zeilen folgen - die schon gelesenen Startzeilen nicht doppeln.
+tail -f -n 0 "$LOG" 2>/dev/null &
 TAIL_PID=$!
 
 STATUS=0
