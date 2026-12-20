@@ -115,6 +115,17 @@ export const STYLES = `
   .gallery-empty { display: grid; gap: .5rem; justify-items: start; padding: 1.2rem; border: 1px dashed var(--line); border-radius: 12px; }
   .gallery-empty p { margin: 0; max-width: 46rem; }
   .new-draft { border: 1px solid var(--line); border-radius: 12px; padding: .7rem .9rem; background: var(--card); margin-bottom: .8rem; }
+  .proposal-panel { border: 1px dashed var(--accent); border-radius: 12px; padding: .7rem .9rem; background: var(--card); margin-bottom: .8rem; }
+  .proposal-head { display: flex; align-items: baseline; gap: .6rem; flex-wrap: wrap; }
+  .proposal-head h3 { margin: 0; font-size: .95rem; }
+  .proposal-card { display: grid; grid-template-columns: 5rem 1fr auto; gap: .6rem; align-items: center;
+    border-top: 1px solid var(--line); padding: .6rem 0; }
+  .proposal-card:first-of-type { border-top: 0; }
+  .proposal-media { display: flex; flex-direction: column; gap: .2rem; }
+  .proposal-cover { width: 5rem; height: 5rem; object-fit: cover; border-radius: 8px; background: var(--line); }
+  .proposal-body { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+  .proposal-body strong { overflow-wrap: anywhere; }
+  .proposal-actions { display: flex; gap: .35rem; flex-wrap: wrap; justify-content: flex-end; }
   .new-draft-body { display: grid; gap: .5rem; margin-top: .7rem; }
   .new-draft-body[hidden] { display: none; }
   .nd-error:empty { display: none; }

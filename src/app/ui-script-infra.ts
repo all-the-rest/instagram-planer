@@ -181,7 +181,7 @@ export const INFRA = `
       "Zugang: IGPLAN_AGENT_TOKEN für ein Token oder IGPLAN_AGENT_TOKENS für mehrere.",
       "Diese Variablen setzt die Person, die den Server startet – nicht die Oberfläche.",
       "Regel: Der Agent darf lesen und vorschlagen, nie freigeben oder veröffentlichen.",
-      "Capabilities: draft:read, comment:write, suggest:write, archive:read, archive:propose, archive:sync.",
+      "Capabilities: draft:read, draft:propose, comment:write, suggest:write, archive:read, archive:propose, archive:sync.",
       "Kontostatus und Rechte: igplan accounts status",
     ].join(nl);
   }

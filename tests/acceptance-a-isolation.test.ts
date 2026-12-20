@@ -17,7 +17,7 @@ import { Repository } from "../src/store/repository.ts";
 
 const TOKEN = "isolation-session-token";
 const BROAD: Map<string, AgentToken> = new Map([["agent-broad", {
-  capabilities: ["draft:read", "comment:write", "suggest:write", "archive:read", "archive:propose", "archive:sync"],
+  capabilities: ["draft:read", "draft:propose", "comment:write", "suggest:write", "archive:read", "archive:propose", "archive:sync"],
 }]]);
 
 interface World {

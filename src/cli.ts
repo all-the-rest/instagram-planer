@@ -150,7 +150,7 @@ serve flags
                         it the upload endpoint stays disabled.
 
 serve environment (values are operator secrets, never logged)
-  IGPLAN_AGENT_TOKEN       One bearer token with all six agent capabilities
+  IGPLAN_AGENT_TOKEN       One bearer token with all seven agent capabilities
   IGPLAN_AGENT_TOKENS      JSON object mapping bearer tokens to capability arrays;
                            takes precedence over IGPLAN_AGENT_TOKEN
   IGPLAN_APP_ID            Meta app id for the "Instagram verbinden" button
@@ -215,7 +215,7 @@ function optionalStringFlag(args: ParsedArgs, name: string): string | undefined 
 }
 
 const ALL_AGENT_CAPABILITIES = [
-  "draft:read", "comment:write", "suggest:write",
+  "draft:read", "draft:propose", "comment:write", "suggest:write",
   "archive:read", "archive:propose", "archive:sync",
 ];
 

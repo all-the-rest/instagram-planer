@@ -42,7 +42,7 @@ archive, or a custom Instagram login for third-party clients.
 | Content-source adapter | Reads completed articles/galleries/descriptions read-only; reports publication evidence, slugs, aliases. | Private importer; returns sanitized fields + opaque IDs only |
 | Asset ingest | Neutral IDs, content hashes, provenance, sanitized derivatives, private original-name view, revalidation. | Private host layer |
 | Local app server + HTML/UI | Loopback UI for archive, drafts, phone preview, comments, approval hand-off, setup/status. | Local only, never tunnelled |
-| Local Agent API + skill | Versioned HTTP API and CLI for OpenCode; field-level suggestions, comments, reads. | Restricted agent capability |
+| Local Agent API + skill | Versioned HTTP API and CLI for OpenCode; field-level suggestions, comments, reads, and draft proposals (base content only, human-confirmed). | Restricted agent capability |
 | Publishing gate + approval verifier | Enforces policy decisions and checks that approval matches the exact revision, hashes, account, schedule; records the human approval. | Private host layer |
 | Publishing transport | Per-run isolated image server (job or target), OpenTunnel route, Meta container/publish calls, reconciliation. | Private host layer; image listener is public-facing but content-limited |
 | Scheduler | Runs due approved jobs and publish targets locally (macOS `launchd` first) with timezone/missed-run handling and one delivery authority per draft. | Private host layer |
@@ -108,6 +108,14 @@ archive, or a custom Instagram login for third-party clients.
 
 ## 4. Key domain rules
 
+- **Agent-prepared draft proposals (#55):** with `draft:propose` an agent may
+  store a proposal (format, existing asset IDs, caption, target account,
+  optional time suggestion, idempotency key, attribution as a token hash).
+  A proposal is not a draft: it has no revision and no approval, and no publish
+  job can reference it. Only a human `POST /api/v1/draft-proposals/:id/confirm`
+  creates a draft; policy (red/unknown/yellow handle rule) is checked when the
+  proposal is written and again at confirmation. Open proposals and the
+  per-minute rate are bounded per token.
 - **Order is never identity.** An image keeps its ID, alt text, comments and
   tags when moved. Replacing a motif does not automatically move person tags.
 - **Article/post/photo are separate levels.** A 17-photo article with a

@@ -121,7 +121,8 @@ private filenames, paths or tokens appear here.
    gives the phone preview, caption/alt-text fields, image order, comments and
    agent suggestions. Direct edits are human changes; notes are internal work
    orders. An agent reads with `draft:read`, writes comments with
-   `comment:write` and proposes with `suggest:write`; you accept or discard in
+   `comment:write`, proposes field changes with `suggest:write` and whole
+   draft proposals with `draft:propose`; you accept, confirm or discard in
    the UI. Stale revisions produce a conflict banner, never a silent overwrite.
 8. **Export, approval, scheduling** (all in the private terminal):
 

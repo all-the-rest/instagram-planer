@@ -10,6 +10,7 @@ import { ARCHIVE } from "./ui-script-archive.ts";
 import { INFRA } from "./ui-script-infra.ts";
 import { VIEWS } from "./ui-script-views.ts";
 import { DRAFTS } from "./ui-script-drafts.ts";
+import { PROPOSALS } from "./ui-script-proposals.ts";
 import { EVENTS } from "./ui-script-events.ts";
 
-export const CLIENT_SCRIPT = [CORE, RENDER, DECISIONS, ARCHIVE, INFRA, VIEWS, DRAFTS, EVENTS].join("\n");
+export const CLIENT_SCRIPT = [CORE, RENDER, DECISIONS, ARCHIVE, INFRA, VIEWS, DRAFTS, PROPOSALS, EVENTS].join("\n");

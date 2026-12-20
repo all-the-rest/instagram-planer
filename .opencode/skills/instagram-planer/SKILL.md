@@ -31,7 +31,7 @@ publishes through a separate private host layer. An agent may **read** and
 Set these on the `serve` process; token values are secrets and are never printed
 by the CLI or this skill:
 
-- `IGPLAN_AGENT_TOKEN` — one bearer token with all six capabilities below.
+- `IGPLAN_AGENT_TOKEN` — one bearer token with all seven capabilities below.
 - `IGPLAN_AGENT_TOKENS` — JSON object `{ "<token>": ["capability", ...] }`;
   takes precedence over the single variable. Invalid JSON or a bad shape is a
   startup usage error. Grant only the capabilities a task needs.
@@ -44,7 +44,11 @@ by the CLI or this skill:
 Tokens are operator-issued maps of token → capabilities. Capabilities are
 additive; grant the minimum needed:
 
-- `draft:read` — list/read drafts, changes, comments, suggestions, archive reads.
+- `draft:read` — list/read drafts, changes, comments, suggestions, proposals, archive reads.
+- `draft:propose` — prepare a draft proposal (base content: format, images,
+  caption, target account, optional time suggestion). A proposal is not a
+  draft: only a human confirms it in the UI. It never grants approval,
+  scheduling of a publish job or publishing.
 - `comment:write` — post comments on a draft.
 - `suggest:write` — propose field-level suggestions on a draft.
 - `archive:read` — coverage, ideas, archive links.
@@ -57,6 +61,8 @@ additive; grant the minimum needed:
 - Approve or publish a draft, or create an executable approval. Approval is a
   real human action bound to the exact revision, media hashes, account and
   schedule. Any content change invalidates it.
+- Confirm, reject or promote its own draft proposal; only the human does that
+  in the UI. A proposal is never a publishable draft.
 - Edit the draft directly: `PATCH /api/v1/drafts/:id` and the image reorder /
   alt-text / remove routes are human-only. Propose a change instead and let a
   human accept it.
@@ -86,6 +92,12 @@ not just in the UI — do not assume a UI restriction applies to your token.
    `idempotencyKey` when retrying; duplicate delivery creates one comment.
 4. Re-read after a human decision. A suggestion whose base revision is stale is
    discarded rather than merged over newer human work (`409`).
+5. `POST /api/v1/draft-proposals` prepares a whole draft for a human decision:
+   `{ format, assetIds }` are required; `caption`, `accountId`, `sourceRef`,
+   `scheduleLocal` and `idempotencyKey` are optional. Read them back with
+   `GET /api/v1/draft-proposals?status=open` (`draft:read`). A proposal is not a
+   draft: only a human confirms or rejects it, so never claim it was created,
+   scheduled or published.
 
 ## Revisions and idempotency
 
@@ -126,6 +138,8 @@ or source expansion). Tool names:
 | GET | `/api/v1/drafts/:id/comments` | `draft:read` |
 | POST | `/api/v1/drafts/:id/comments` | `comment:write` |
 | GET | `/api/v1/drafts/:id/suggestions` | `draft:read` |
+| GET | `/api/v1/draft-proposals` | `draft:read` |
+| POST | `/api/v1/draft-proposals` | `draft:propose` |
 | POST | `/api/v1/drafts/:id/suggestions` | `suggest:write` |
 | GET | `/api/v1/archive/coverage` | `archive:read` |
 | GET | `/api/v1/archive/ideas` | `archive:read` |
@@ -135,7 +149,8 @@ or source expansion). Tool names:
 | POST | `/api/v1/archive/sync` | `archive:sync` |
 
 Human-only (no agent capability): `POST /api/v1/drafts` (create, UI form),
-`PATCH /api/v1/drafts/:id`,
+`POST /api/v1/draft-proposals/:id/confirm|reject` (the agent prepares, the human
+confirms), `PATCH /api/v1/drafts/:id`,
 `POST /api/v1/drafts/:id/reorder`, `PATCH|DELETE /api/v1/drafts/:id/images/:asset`,
 `POST /api/v1/drafts/:id/people`, `PATCH /api/v1/people/:id/confirm`,
 `DELETE /api/v1/people/:id`, `POST /api/v1/suggestions/:id/accept|discard`,
