@@ -354,9 +354,9 @@ Meta's token API and is never refreshed by this tool. Do not mix tokens or
 login paths. Known limitation: headless `security add-generic-password -w` briefly exposes the secret in the process list; `-A` is never used.
 
 On non-macOS hosts (for example the Linux VPS) the store is `available` only
-when `IGPLAN_TOKEN_KEY_FILE` points at a readable 32-byte key file outside the
-data directory; otherwise it stays `unsupported` (fail closed). Create the key
-once and keep it private:
+when `IGPLAN_TOKEN_KEY_FILE` points at a 32-byte key file outside the data
+directory that is owned by the current user and mode 0600; otherwise it stays
+`unsupported` (fail closed). Create the key once and keep it private:
 
 ```sh
 umask 077; head -c 32 /dev/urandom > ~/.config/instagram-planer/token.key
@@ -419,6 +419,7 @@ stderr are `<code>: <message>`; API errors are
 | `keychain locked: unlock or reconnect` | Unlock the login Keychain on the Mac, then `accounts refresh`/reconnect. A LaunchAgent may start locked; the run is skipped, never silently published. |
 | Token store `unsupported` on non-macOS | `IGPLAN_TOKEN_KEY_FILE` is unset or unreadable. Point it at a 32-byte key file outside the data directory; without it the CLI fails closed. |
 | `token key file is missing, unreadable or not exactly 32 bytes` | Restore the key file or create a new one (`umask 077; head -c 32 /dev/urandom > token.key`) and reconnect the accounts. The key is never generated automatically. |
+| `token key file must be owned by the current user with mode 0600` | `chmod 600 <key>` (and fix the owner). A group/world-readable key is refused, not silently tightened. |
 | `stored token could not be decrypted; reconnect the account or restore the token key` | Key and token file do not match (wrong or rotated key, tampered or copied file). Restore the original key or reconnect the account; there is no plaintext fallback. |
 | `token key file must not live inside the token directory` | Move the key out of the data directory - a backup of the data must not contain its own decryption key. |
 | `expired` / `revoked` token | Run `accounts refresh <id>` where supported; revoked or expired needs a fresh `accounts connect` and `link_meta_account` consent. Instagram Login refresh only for ≥24h old unexpired tokens; BISU is not refreshed here. |

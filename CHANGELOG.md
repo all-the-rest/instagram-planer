@@ -176,6 +176,17 @@ All notable changes to this project are documented here. Format based on
 
 ### Fixed
 
+- **Token-store review follow-ups (#72)**: the encrypted file store refuses a
+  master key that belongs to another user or is readable by group/others
+  (constant error, never a path), and detects a key or directory that resolves
+  into the token directory through a symlink by comparing physical paths.
+  Temporary token files are fsynced before the rename (and the directory
+  afterwards), so a crash cannot publish an unflushed token; `status()` is a
+  pure probe that no longer creates or chmods the directory. Account metadata
+  records `file:<sha256>` for the file store instead of the misleading
+  `memory` (Keychain stays `keychain:<service>/<id>`), non-ENOENT read errors
+  stay `unavailable`, and the docs describe the Linux store and its same-user
+  limit.
 - **Hostile feed input parses linearly (#63)**: the website source scans
   markup, tags and attributes with single-pass index scans instead of
   backtracking regexes, so a public feed full of unclosed tags or `<` without
