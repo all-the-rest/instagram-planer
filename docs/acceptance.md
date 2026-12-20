@@ -40,16 +40,16 @@ and the rest are corroborating existing suites.
 ### A — Protection (#6)
 
 All A fixtures are synthetic JPEGs; no real shoot is read. `revalidateAsset`
-(`ingest revalidate --asset <id> --volume-root <r> --profile <profile.json>`) re-checks
+(`ingest revalidate --asset <id> --volume-root <r>`) re-checks
 one asset against its source, its volume identity, the resolved path
 containment and its stored content hash; a red decision revokes the derivative,
 a hold keeps it but blocks every use through the unknown classification, and a
 later green result rebuilds a missing derivative.
 
 Revalidation runs automatically before a publish when the scheduler is started
-with `--volume-root <r> --profile <profile.json>` (#33): the publish job and the
+with `--volume-root <r>` (#33): the publish job and the
 publish target call it before any graph call or image session and fail closed on
-a red, unknown, mismatched or ejected source. Without the flags it stays an
+a red, unknown, mismatched or ejected source. Without the flag it stays an
 explicit host-side step, so a source change is not detected. The A8 test proves
 that *once recorded* the red state blocks export, publish and approval
 verification, and the publish tests prove the automatic hook blocks before the
@@ -61,8 +61,8 @@ graph.
 | A2 | Neutral name + embedded red blocks | `tests/acceptance-a.test.ts:A: a neutral filename with an embedded red label is blocked and not stored`; `tests/ingest.test.ts:embedded red label is blocked and not stored` | A |
 | A3 | Yellow name + red metadata and reverse fully block | `tests/acceptance-a.test.ts:A: yellow name with red metadata and red name with yellow metadata both stay blocked`; `tests/policy.test.ts:red wins over yellow in any combination` | A |
 | A4 | Yellow private name only in the private window; no identifying tag/link/co-author | `tests/acceptance-a.test.ts:A: a yellow asset's private name stays in the private window and never reaches the agent view`; `tests/policy.test.ts:yellow post with person tags, collaborators or handle is blocked` | A |
-| A5 | Normal unmarked export usable after confirmation | `tests/acceptance-a.test.ts:A: a normal unmarked export is usable after the profile is confirmed` | A |
-| A6 | Corrupt/unclear profile private diagnosis | `tests/acceptance-a.test.ts:A: corrupt bytes and an unconfirmed profile are held with a private diagnosis`; `tests/ingest.test.ts:malformed JPEG is held, never stored` | A |
+| A5 | Normal unmarked export usable after configuration | `tests/acceptance-a.test.ts:A: a normal unmarked export is usable with the hold disabled` | A |
+| A6 | Corrupt/unclear data private diagnosis | `tests/acceptance-a.test.ts:A: corrupt bytes and an unlabeled image under hold are held with a private diagnosis`; `tests/ingest.test.ts:malformed JPEG is held, never stored` | A |
 | A7 | Volume eject does not swap another disk's file in | `tests/acceptance-a.test.ts:A: an ejected or swapped volume cannot be re-used under the same path`; `tests/ingest.test.ts:same filename on two volumes yields two distinct assets` | A |
 | A8 | Allowed image re-exported red after scheduling blocks the post and revokes the derivative | `tests/acceptance-a.test.ts:A: a source re-exported red after approval turns the asset red and blocks the post`; `tests/publish.test.ts:red asset found after approval fails verification with no graph calls` | A/S |
 | A9 | Red returning with known provenance stays blocked; unknown source held privately | `tests/acceptance-a.test.ts:A: red returning with known provenance stays blocked; an unknown source is held privately` | A |

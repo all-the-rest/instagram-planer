@@ -9,11 +9,9 @@ import { ReferenceProtectPlugin } from "../src/policy/reference-plugin.ts";
 import { ingestFile, publicAssetView } from "../src/ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "../src/ingest/private-view.ts";
 import { inspectJpeg, sanitizeJpeg } from "../src/ingest/jpeg.ts";
-import { jpegFixture as jpeg, testProfile } from "./helpers/jpeg.ts";
+import { jpegFixture as jpeg, testClassification } from "./helpers/jpeg.ts";
 
 // ------------------------------------------------------------------ fixtures
-
-const profile = testProfile;
 
 function setup(): { dir: string; repo: Repository; mediaDir: string; sourceDir: string; cleanup: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "igplan-ingest-"));
@@ -78,11 +76,11 @@ test("red filename is blocked before metadata is read and nothing is written", (
   try {
     writeFileSync(join(s.sourceDir, "motiv-Rot.jpg"), jpeg({ label: "Gelb" }));
     const outcome = ingestFile(
-      { repo: s.repo, plugin: new ReferenceProtectPlugin(profile), mediaDir: s.mediaDir },
+      { repo: s.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: s.mediaDir },
       { sourcePath: join(s.sourceDir, "motiv-Rot.jpg"), volumeRoot: s.sourceDir, volumeLabel: "Intern" },
     );
     assert.equal(outcome.status, "blocked");
-    assert.equal(outcome.reasonCode, "filename_red");
+    assert.equal(outcome.reasonCode, "filename_forbidden");
     assert.equal(outcome.assetId, undefined);
     assert.equal(s.repo.db.prepare("SELECT COUNT(*) AS c FROM assets").get()?.["c"], 0);
   } finally {
@@ -95,7 +93,7 @@ test("embedded red label is blocked and not stored", () => {
   try {
     writeFileSync(join(s.sourceDir, "neutral.jpg"), jpeg({ label: "RED" }));
     const outcome = ingestFile(
-      { repo: s.repo, plugin: new ReferenceProtectPlugin(profile), mediaDir: s.mediaDir },
+      { repo: s.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: s.mediaDir },
       { sourcePath: join(s.sourceDir, "neutral.jpg"), volumeRoot: s.sourceDir, volumeLabel: "Intern" },
     );
     assert.equal(outcome.status, "blocked");
@@ -109,9 +107,9 @@ test("embedded red label is blocked and not stored", () => {
 test("yellow asset is accepted with flag, sanitized derivative and private name only", () => {
   const s = setup();
   try {
-    writeFileSync(join(s.sourceDir, "neutral.jpg"), jpeg({ label: "Gelb", trailing: true }));
+    writeFileSync(join(s.sourceDir, "neutral.jpg"), jpeg({ label: "Yellow", trailing: true }));
     const outcome = ingestFile(
-      { repo: s.repo, plugin: new ReferenceProtectPlugin(profile), mediaDir: s.mediaDir },
+      { repo: s.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: s.mediaDir },
       { sourcePath: join(s.sourceDir, "neutral.jpg"), volumeRoot: s.sourceDir, volumeLabel: "Extern", volumeKind: "external" },
     );
     assert.equal(outcome.status, "accepted");
@@ -136,16 +134,32 @@ test("yellow asset is accepted with flag, sanitized derivative and private name 
   }
 });
 
-test("unmarked export with confirmed profile is a green normal candidate", () => {
+test("unmarked export with the hold off is a green normal candidate", () => {
   const s = setup();
   try {
     writeFileSync(join(s.sourceDir, "normal.jpg"), jpeg());
     const outcome = ingestFile(
-      { repo: s.repo, plugin: new ReferenceProtectPlugin(profile), mediaDir: s.mediaDir },
+      { repo: s.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: s.mediaDir },
       { sourcePath: join(s.sourceDir, "normal.jpg"), volumeRoot: s.sourceDir, volumeLabel: "Intern" },
     );
     assert.equal(outcome.status, "accepted");
     assert.equal(outcome.classification, "green");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("unmarked export with the hold on stays unknown and is not stored", () => {
+  const s = setup();
+  try {
+    writeFileSync(join(s.sourceDir, "normal.jpg"), jpeg());
+    const outcome = ingestFile(
+      { repo: s.repo, plugin: new ReferenceProtectPlugin(testClassification, true), mediaDir: s.mediaDir },
+      { sourcePath: join(s.sourceDir, "normal.jpg"), volumeRoot: s.sourceDir, volumeLabel: "Intern" },
+    );
+    assert.equal(outcome.status, "held");
+    assert.equal(outcome.classification, "unknown");
+    assert.equal(outcome.reasonCode, "unlabeled_held");
   } finally {
     s.cleanup();
   }
@@ -159,7 +173,7 @@ test("a file changed between check and copy is held", () => {
     const outcome = ingestFile(
       {
         repo: s.repo,
-        plugin: new ReferenceProtectPlugin(profile),
+        plugin: new ReferenceProtectPlugin(testClassification, false),
         mediaDir: s.mediaDir,
         readFile: (p) => {
           const bytes = readFileSync(p);
@@ -185,7 +199,7 @@ test("same filename on two volumes yields two distinct assets", () => {
     writeFileSync(join(s.dir, "b.jpg"), jpeg({ label: "Gelb" }));
     const options = {
       repo: s.repo,
-      plugin: new ReferenceProtectPlugin(profile),
+      plugin: new ReferenceProtectPlugin(testClassification, false),
       mediaDir: s.mediaDir,
       volumeIdentity: (root: string) => `identity:${root}`,
     };
@@ -204,7 +218,7 @@ test("malformed JPEG is held, never stored", () => {
   try {
     writeFileSync(join(s.sourceDir, "broken.jpg"), Buffer.from("not a jpeg"));
     const outcome = ingestFile(
-      { repo: s.repo, plugin: new ReferenceProtectPlugin(profile), mediaDir: s.mediaDir },
+      { repo: s.repo, plugin: new ReferenceProtectPlugin(testClassification, false), mediaDir: s.mediaDir },
       { sourcePath: join(s.sourceDir, "broken.jpg"), volumeRoot: s.sourceDir, volumeLabel: "Intern" },
     );
     assert.equal(outcome.status, "held");

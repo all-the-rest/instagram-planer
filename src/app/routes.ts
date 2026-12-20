@@ -717,7 +717,7 @@ const routes: Route[] = [
     minRole: "editor",
     handler: async ({ req, res, url, api }) => {
       if (!api.upload) {
-        throw new AppError(ERROR_CODES.unavailable, "upload is not configured (serve --profile)");
+        throw new AppError(ERROR_CODES.unavailable, "upload is not configured");
       }
       const outcome = await receiveUpload(req, url.searchParams.get("name"), {
         repo: api.repo,

@@ -4,14 +4,18 @@ import {
   type Classification,
   type EligibilityDecision,
   type EligibilityPlugin,
-  type ExportProfile,
 } from "./contract.ts";
-import { isRedName, isYellowName, normalizeFilename } from "./filename.ts";
+import { hasNameMarker, normalizeFilename } from "./filename.ts";
+import {
+  classificationVersion,
+  type PhotoClassificationConfig,
+} from "./classification.ts";
 
 /**
  * Reference eligibility plugin: filename rules first, then embedded label
- * mapping from a locally confirmed export profile. Real deployments may
- * replace this with a private checker/mount; the contract stays the same.
+ * mapping from the classification configuration stored in SQLite. Real
+ * deployments may replace this with a private checker/mount; the contract
+ * stays the same.
  *
  * The plugin only ever reports reason codes, never filenames or labels, so
  * its result can be logged safely.
@@ -19,11 +23,17 @@ import { isRedName, isYellowName, normalizeFilename } from "./filename.ts";
 export class ReferenceProtectPlugin implements EligibilityPlugin {
   readonly id = "reference-protect";
   readonly version: string;
-  private readonly profile: ExportProfile;
+  private readonly config: PhotoClassificationConfig;
+  private readonly holdUnlabeled: boolean;
+  private readonly forbiddenLabels: Set<string>;
+  private readonly anonymousLabels: Set<string>;
 
-  constructor(profile: ExportProfile) {
-    this.profile = profile;
-    this.version = `1:${profile.id}@${profile.version}`;
+  constructor(config: PhotoClassificationConfig, holdUnlabeled: boolean) {
+    this.config = config;
+    this.holdUnlabeled = holdUnlabeled;
+    this.forbiddenLabels = new Set(config.forbidden.lightroomLabel.map(normalizeFilename));
+    this.anonymousLabels = new Set(config.anonymous.lightroomLabel.map(normalizeFilename));
+    this.version = `2:${classificationVersion(config)}@${holdUnlabeled ? "hold" : "open"}`;
   }
 
   evaluate(asset: AssetCandidate): EligibilityDecision {
@@ -39,17 +49,15 @@ export class ReferenceProtectPlugin implements EligibilityPlugin {
       reasonCode,
     });
 
-    // 1. Filename red wins and stops everything before metadata is touched.
-    if (isRedName(asset.filename)) return decide("red", "filename_red");
+    // 1. Filename forbidden wins and stops everything before metadata is touched (I1).
+    if (this.config.forbidden.filename.some((marker) => hasNameMarker(asset.filename, marker))) {
+      return decide("red", "filename_forbidden");
+    }
 
     // 2. Without proven provenance no asset may progress.
     if (!asset.provenanceKnown) return decide("unknown", "provenance_unknown");
 
-    // 3. Without a confirmed export profile, red and unmarked may be
-    //    indistinguishable, so nothing may become green.
-    if (!this.profile.confirmed) return decide("unknown", "export_profile_unconfirmed");
-
-    // 4. Read embedded labels only now, in the trusted layer.
+    // 3. Read embedded labels only now, in the trusted layer.
     let labels: string[];
     try {
       labels = asset.metadataLabels();
@@ -57,30 +65,30 @@ export class ReferenceProtectPlugin implements EligibilityPlugin {
       return decide("unknown", "metadata_unreadable");
     }
 
-    const red = new Set(this.profile.redLabels.map(normalizeFilename));
-    const yellow = new Set(this.profile.yellowLabels.map(normalizeFilename));
-
     let result: Classification = "green";
-    let reason = "no_block_marker";
+    let reason = "no_labels";
     for (const label of labels) {
       const normalized = normalizeFilename(label);
-      if (red.has(normalized)) {
-        result = strictest(result, "red");
-        reason = "metadata_red";
-      } else if (yellow.has(normalized)) {
+      if (this.forbiddenLabels.has(normalized)) {
+        // Red wins over everything, whatever a later label says (I2).
+        result = "red";
+        reason = "metadata_forbidden";
+      } else if (this.anonymousLabels.has(normalized) && result !== "red") {
         result = strictest(result, "yellow");
-        if (reason === "no_block_marker") reason = "metadata_yellow";
+        if (reason === "no_labels") reason = "metadata_anonymous";
       }
     }
 
     // A yellow filename is treated like a yellow label as a cautious default.
-    if (isYellowName(asset.filename)) {
+    const anonymousName = this.config.anonymous.filename.some((marker) => hasNameMarker(asset.filename, marker));
+    if (anonymousName && result !== "red") {
       result = strictest(result, "yellow");
-      if (reason === "no_block_marker") reason = "filename_yellow";
+      if (reason === "no_labels") reason = "filename_anonymous";
     }
 
-    if (labels.length === 0 && result === "green") {
-      return decide("green", "no_labels");
+    // Without a mapped marker nothing may become green while the hold is on (I3).
+    if (result === "green") {
+      return this.holdUnlabeled ? decide("unknown", "unlabeled_held") : decide("green", "no_labels");
     }
     return decide(result, reason);
   }

@@ -9,7 +9,7 @@ import { resolveConfig } from "../src/core/config.ts";
 import { ReferenceProtectPlugin } from "../src/policy/reference-plugin.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
-import { jpegFixture, testProfile } from "./helpers/jpeg.ts";
+import { jpegFixture, testClassification } from "./helpers/jpeg.ts";
 import { sanitizeUploadName } from "../src/ingest/upload.ts";
 
 const TOKEN = "upload-session-token";
@@ -36,7 +36,7 @@ async function withWorld(
   const config = resolveConfig({ dataDir, create: true });
   const db = openDatabase(":memory:");
   const repo = new Repository(db);
-  const upload = options.upload === undefined ? { plugin: new ReferenceProtectPlugin(testProfile) } : options.upload;
+  const upload = options.upload === undefined ? { plugin: new ReferenceProtectPlugin(testClassification, false) } : options.upload;
   const running = await startAppServer({
     config,
     repo,
@@ -150,18 +150,18 @@ test("red filenames are refused without a partial asset", async () => {
   await withWorld(async (world) => {
     const red = await upload(world.call, "motiv-ROT-01.jpg", jpegFixture());
     assert.equal(red.status, 403);
-    assert.match(JSON.stringify(await red.json()), /filename_red/u);
+    assert.match(JSON.stringify(await red.json()), /filename_forbidden/u);
     assertNothingStored(world);
   });
 });
 
-test("an unconfirmed profile holds every upload as unknown", async () => {
+test("an unlabeled hold keeps every upload unknown", async () => {
   await withWorld(async (world) => {
     const response = await upload(world.call, "harmlos.jpg", jpegFixture());
     assert.equal(response.status, 403);
-    assert.match(JSON.stringify(await response.json()), /export_profile_unconfirmed/u);
+    assert.match(JSON.stringify(await response.json()), /unlabeled_held/u);
     assertNothingStored(world);
-  }, { upload: { plugin: new ReferenceProtectPlugin({ ...testProfile, confirmed: false }) } });
+  }, { upload: { plugin: new ReferenceProtectPlugin(testClassification, true) } });
 });
 
 test("wrong MIME and non-JPEG content are refused cleanly", async () => {
@@ -201,7 +201,7 @@ test("the size cap applies to the declared length and to a streamed body", async
     assert.match(JSON.stringify(await streamed.json()), /size limit/u);
 
     assertNothingStored(world);
-  }, { upload: { plugin: new ReferenceProtectPlugin(testProfile), maxBytes: 100 } });
+  }, { upload: { plugin: new ReferenceProtectPlugin(testClassification, false), maxBytes: 100 } });
 });
 
 test("upload needs a session and rejects an agent token even with every capability", async () => {
@@ -290,7 +290,7 @@ test("cookie-authenticated upload needs CSRF and a matching Origin", async () =>
   });
 });
 
-test("upload is disabled without a configured policy profile", async () => {
+test("upload is disabled without a configured policy", async () => {
   await withWorld(async (world) => {
     const disabled = await upload(world.call, "bild.jpg", jpegFixture());
     assert.equal(disabled.status, 503);

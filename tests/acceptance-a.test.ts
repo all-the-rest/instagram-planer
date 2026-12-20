@@ -17,13 +17,13 @@ import { verifyApproval, createApproval } from "../src/approval/approve.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
 import { ReferenceProtectPlugin } from "../src/policy/reference-plugin.ts";
-import type { ExportProfile } from "../src/policy/contract.ts";
+import type { PhotoClassificationConfig } from "../src/policy/classification.ts";
 import { ingestFile, publicAssetView, revalidateAsset } from "../src/ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "../src/ingest/private-view.ts";
 import { checkDraftOffline, exportDraft } from "../src/export/offline.ts";
 import { evaluatePublishGate, type YellowConfirmation } from "../src/policy/gate.ts";
 import { toAgentView, type SourceArticle } from "../src/sources/contract.ts";
-import { jpegFixture, testProfile } from "./helpers/jpeg.ts";
+import { jpegFixture, testClassification } from "./helpers/jpeg.ts";
 import { grantRights, repoFixture } from "./harness/fixtures.ts";
 
 interface Setup {
@@ -54,8 +54,11 @@ function setup(): Setup {
   };
 }
 
-function plugin(profile: ExportProfile = testProfile): ReferenceProtectPlugin {
-  return new ReferenceProtectPlugin(profile);
+function plugin(
+  config: PhotoClassificationConfig = testClassification,
+  holdUnlabeled = false,
+): ReferenceProtectPlugin {
+  return new ReferenceProtectPlugin(config, holdUnlabeled);
 }
 
 function assetCount(repo: Repository): number {
@@ -115,7 +118,7 @@ test("A: a neutral filename with an embedded red label is blocked and not stored
       { sourcePath: path, volumeRoot: s.sourceDir, volumeLabel: "Intern" },
     );
     assert.equal(outcome.status, "blocked");
-    assert.equal(outcome.reasonCode, "metadata_red");
+    assert.equal(outcome.reasonCode, "metadata_forbidden");
     assert.equal(assetCount(s.repo), 0);
     assert.deepEqual(readdirSync(s.mediaDir), []);
   } finally {
@@ -140,7 +143,7 @@ test("A: yellow name with red metadata and red name with yellow metadata both st
       { sourcePath: redYellow, volumeRoot: s.sourceDir, volumeLabel: "Intern" },
     );
     assert.equal(second.status, "blocked");
-    assert.equal(second.reasonCode, "filename_red");
+    assert.equal(second.reasonCode, "filename_forbidden");
     assert.equal(assetCount(s.repo), 0);
   } finally {
     s.close();
@@ -202,7 +205,7 @@ test("A: a yellow asset's private name stays in the private window and never rea
     const decision = {
       assetId,
       classification: "yellow" as const,
-      reasonCode: "filename_yellow",
+      reasonCode: "filename_anonymous",
       policyVersion: asset.classificationVersion ?? "v1",
       pluginId: "reference-protect",
     };
@@ -239,7 +242,7 @@ test("A: a yellow asset's private name stays in the private window and never rea
 
 // ------------------------------------------------------ A5 normal candidate
 
-test("A: a normal unmarked export is usable after the profile is confirmed", () => {
+test("A: a normal unmarked export is usable with the hold disabled", () => {
   const s = repoFixture({ count: 0 });
   try {
     const source = join(s.dir, "neutral.jpg");
@@ -268,7 +271,7 @@ test("A: a normal unmarked export is usable after the profile is confirmed", () 
 
 // ------------------------------------------------- A6 corrupt / unclear data
 
-test("A: corrupt bytes and an unconfirmed profile are held with a private diagnosis", () => {
+test("A: corrupt bytes and an unlabeled image under hold are held with a private diagnosis", () => {
   const s = setup();
   try {
     const corrupt = join(s.sourceDir, "broken.jpg");
@@ -283,11 +286,11 @@ test("A: corrupt bytes and an unconfirmed profile are held with a private diagno
 
     const unmarked = sourceFile(s, "neutral-2.jpg");
     const second = ingestFile(
-      { repo: s.repo, plugin: plugin({ ...testProfile, confirmed: false }), mediaDir: s.mediaDir },
+      { repo: s.repo, plugin: plugin(testClassification, true), mediaDir: s.mediaDir },
       { sourcePath: unmarked, volumeRoot: s.sourceDir, volumeLabel: "Intern" },
     );
     assert.equal(second.status, "held");
-    assert.equal(second.reasonCode, "export_profile_unconfirmed");
+    assert.equal(second.reasonCode, "unlabeled_held");
 
     assert.equal(assetCount(s.repo), 0);
     assert.deepEqual(diagnoseAssets(s.repo), []);

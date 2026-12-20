@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { test } from "node:test";
-import { jpegFixture, testProfile } from "./helpers/jpeg.ts";
+import { jpegFixture } from "./helpers/jpeg.ts";
 
 const run = promisify(execFile);
 
@@ -58,18 +58,16 @@ test("ingest summary is anonymous; private list shows the original name", async 
     mkdirSync(source);
     writeFileSync(join(source, "neutral.jpg"), jpegFixture({ label: "Gelb" }));
     writeFileSync(join(source, "motiv-Rot.jpg"), jpegFixture());
-    const profilePath = join(dir, "profile.json");
-    writeFileSync(profilePath, JSON.stringify(testProfile));
     const dataDir = join(dir, "data");
 
     const ingest = await cli([
       "ingest", "--path", source, "--volume-root", source, "--volume-label", "Intern",
-      "--profile", profilePath, "--data-dir", dataDir, "--json",
+      "--data-dir", dataDir, "--json",
     ]);
     assert.equal(ingest.code, 0);
     const summary = JSON.parse(ingest.stdout) as { counts: Record<string, number> };
-    assert.equal(summary.counts["accepted:yellow:metadata_yellow"], 1);
-    assert.equal(summary.counts["blocked:red:filename_red"], 1);
+    assert.equal(summary.counts["accepted:yellow:metadata_anonymous"], 1);
+    assert.equal(summary.counts["blocked:red:filename_forbidden"], 1);
     assert.equal(ingest.stdout.includes("neutral.jpg"), false);
     assert.equal(ingest.stdout.includes("motiv-Rot.jpg"), false);
 
@@ -81,6 +79,64 @@ test("ingest summary is anonymous; private list shows the original name", async 
     const diagnosis = await cli(["private", "diagnose", "--data-dir", dataDir, "--json"]);
     const rows = JSON.parse(diagnosis.stdout) as { classification: string; count: number }[];
     assert.equal(rows[0]?.classification, "yellow");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("classification show/set/hold-unlabeled/reset round-trips through the database", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-classification-"));
+  try {
+    const dataDir = join(dir, "data");
+    const shown = await cli(["classification", "show", "--data-dir", dataDir, "--json"]);
+    assert.equal(shown.code, 0);
+    const defaults = JSON.parse(shown.stdout) as {
+      forbidden: { filename: string[] };
+      holdUnlabeled: boolean;
+      version: string;
+    };
+    assert.deepEqual(defaults.forbidden.filename, ["Rot", "Red"]);
+    assert.equal(defaults.holdUnlabeled, true);
+
+    const file = join(dir, "classification.json");
+    writeFileSync(file, JSON.stringify({
+      forbidden: { filename: ["-Rot"], lightroomLabel: ["Red"] },
+      anonymous: { filename: ["-Gelb"], lightroomLabel: ["Yellow"] },
+    }));
+    const set = await cli(["classification", "set", "--file", file, "--data-dir", dataDir, "--json"]);
+    assert.equal(set.code, 0, set.stderr);
+    assert.equal((await cli(["classification", "hold-unlabeled", "off", "--data-dir", dataDir])).code, 0);
+
+    const changed = JSON.parse((await cli(["classification", "show", "--data-dir", dataDir, "--json"])).stdout) as {
+      anonymous: { filename: string[] };
+      holdUnlabeled: boolean;
+      version: string;
+    };
+    assert.deepEqual(changed.anonymous.filename, ["-Gelb"]);
+    assert.equal(changed.holdUnlabeled, false);
+    assert.notEqual(changed.version, defaults.version);
+
+    assert.equal((await cli(["classification", "reset", "--data-dir", dataDir])).code, 0);
+    const after = JSON.parse((await cli(["classification", "show", "--data-dir", dataDir, "--json"])).stdout) as {
+      holdUnlabeled: boolean;
+      version: string;
+    };
+    assert.equal(after.holdUnlabeled, true);
+    assert.equal(after.version, defaults.version);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("classification set rejects an invalid file without echoing it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-classification-bad-"));
+  try {
+    const file = join(dir, "bad.json");
+    writeFileSync(file, JSON.stringify({ forbidden: { filename: ["Rot"] } }));
+    const result = await cli(["classification", "set", "--file", file, "--data-dir", join(dir, "data")]);
+    assert.equal(result.code, 3);
+    assert.match(result.stderr, /classification config must be/);
+    assert.equal(result.stderr.includes("Rot"), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -18,7 +18,7 @@ private filenames, paths or tokens appear here.
   Without it the token store fails closed (`unsupported`).
 - **Node >= 24** and **pnpm**. No external image tools (ImageMagick, ExifTool,
   RAW converters) are required by the core: JPEG inspection, metadata stripping
-  and sanitized derivatives are built in. A private export-profile checker or
+  and sanitized derivatives are built in. A private classification checker or
   protection mount may live outside this repository.
 - Install and verify:
 
@@ -62,27 +62,39 @@ private filenames, paths or tokens appear here.
 
 ## 2. First run
 
-1. **Test the export profile.** Create a small JSON with `id`, `version`,
-   `redLabels`, `yellowLabels` and `confirmed: true`, but only set `confirmed`
-   after *you* have verified that red, yellow and unmarked exports are
-   distinguishable. There is no separate `profile test` command: run `ingest`
-   on harmless synthetic copies and read the counts (a `confirmed: false`
-   profile never yields `green`). The test fixture in
-   `tests/helpers/jpeg.ts:testProfile` shows the shape.
+1. **Configure photo classification.** The mapping lives in SQLite, not in a
+   JSON profile:
+
+   ```sh
+   pnpm cli classification show
+   pnpm cli classification set --file <classification.json>
+   pnpm cli classification hold-unlabeled on|off
+   ```
+
+   Each class (`forbidden`, `anonymous`) lists `filename` and `lightroomLabel`
+   markers. Lightroom writes **English** XMP labels (`Red`, `Yellow`); the
+   filename convention is **German** (`-Rot`, `-Gelb`). The defaults cover both.
+   `hold-unlabeled` (default `on`) keeps an image without a mapped marker
+   `unknown`; only turn it off after *you* verified that red, yellow and
+   unmarked exports are distinguishable. There is no separate classification
+   test command: run `ingest` on harmless synthetic copies and read the counts
+   (`tests/helpers/jpeg.ts:testClassification` shows a config).
 2. **Ingest image locations.** Run once per location (article export folder,
    extra-image folder, mounted source). `--volume-root` is the stable root and
    `--volume-label` the human label; original names and paths stay in the DB:
 
    ```sh
    pnpm cli ingest --path <folder> --volume-root <root> --volume-label <label> \
-     --profile <profile.json> --data-dir <dataDir>
+     --data-dir <dataDir>
    ```
 
    Counts such as `accepted:green:no_labels 1`,
-   `accepted:yellow:filename_yellow 1`, `blocked:red:filename_red 1` are the
-   expected shape. A red file is blocked before metadata is read and never
-   enters the register; a changed/unreadable file is held as `unknown`.
-   Mounting a new source is a consequential action (`mount_source` consent).
+   `accepted:yellow:filename_anonymous 1`, `blocked:red:filename_forbidden 1`
+   are the expected shape (with the hold on, an unmarked file is
+   `held:unknown:unlabeled_held`). A red file is blocked before metadata is
+   read and never enters the register; a changed/unreadable file is held as
+   `unknown`. Mounting a new source is a consequential action
+   (`mount_source` consent).
 3. **Choose a source for a draft:** an article from the synced archive, a folder
    or a file list, with extra images from another ingest. Red/unknown assets
    never appear; cover images count once even when also in a gallery.
@@ -234,21 +246,21 @@ If the UI runs on a phone or laptop but the images live there, upload them
 instead of copying them to the Mac first:
 
 ```sh
-pnpm cli serve --profile <export-profile.json>
-# or: IGPLAN_EXPORT_PROFILE=<export-profile.json> pnpm cli serve
+pnpm cli serve
 ```
 
-The profile is the same JSON you pass to `ingest --profile`; without one the
-upload endpoint answers "not configured". In the UI open **Neuer Entwurf** and
-use **Bild vom Gerät hochladen**. The endpoint is `POST /api/v1/assets/upload`
+The upload policy is the stored classification config (`classification show`);
+there is no per-serve profile. With `classification hold-unlabeled on` an
+unmarked upload stays `unknown` and is refused. In the UI open **Neuer Entwurf**
+and use **Bild vom Gerät hochladen**. The endpoint is `POST /api/v1/assets/upload`
 (human session; cookie-authenticated calls need the CSRF token, never an agent
 capability).
 
 - The bytes stream into a private temporary file (max 8 MiB, `image/jpeg`
   only - the archive, export and publishing pipeline is JPEG-based; a PNG or
   other type is refused with a clear error) and then run through the same
-  ingest pipeline: red/yellow filename rules, the confirmed-profile gate,
-  embedded label mapping, metadata stripping and the JPEG sanitizer.
+  ingest pipeline: filename rules, the classification hold, embedded label
+  mapping, metadata stripping and the JPEG sanitizer.
 - A file is only registered after an accepted decision. Red, unknown,
   oversized, wrong-MIME or malformed uploads leave no asset and no derivative
   behind; the temporary copy is always removed.
