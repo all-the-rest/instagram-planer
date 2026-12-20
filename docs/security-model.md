@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain token storage and login-path refresh (#9) ship against mocks. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
+**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -283,16 +283,17 @@ GitHub Issues.
 
 ### Token leakage or expiry
 
-- Implemented (#9, mock-tested): per-account OAuth tokens are generic-password
-  items in the login Keychain under service `com.all-the-rest.instagram-planer`,
-  one item per account id. `src/accounts/token-store.ts` talks to `security`
-  through `execFile` argument arrays (no shell, no `-A`, errors are constant
-  strings). Non-secret metadata lives separately in DB settings under
-  `token.meta.<accountId>`; tokens are never printed, logged or returned by the
-  CLI/API. Refresh is proactive (<7 days left) and login-path specific:
-  Instagram Login uses `ig_refresh_token` only for tokens ≥24h old, unexpired
-  and correctly scoped; Unified Login/BISU tokens are never refreshed by this
-  tool. Locked/revoked/expired/missing tokens give an actionable state.
+- Implemented (#9, mock-tested): on macOS per-account OAuth tokens are
+  generic-password items in the login Keychain under service
+  `com.all-the-rest.instagram-planer`, one item per account id; on other hosts
+  the encrypted file store below holds them. `src/accounts/token-store.ts`
+  talks to `security` through `execFile` argument arrays (no shell, no `-A`,
+  errors are constant strings). Non-secret metadata lives separately in DB
+  settings under `token.meta.<accountId>`; tokens are never printed, logged or
+  returned by the CLI/API. Refresh is proactive (<7 days left) and login-path
+  specific: Instagram Login uses `ig_refresh_token` only for tokens ≥24h old,
+  unexpired and correctly scoped; Unified Login/BISU tokens are never refreshed
+  by this tool. Locked/revoked/expired/missing tokens give an actionable state.
 - **Documented argv limitation:** headless `security add-generic-password` has
   no reliable password-from-stdin mode, so the secret is passed as `-w <value>`
   and is briefly visible in the process list. This is a real residual risk, not
@@ -302,19 +303,27 @@ GitHub Issues.
   keychain explicitly, and a lock produces a `locked` state with
   "keychain locked: unlock or reconnect" instead of a silent publish-time
   failure. The unlock/reconnect remains a user action on the Mac.
-- **Non-macOS hosts (#69, first slice):** with `IGPLAN_TOKEN_KEY_FILE`, a
-  32-byte operator-managed master key outside the data directory enables
+- **Non-macOS hosts (#69):** with `IGPLAN_TOKEN_KEY_FILE`, a 32-byte
+  operator-managed master key outside the data directory enables
   `EncryptedFileTokenStore`: one file per account named
   `token-<sha256(accountId)>.json`, AES-256-GCM with a fresh 12-byte nonce and
   16-byte tag per write, the account id as AAD, 0600 in the 0700 data
-  directory and an atomic temporary-file rename. A missing/short key, unknown envelope version, wrong key or a
-  flipped ciphertext/tag byte all become the same constant `unavailable`
-  error - no plaintext fallback and no automatic key generation. Honest
-  limit: this protects tokens at rest (stolen disk, backup, copied file) and
-  binds a token file to its account; it is not a boundary against code
-  execution in the app process, which can read the key file and the
-  decrypted token in memory. Without the variable the store stays
-  `unsupported`.
+  directory, an fsynced temporary file plus rename (directory fsync
+  afterwards) and a pure `status()` probe that never creates or chmods. The key
+  location is compared by physical path, so a symlink into the data directory
+  is refused; the key file must belong to the current user and not be readable
+  by group or others (0600), otherwise the store fails closed. A
+  missing/short/too-open key, unknown envelope version or algorithm, wrong key
+  or a flipped ciphertext/tag byte all become the same constant `unavailable`
+  error - no plaintext fallback and no automatic key generation. Honest limit:
+  this protects tokens at rest (stolen disk, backup, copied file) and binds a
+  token file to its account; it is not a boundary against code execution in
+  the app process and not against any other process of the same OS user -
+  including the agent shell or an OpenCode subprocess - which can read the key
+  file and the token files with the user's permissions, nor against a
+  compromised operator account. On the same machine the key separates
+  copies/backups, not a same-user attacker. Without the variable the store
+  stays `unsupported`.
 
 ### Stop control
 

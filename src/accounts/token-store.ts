@@ -1,7 +1,9 @@
 /**
  * Per-account token storage (#9).
  *
- * Only the secret lives in the macOS Keychain. Non-secret metadata (expiry,
+ * On macOS only the secret lives in the login Keychain. On other hosts an
+ * operator-configured encrypted file store (`IGPLAN_TOKEN_KEY_FILE`) can hold
+ * it instead; without one the store fails closed. Non-secret metadata (expiry,
  * scopes, account id, username, IG id, login method, revoked flag) lives in the
  * private SQLite settings table under `token.meta.<accountId>`; see
  * `TokenMetadata` below. The Keychain item is a generic password with service

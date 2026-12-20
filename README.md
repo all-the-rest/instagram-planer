@@ -8,8 +8,8 @@ Secure Enclave/Touch ID proof is still open; no release yet).
 A local-first planner for a professional Instagram account: find what is still
 unposted, build a draft from your own archive with AI assistance, review it in
 a phone-shaped preview, approve it privately, and publish it on a schedule.
-Drafts, media, archive data and approvals stay on your Mac. Nothing is posted
-automatically without a separate human decision.
+Drafts, media, archive data and approvals stay on your machine. Nothing is
+posted automatically without a separate human decision.
 
 ## Visual tour
 
@@ -140,8 +140,9 @@ they cannot become decorative. Deliberate updates are documented in
   sanitized JPEGs, caption and manifest locally; comments and field-level
   suggestions come from OpenCode via a capability-scoped loopback API. The
   agent cannot approve, publish, expand sources or see original filenames.
-- **Privacy & security model:** opaque asset IDs, local SQLite/Keychain,
-  consent gates, no hosted backend, no second chat. See
+- **Privacy & security model:** opaque asset IDs, local SQLite plus the macOS
+  Keychain or an encrypted token file (`IGPLAN_TOKEN_KEY_FILE`, #69), consent
+  gates, no hosted backend, no second chat. See
   [docs/security-model.md](docs/security-model.md).
 
 ## Quick start

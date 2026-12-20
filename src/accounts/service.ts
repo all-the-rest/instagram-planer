@@ -4,6 +4,7 @@
  * repository and all return values carry only non-secret metadata.
  */
 
+import { createHash } from "node:crypto";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { newPrefixedId } from "../core/ids.ts";
 import { GRAPH_API_BASE } from "../core/meta.ts";
@@ -28,6 +29,7 @@ import {
   type TokenExchange,
 } from "./oauth.ts";
 import {
+  EncryptedFileTokenStore,
   KEYCHAIN_SERVICE,
   MacKeychainTokenStore,
   tokenMetadataKey,
@@ -348,6 +350,19 @@ function accountView(repo: Repository, accountId: string, activeId: string | nul
 }
 
 /**
+ * Non-secret descriptor of where an account's secret lives. The encrypted
+ * file store names the hashed file (the same sha256 as the file name), never
+ * a path or the account id.
+ */
+function tokenRefFor(store: TokenStore, accountId: string): string {
+  if (store instanceof MacKeychainTokenStore) return `keychain:${KEYCHAIN_SERVICE}/${accountId}`;
+  if (store instanceof EncryptedFileTokenStore) {
+    return `file:${createHash("sha256").update(accountId, "utf8").digest("hex")}`;
+  }
+  return "memory";
+}
+
+/**
  * Run one official OAuth flow and link the resulting account. The token is
  * written to the secure store before any DB row; a DB failure removes it again.
  */
@@ -515,9 +530,7 @@ export async function connectAccount(options: ConnectAccountOptions): Promise<Ac
       "account is already connected with a different login method; tokens must not be mixed");
   }
   const accountId = existing?.id ?? newPrefixedId("ac");
-  const tokenRef = options.tokenStore instanceof MacKeychainTokenStore
-    ? `keychain:${KEYCHAIN_SERVICE}/${accountId}`
-    : "memory";
+  const tokenRef = tokenRefFor(options.tokenStore, accountId);
   const metadata: TokenMetadata = {
     accountId,
     username: identity.username,

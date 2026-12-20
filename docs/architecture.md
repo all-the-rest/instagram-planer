@@ -55,8 +55,9 @@ archive, or a custom Instagram login for third-party clients.
 1. **Configure (private).** The operator adds allowed sources/adapters, connects
    an Instagram account through the official OAuth flow and runs the account
    capability check. Only the operator can expand sources or grant data
-   permissions. OAuth tokens stay in the private host layer (macOS Keychain
-   planned) and are never exposed to the agent or frontend.
+   permissions. OAuth tokens stay in the private host layer (macOS Keychain;
+   on other hosts the encrypted file store with `IGPLAN_TOKEN_KEY_FILE`) and
+   are never exposed to the agent or frontend.
 2. **Read and classify assets (private).** The content-source adapter or
    folder/file source supplies assets. Filename rules are checked before any
    metadata read or decoding; then embedded metadata and classification rules
@@ -170,7 +171,8 @@ an agent-supplied `allowed=true` or approval boolean is ignored.
 SQLite entities:
 
 - **Account:** local account record, login method, external account ID/username,
-  token reference (Keychain item), scopes, capability matrix, status.
+  token reference (Keychain item or `file:<sha256>` token file), scopes,
+  capability matrix, status.
 - **Source / asset:** stable asset ID, opaque public ID, private source volume/
   path reference, classification version/reason, content hash, dimensions,
   orientation, provenance; derivatives stored separately.
@@ -252,17 +254,24 @@ version-dependent and must be rechecked in the account-check work package.
   local profile; connection lifetime is enforced locally, and the profile can
   be removed explicitly. SDK limits (e.g. queued/buffered byte caps and no
   per-connection flow control) inform timeouts and concurrency limits.
-- **macOS token storage (implemented for mocks in #9):** per-account OAuth
-  tokens are generic passwords in the login Keychain via the `security` CLI,
-  service `com.all-the-rest.instagram-planer`, one item per account id; avoid
-  `-A`. `execFile` argument arrays avoid shell injection, but headless
-  `security` requires `-w <secret>` (briefly visible in the process list) — a
-  documented limitation, see docs/security-model.md. Non-secret metadata lives
-  in DB settings (`token.meta.<accountId>`). Refresh is proactive before
-  expiry, login-path specific and never mixes tokens between paths. A
-  LaunchAgent may run without an unlocked keychain; a lock becomes an explicit
-  `locked` state with a reconnect instruction, never a silent publish failure.
-  `keytar` is archived/unmaintained and is not used.
+- **Token storage (implemented for mocks in #9; file store #69):** on macOS,
+  per-account OAuth tokens are generic passwords in the login Keychain via the
+  `security` CLI, service `com.all-the-rest.instagram-planer`, one item per
+  account id; avoid `-A`. `execFile` argument arrays avoid shell injection, but
+  headless `security` requires `-w <secret>` (briefly visible in the process
+  list) — a documented limitation, see docs/security-model.md. On other hosts
+  `IGPLAN_TOKEN_KEY_FILE` selects `EncryptedFileTokenStore`: one AES-256-GCM
+  file per account (`token-<sha256(accountId)>.json`, fresh nonce/tag per
+  write, account id as AAD, 0600 in the 0700 data directory, fsynced temporary
+  file + rename) with a 32-byte operator-managed master key outside the data
+  directory (checked by physical path, owner and 0600 mode); without it the
+  store fails closed. Non-secret metadata lives in DB settings
+  (`token.meta.<accountId>`); the token reference is the Keychain item or
+  `file:<sha256>`. Refresh is proactive before expiry, login-path specific and
+  never mixes tokens between paths. A LaunchAgent may run without an unlocked
+  keychain; a lock becomes an explicit `locked` state with a reconnect
+  instruction, never a silent publish failure. `keytar` is
+  archived/unmaintained and is not used.
 
 ### Connected account capability matrix (#1, verified 2026-12-17)
 

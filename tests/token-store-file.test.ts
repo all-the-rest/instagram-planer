@@ -3,6 +3,7 @@
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -11,6 +12,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,8 +29,11 @@ import {
 } from "../src/accounts/token-store.ts";
 import {
   TOKEN_DECRYPT_FAILED_MESSAGE,
+  TOKEN_FILE_UNAVAILABLE_MESSAGE,
   TOKEN_KEY_LOCATION_MESSAGE,
+  TOKEN_KEY_PERMISSIONS_MESSAGE,
   TOKEN_KEY_UNAVAILABLE_MESSAGE,
+  TOKEN_WRITE_FAILED_MESSAGE,
 } from "../src/accounts/token-store-file.ts";
 
 const SECRET = "secret-access-token-DO-NOT-LOG";
@@ -73,6 +78,10 @@ function onlyTokenFile(directory: string): string {
   const [file] = files;
   assert.ok(file);
   return join(directory, file);
+}
+
+function tokenPath(directory: string, accountId: string): string {
+  return join(directory, `token-${createHash("sha256").update(accountId, "utf8").digest("hex")}.json`);
 }
 
 function envelopeOf(file: string): Record<string, unknown> {
@@ -168,12 +177,12 @@ test("missing or short key files fail closed and never create state", async () =
     assert.equal(existsSync(f.dataDir), false);
 
     // An already stored token becomes unreadable when the key disappears.
-    writeFileSync(f.keyFile, Buffer.alloc(32, 0x2a));
+    writeFileSync(f.keyFile, Buffer.alloc(32, 0x2a), { mode: 0o600 });
     await f.store.set("ac_1", sampleToken());
     rmSync(f.keyFile);
     await assert.rejects(f.store.get("ac_1"), isConstantFailure(TOKEN_KEY_UNAVAILABLE_MESSAGE));
 
-    writeFileSync(f.keyFile, Buffer.alloc(31, 1));
+    writeFileSync(f.keyFile, Buffer.alloc(31, 1), { mode: 0o600 });
     assert.equal(await f.store.status(), "unsupported");
     await assert.rejects(f.store.get("ac_1"), isConstantFailure(TOKEN_KEY_UNAVAILABLE_MESSAGE));
     await assert.rejects(f.store.set("ac_1", sampleToken()), isConstantFailure(TOKEN_KEY_UNAVAILABLE_MESSAGE));
@@ -252,6 +261,155 @@ test("a key file inside the token directory is refused", () => {
     assert.doesNotThrow(
       () => new EncryptedFileTokenStore({ directory: f.dataDir, keyFile: join(f.root, "data.key") }),
     );
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a key symlink or symlinked directory that resolves into the token directory is refused", () => {
+  const f = fixture();
+  try {
+    mkdirSync(f.dataDir, { recursive: true });
+    const innerKey = join(f.dataDir, "token.key");
+    writeFileSync(innerKey, Buffer.alloc(32, 0x2a), { mode: 0o600 });
+
+    // Key is a symlink whose physical target is inside the directory.
+    const keyLink = join(f.root, "linked.key");
+    symlinkSync(innerKey, keyLink);
+    assert.throws(
+      () => new EncryptedFileTokenStore({ directory: f.dataDir, keyFile: keyLink }),
+      (error: unknown) => error instanceof AppError && error.message === TOKEN_KEY_LOCATION_MESSAGE,
+    );
+
+    // The directory itself is reached through a symlink; the physical paths
+    // still overlap.
+    const dirLink = join(f.root, "data-link");
+    symlinkSync(f.dataDir, dirLink);
+    assert.throws(
+      () => new EncryptedFileTokenStore({ directory: dirLink, keyFile: innerKey }),
+      (error: unknown) => error instanceof AppError && error.message === TOKEN_KEY_LOCATION_MESSAGE,
+    );
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("status is a pure probe: available with a valid key and no mkdir/chmod", async () => {
+  const f = fixture();
+  try {
+    assert.equal(await f.store.status(), "available");
+    // A probe must not create the directory as a side effect.
+    assert.equal(existsSync(f.dataDir), false);
+
+    mkdirSync(f.dataDir, { recursive: true, mode: 0o755 });
+    assert.equal(await f.store.status(), "available");
+    // ... and must not tighten an existing directory either (set does that).
+    assert.equal(statSync(f.dataDir).mode & 0o777, 0o755);
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a group/world-readable key is refused instead of silently used", async () => {
+  const f = fixture();
+  try {
+    chmodSync(f.keyFile, 0o644);
+    assert.equal(await f.store.status(), "unsupported");
+    await assert.rejects(f.store.set("ac_1", sampleToken()), isConstantFailure(TOKEN_KEY_PERMISSIONS_MESSAGE));
+
+    chmodSync(f.keyFile, 0o600);
+    assert.equal(await f.store.status(), "available");
+    await f.store.set("ac_1", sampleToken());
+    assert.deepEqual(await f.store.get("ac_1"), sampleToken());
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("non-canonical base64, wrong algorithm and wrong nonce/tag lengths fail closed", async () => {
+  const f = fixture();
+  try {
+    const mutations: ((envelope: Record<string, unknown>) => void)[] = [
+      (envelope) => {
+        envelope["alg"] = "aes-128-gcm";
+      },
+      (envelope) => {
+        envelope["nonce"] = Buffer.alloc(11).toString("base64");
+      },
+      (envelope) => {
+        envelope["tag"] = Buffer.alloc(15).toString("base64");
+      },
+      // "QR==" decodes to one byte but is not the canonical encoding ("QQ==").
+      (envelope) => {
+        envelope["ciphertext"] = "QR==";
+      },
+    ];
+    for (const mutate of mutations) {
+      await f.store.set("ac_1", sampleToken());
+      const file = onlyTokenFile(f.dataDir);
+      const envelope = envelopeOf(file);
+      mutate(envelope);
+      writeEnvelope(file, envelope);
+      await assert.rejects(f.store.get("ac_1"), isConstantFailure(TOKEN_DECRYPT_FAILED_MESSAGE));
+    }
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a non-ENOENT token read error is unavailable, never a missing token", async () => {
+  const f = fixture();
+  try {
+    // A directory at the token path makes the read fail with EISDIR.
+    mkdirSync(tokenPath(f.dataDir, "ac_1"), { recursive: true });
+    await assert.rejects(f.store.get("ac_1"), isConstantFailure(TOKEN_FILE_UNAVAILABLE_MESSAGE));
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("an unreadable token file is unavailable, not null", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  const f = fixture();
+  try {
+    await f.store.set("ac_1", sampleToken());
+    chmodSync(onlyTokenFile(f.dataDir), 0o000);
+    await assert.rejects(f.store.get("ac_1"), isConstantFailure(TOKEN_FILE_UNAVAILABLE_MESSAGE));
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a failed rename reports the constant write error and removes the temporary file", async () => {
+  const f = fixture();
+  try {
+    // The target path is a directory: rename(tmp, target) fails after the
+    // temporary file was written.
+    mkdirSync(tokenPath(f.dataDir, "ac_1"), { recursive: true });
+    await assert.rejects(f.store.set("ac_1", sampleToken()), isConstantFailure(TOKEN_WRITE_FAILED_MESSAGE));
+    assert.deepEqual(readdirSync(f.dataDir), [
+      `token-${createHash("sha256").update("ac_1", "utf8").digest("hex")}.json`,
+    ]);
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("constant error messages never contain a path", () => {
+  const f = fixture();
+  try {
+    const messages = [
+      TOKEN_KEY_UNAVAILABLE_MESSAGE,
+      TOKEN_KEY_PERMISSIONS_MESSAGE,
+      TOKEN_DECRYPT_FAILED_MESSAGE,
+      TOKEN_FILE_UNAVAILABLE_MESSAGE,
+      TOKEN_WRITE_FAILED_MESSAGE,
+      TOKEN_KEY_LOCATION_MESSAGE,
+    ];
+    for (const message of messages) {
+      for (const pathPart of [f.root, f.dataDir, f.keyFile]) {
+        assert.equal(message.includes(pathPart), false);
+      }
+    }
   } finally {
     cleanup(f);
   }

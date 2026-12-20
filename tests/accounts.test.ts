@@ -1,9 +1,10 @@
 /** #9: mock-only OAuth, token storage, refresh and multi-account lifecycle. */
 
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { request } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -24,6 +25,8 @@ import {
   type LoopbackCallbackOptions,
 } from "../src/accounts/oauth.ts";
 import {
+  EncryptedFileTokenStore,
+  KEYCHAIN_SERVICE,
   MacKeychainTokenStore,
   MemoryTokenStore,
   tokenMetadataKey,
@@ -31,6 +34,7 @@ import {
   type SecurityExec,
   type StoredToken,
   type TokenMetadata,
+  type TokenStore,
 } from "../src/accounts/token-store.ts";
 import {
   assertAccountMatches,
@@ -1111,7 +1115,7 @@ test("unsupported token stores fail closed with the actionable message", async (
 
 function connectOnce(
   repo: Repository,
-  store: MemoryTokenStore,
+  store: TokenStore,
   identity: { externalAccountId: string; username: string },
   loginMethod: "instagram_login" | "unified_login" = "instagram_login",
 ) {
@@ -1140,6 +1144,31 @@ function connectOnce(
     },
   }).then((account) => ({ account, urls }));
 }
+
+test("tokenRef names the encrypted file store and keeps Keychain as Keychain", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-token-ref-"));
+  const { db, repo } = setup();
+  try {
+    const keyFile = join(dir, "token.key");
+    writeFileSync(keyFile, Buffer.alloc(32, 0x2a), { mode: 0o600 });
+    const fileStore = new EncryptedFileTokenStore({ directory: join(dir, "data"), keyFile });
+    const viaFile = await connectOnce(repo, fileStore, { externalAccountId: "ig-file", username: "file-user" });
+    const fileMeta = repo.getSetting<TokenMetadata | null>(tokenMetadataKey(viaFile.account.id), null);
+    assert.equal(
+      fileMeta?.tokenRef,
+      `file:${createHash("sha256").update(viaFile.account.id, "utf8").digest("hex")}`,
+    );
+    assert.equal(fileMeta?.tokenRef.includes("memory"), false);
+
+    const keychainStore = new MacKeychainTokenStore({ exec: async () => ({ stdout: "", stderr: "" }) });
+    const viaKeychain = await connectOnce(repo, keychainStore, { externalAccountId: "ig-keychain", username: "keychain-user" });
+    const keychainMeta = repo.getSetting<TokenMetadata | null>(tokenMetadataKey(viaKeychain.account.id), null);
+    assert.equal(keychainMeta?.tokenRef, `keychain:${KEYCHAIN_SERVICE}/${viaKeychain.account.id}`);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("connect/switch/disconnect lifecycle keeps drafts and jobs isolated per account", async () => {
   const { db, repo, store } = setup();
@@ -1279,6 +1308,60 @@ test("CLI accounts list/status fail closed on hosts without a secure token store
       assert.equal(result.code, 8, result.stderr);
       assert.match(result.stderr, /secure token storage requires macOS Keychain/u);
       assert.equal(result.stderr.includes(SECRET), false);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The encrypted file store is only selectable on non-darwin hosts; this guards
+// that tokenStoreOptions() and both createTokenStore() call sites (serve,
+// accounts) actually receive IGPLAN_TOKEN_KEY_FILE.
+test("CLI wires IGPLAN_TOKEN_KEY_FILE into serve and accounts", { skip: process.platform === "darwin" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-token-cli-"));
+  const dataDir = join(dir, "data");
+  const keyFile = join(dir, "token.key");
+  writeFileSync(keyFile, Buffer.alloc(32, 0x2a), { mode: 0o600 });
+  const env = { ...process.env, IGPLAN_TOKEN_KEY_FILE: keyFile };
+  try {
+    const status = await cli(["accounts", "status", "--data-dir", dataDir, "--json"], env);
+    assert.equal(status.code, 0, status.stderr);
+    assert.equal((JSON.parse(status.stdout) as { storeStatus: string }).storeStatus, "available");
+
+    const child = spawn(process.execPath, ["src/cli.ts", "serve", "--data-dir", dataDir], {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => { stdout += chunk; });
+    try {
+      await waitForValue(() => /Local review: (\S+)/u.exec(stdout)?.[1], child, 15_000);
+    } finally {
+      child.kill("SIGTERM");
+      if (child.exitCode === null) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 5_000);
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+    }
+
+    // A key inside the data directory is refused at the CLI boundary for both
+    // commands (the constructor's physical-path guard).
+    const insideKey = join(dataDir, "token.key");
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(insideKey, Buffer.alloc(32, 0x2a), { mode: 0o600 });
+    for (const args of [
+      ["accounts", "status", "--data-dir", dataDir, "--json"],
+      ["serve", "--data-dir", dataDir],
+    ]) {
+      const result = await cli(args, { ...env, IGPLAN_TOKEN_KEY_FILE: insideKey });
+      assert.equal(result.code, 2, result.stderr);
+      assert.match(result.stderr, /token key file must not live inside the token directory/u);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
