@@ -40,6 +40,7 @@ archive, or a custom Instagram login for third-party clients.
 | SQLite store | Drafts, assets metadata, people, feedback, archive links, publish jobs and targets, provenance; migrations, backup/restore/delete. | Private host data; agent never gets a DB copy |
 | Eligibility plugin | Evaluates filename/metadata/profile rules and returns red / yellow / green / unknown with reason and version. Personal filter mounts/checkers live outside the core. | Trusted host layer |
 | Content-source adapter | Reads completed articles/galleries/descriptions read-only; reports publication evidence, slugs, aliases. | Private importer; returns sanitized fields + opaque IDs only |
+| Website source (#56) | Fetches a public RSS/Atom feed with timeout/size/robots limits, stores one snapshot per post (canonical URL or guid) and feeds human-confirmed draft proposals from locally available media. | Read-only public source; no credentials |
 | Asset ingest | Neutral IDs, content hashes, provenance, sanitized derivatives, private original-name view, revalidation. | Private host layer |
 | Local app server + HTML/UI | Loopback UI for archive, drafts, phone preview, comments, approval hand-off, setup/status. | Local only, never tunnelled |
 | Local Agent API + skill | Versioned HTTP API and CLI for OpenCode; field-level suggestions, comments, reads, and draft proposals (base content only, human-confirmed). | Restricted agent capability |
