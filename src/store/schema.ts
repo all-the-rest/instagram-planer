@@ -382,6 +382,37 @@ CREATE INDEX publish_targets_state_due_idx ON publish_targets(state, due_at);
  */
 const V5 = "ALTER TABLE publish_targets ADD COLUMN steps_json TEXT NOT NULL DEFAULT '{}'";
 
+/**
+ * Agent-prepared draft proposals (#55). A proposal is deliberately NOT a
+ * draft: it has no revision, no approval and no publish job can reference it.
+ * Only a human confirmation creates a draft from it. `agent_id` is a hash of
+ * the capability token, never the token itself.
+ */
+const V6 = `
+CREATE TABLE draft_proposals (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL,
+  format TEXT NOT NULL CHECK (format IN ('feed','carousel','story','reel')),
+  account_id TEXT REFERENCES accounts(id),
+  source_kind TEXT NOT NULL,
+  source_ref TEXT,
+  caption TEXT NOT NULL DEFAULT '',
+  schedule_local TEXT,
+  schedule_utc TEXT,
+  timezone TEXT NOT NULL DEFAULT 'Europe/Vienna',
+  asset_ids_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','confirming','confirmed','rejected')),
+  idempotency_key TEXT,
+  draft_id TEXT REFERENCES drafts(id),
+  decided_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (agent_id, idempotency_key)
+);
+CREATE INDEX draft_proposals_status_idx ON draft_proposals(status, created_at);
+CREATE INDEX draft_proposals_agent_idx ON draft_proposals(agent_id, created_at);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
   {
@@ -398,4 +429,5 @@ export const MIGRATIONS: Migration[] = [
     sql: V5,
     skipIfColumn: { table: "publish_targets", name: "steps_json" },
   },
+  { version: 6, name: "draft_proposals", sql: V6 },
 ];

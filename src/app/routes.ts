@@ -17,6 +17,14 @@ import { syncInstagram } from "../archive/sync.ts";
 import type { GraphClient } from "../archive/meta-graph.ts";
 import { disconnectAccount } from "../accounts/service.ts";
 import type { TokenStore } from "../accounts/token-store.ts";
+import {
+  agentIdForToken,
+  confirmDraftProposal,
+  createDraftProposal,
+  listDraftProposals,
+  rejectDraftProposal,
+  type ProposalStatus,
+} from "../proposals/proposals.ts";
 import { OAUTH_DISABLED_MESSAGE, type AccountOAuthFlow } from "./oauth-flow.ts";
 import { type SessionStore } from "./sessions.ts";
 import type { RequestAccess } from "./access.ts";
@@ -69,6 +77,8 @@ interface RequestContext {
   url: URL;
   api: ApiContext;
   actor: ActorKind;
+  /** Non-secret hash of the agent token; null for the human session. */
+  agentId: string | null;
 }
 
 type Handler = (ctx: RequestContext) => Promise<void> | void;
@@ -174,6 +184,8 @@ function authenticate(ctx: RequestContext, route: Route): ActorKind {
     if (!route.agent.some((capability) => entry.capabilities.includes(capability))) {
       throw new AppError(ERROR_CODES.policy, "agent token lacks the required capability");
     }
+    // Attribution is a hash: the token value itself must never be stored.
+    ctx.agentId = agentIdForToken(bearer);
     return "agent";
   }
 
@@ -841,6 +853,83 @@ const routes: Route[] = [
     },
   },
 
+  // ------------------------------------------------------- draft proposals
+  // Agent-prepared base content (#55). A proposal is not a draft: the agent
+  // may create one with `draft:propose`, but only the human confirms it into a
+  // draft. Approval, scheduling of a publish job and publishing stay CLI-only.
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/draft-proposals$/,
+    agent: ["draft:propose"],
+    handler: async ({ req, res, api, agentId }) => {
+      const body = await readJson(req);
+      if (typeof body["format"] !== "string") {
+        throw new AppError(ERROR_CODES.validation, "format is required");
+      }
+      const assetIds = body["assetIds"];
+      if (!Array.isArray(assetIds) || !assetIds.every((id): id is string => typeof id === "string")) {
+        throw new AppError(ERROR_CODES.validation, "assetIds must be a list of asset IDs");
+      }
+      if (body["caption"] !== undefined && typeof body["caption"] !== "string") {
+        throw new AppError(ERROR_CODES.validation, "caption must be a string");
+      }
+      if (body["accountId"] !== undefined && body["accountId"] !== null && typeof body["accountId"] !== "string") {
+        throw new AppError(ERROR_CODES.validation, "accountId must be a string");
+      }
+      if (body["sourceRef"] !== undefined && body["sourceRef"] !== null && typeof body["sourceRef"] !== "string") {
+        throw new AppError(ERROR_CODES.validation, "sourceRef must be a string");
+      }
+      if (body["scheduleLocal"] !== undefined && body["scheduleLocal"] !== null && typeof body["scheduleLocal"] !== "string") {
+        throw new AppError(ERROR_CODES.validation, "scheduleLocal must be a string");
+      }
+      if (body["idempotencyKey"] !== undefined && body["idempotencyKey"] !== null && typeof body["idempotencyKey"] !== "string") {
+        throw new AppError(ERROR_CODES.validation, "idempotencyKey must be a string");
+      }
+      if (!agentId) throw new AppError(ERROR_CODES.policy, "only an agent token can create a draft proposal");
+      const proposal = createDraftProposal(api.repo, {
+        agentId,
+        format: body["format"],
+        assetIds,
+        ...(typeof body["caption"] === "string" ? { caption: body["caption"] } : {}),
+        ...(typeof body["accountId"] === "string" && body["accountId"] !== "" ? { accountId: body["accountId"] } : {}),
+        ...(typeof body["sourceRef"] === "string" && body["sourceRef"] !== "" ? { sourceRef: body["sourceRef"] } : {}),
+        ...(typeof body["scheduleLocal"] === "string" ? { scheduleLocal: body["scheduleLocal"] } : {}),
+        ...(typeof body["idempotencyKey"] === "string" ? { idempotencyKey: body["idempotencyKey"] } : {}),
+      });
+      sendJson(res, 201, proposal);
+    },
+  },
+  {
+    method: "GET",
+    pattern: /^\/api\/v1\/draft-proposals$/,
+    agent: ["draft:read"],
+    handler: ({ res, api, url }) => {
+      const raw = url.searchParams.get("status");
+      if (raw !== null && !["open", "confirming", "confirmed", "rejected"].includes(raw)) {
+        throw new AppError(ERROR_CODES.validation, `unknown proposal status: ${raw}`);
+      }
+      sendJson(res, 200, { proposals: listDraftProposals(api.repo, (raw ?? undefined) as ProposalStatus | undefined) });
+    },
+  },
+  {
+    // Human-only: only the operator promotes a proposal into a real draft.
+    method: "POST",
+    pattern: /^\/api\/v1\/draft-proposals\/([^/]+)\/confirm$/,
+    handler: ({ res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      const draft = confirmDraftProposal(api.repo, id);
+      sendJson(res, 201, draftProjection(api.repo, draft.id), { etag: `"${draft.revision}"` });
+    },
+  },
+  {
+    method: "POST",
+    pattern: /^\/api\/v1\/draft-proposals\/([^/]+)\/reject$/,
+    handler: ({ res, api, url }) => {
+      const id = url.pathname.split("/")[4] as string;
+      sendJson(res, 200, rejectDraftProposal(api.repo, id));
+    },
+  },
+
   // ---------------------------------------------------------------- operator
   // Read-only and restricted. Approve, export, private preview and stop-all
   // are deliberately NOT HTTP routes: the loopback UI session token is not an
@@ -959,7 +1048,7 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
   const method = req.method ?? "GET";
   for (const route of routes) {
     if (!route.pattern.test(url.pathname) || route.method !== method) continue;
-    const ctx: RequestContext = { req, res, url, api, actor: "human" };
+    const ctx: RequestContext = { req, res, url, api, actor: "human", agentId: null };
     try {
       ctx.actor = authenticate(ctx, route);
       await route.handler(ctx);

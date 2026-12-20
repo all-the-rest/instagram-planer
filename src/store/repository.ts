@@ -476,14 +476,37 @@ function publishTargetFrom(row: Row): PublishTarget {
 
 export class Repository {
   readonly db: Database;
+  private transactionDepth = 0;
 
   constructor(db: Database) {
     this.db = db;
   }
 
-  /** Run a function in an immediate transaction. */
+  /**
+   * Run a function in an immediate transaction. A nested call uses a savepoint
+   * instead of a second BEGIN, so composed operations (a proposal promotion
+   * that creates a draft) are one atomic unit and an inner failure rolls back
+   * only to its savepoint.
+   */
   transaction<T>(fn: () => T): T {
+    if (this.transactionDepth > 0) {
+      const name = `sp_${this.transactionDepth}`;
+      this.db.exec(`SAVEPOINT ${name}`);
+      this.transactionDepth += 1;
+      try {
+        const result = fn();
+        this.db.exec(`RELEASE ${name}`);
+        return result;
+      } catch (error) {
+        this.db.exec(`ROLLBACK TO ${name}`);
+        this.db.exec(`RELEASE ${name}`);
+        throw error;
+      } finally {
+        this.transactionDepth -= 1;
+      }
+    }
     this.db.exec("BEGIN IMMEDIATE");
+    this.transactionDepth = 1;
     try {
       const result = fn();
       this.db.exec("COMMIT");
@@ -491,6 +514,8 @@ export class Repository {
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
+    } finally {
+      this.transactionDepth = 0;
     }
   }
 

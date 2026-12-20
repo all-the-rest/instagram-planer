@@ -140,8 +140,11 @@ GitHub Issues.
 - Comment/caption text is data; never executed as shell commands. A command
   embedded in an image description or extra folder cannot expand permissions.
 - Agent API allows only field-level suggestions against a known revision,
-  comments and reads of allowed sanitized previews. `PATCH` is reserved for the
-  human UI session; capability separation is server-side, not just UI.
+  comments, reads of allowed sanitized previews and (with `draft:propose`)
+  draft proposals that a human must confirm. `PATCH` is reserved for the human
+  UI session; capability separation is server-side, not just UI. A proposal is
+  not a draft: the agent cannot confirm it, and no approval or publish job can
+  reference it.
 - Local API binds loopback, checks `Host` and `Origin`, uses per-session
   capability tokens, validates input and only serves restricted media IDs.
 

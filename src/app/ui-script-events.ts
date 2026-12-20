@@ -14,7 +14,7 @@ export const EVENTS = `
       } catch { return { ...draft, images: [] }; }
     }));
     renderGallery();
-    void loadDecisions();
+    void loadDecisions(); void loadProposals().catch(() => {});
   }
 
   /** Refresh the shared inbox from the existing draft/suggestion routes. */

@@ -73,6 +73,7 @@ export const CORE = `
     decisionLoadSeq: 0, previewSuggestionId: null,
     archiveLinks: [], archivePicks: [], sheetOpen: false,
     sheetDraft: null, sheetIssues: [], sheetSuggestions: [], sheetStale: false, sheetTrigger: null, agentTrigger: null,
+    proposals: [],
   };
 
   async function api(path, options = {}) {

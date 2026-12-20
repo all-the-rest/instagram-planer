@@ -62,6 +62,14 @@ All notable changes to this project are documented here. Format based on
   proxied request without an asserted identity gets no session, and `Host` is
   parsed as a bare authority. The default loopback-only behaviour is
   unchanged.
+- **Agent-prepared draft proposals (#55)**: a new `draft:propose` capability
+  lets an agent prepare the base content of a draft (format, existing asset
+  IDs, caption, target account, optional time suggestion) with an
+  idempotency key and a hashed token attribution. A proposal is not a draft:
+  the human confirms it in the UI (`POST /api/v1/draft-proposals/:id/confirm`),
+  only then does a draft exist. Approval, scheduling a publish job and
+  publishing remain human Mac actions; policy is re-checked at confirmation,
+  and open proposals plus the per-minute rate are bounded per token.
 - **Account login and disconnect in the web UI (#36)**: `igplan serve` reads
   `IGPLAN_APP_ID`/`IGPLAN_APP_SECRET` (plus optional
   `IGPLAN_OAUTH_LOGIN_METHOD`, `IGPLAN_OAUTH_REDIRECT_URI`,

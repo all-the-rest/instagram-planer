@@ -48,6 +48,7 @@ export const RENDER = `
     renderHero();
     renderAgentInline();
     renderNewDraftForm();
+    renderProposals();
     const count = $("#gallery-count");
     if (count) count.textContent = state.drafts.length + (state.drafts.length === 1 ? " Entwurf" : " Entwürfe");
     if (!state.drafts.length) {

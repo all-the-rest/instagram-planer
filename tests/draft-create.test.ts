@@ -55,7 +55,7 @@ const green = { format: "feed", assetIds: ["as_green"] };
 
 test("POST /api/v1/drafts is human-only session auth", async () => {
   const agents = new Map<string, AgentToken>([
-    ["full-agent", { capabilities: ["draft:read", "comment:write", "suggest:write", "archive:read", "archive:propose", "archive:sync"] }],
+    ["full-agent", { capabilities: ["draft:read", "draft:propose", "comment:write", "suggest:write", "archive:read", "archive:propose", "archive:sync"] }],
   ]);
   await withWorld(async ({ repo, call, url }) => {
     asset(repo, "as_green", "green");
