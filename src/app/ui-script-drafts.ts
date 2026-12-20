@@ -12,7 +12,7 @@ export const DRAFTS = `
   // failed creation.
   let creating = false;
 
-  /** Known asset ids: confirmed archive photo links plus images already in drafts. */
+  /** Known asset ids: confirmed archive photo links, images already in drafts, and the current selection. */
   function availableAssetIds() {
     const ids = new Set();
     for (const link of state.archiveLinks) {
@@ -21,6 +21,9 @@ export const DRAFTS = `
     for (const draft of state.drafts) {
       for (const image of draft.images || []) ids.add(image.assetId);
     }
+    // Uploaded images are selected before they appear anywhere else; without
+    // this they would be invisible and could not be deselected again.
+    for (const assetId of newDraft.assetIds) ids.add(assetId);
     return [...ids].sort();
   }
 
@@ -87,11 +90,66 @@ export const DRAFTS = `
         '</div>' +
         '<fieldset class="nd-media-head"><legend>Bilder auswählen</legend>' +
           '<span class="muted small">Bekannte Bilder und Aufnahmen aus Archiv-Serien</span>' + media + '</fieldset>' +
+        '<div class="nd-upload">' +
+          '<label class="btn ghost" for="nd-upload">Bild vom Gerät hochladen' +
+            '<input id="nd-upload" type="file" accept="image/jpeg" multiple hidden></label>' +
+          '<span id="nd-upload-status" class="muted small">JPEG · Prüfung wie beim Ingest</span>' +
+        '</div>' +
         '<label for="nd-extra">Weitere Bild-IDs <span class="muted small">eine pro Zeile</span></label>' +
         '<textarea id="nd-extra" rows="2" placeholder="as_…"' + invalid("nd-extra") + '>' + esc(newDraft.extra) + '</textarea>' +
         '<div class="nd-actions"><button class="btn primary" id="nd-create"' + (creating ? " disabled" : "") + '>Entwurf anlegen</button>' +
           '<span class="muted small">Gelb: Sichtprüfung folgt. Rot und unbekannt werden abgewiesen.</span></div>' +
       '</div></div>';
+  }
+
+  function uploadFailure(error) {
+    const text = String(error && error.message ? error.message : error);
+    if (text.includes("must be sent as image/jpeg")) return "Nur JPEG-Bilder können hochgeladen werden";
+    if (text.includes("size limit")) return "Die Datei ist zu groß";
+    if (text.includes("not a JPEG")) return "Die Datei ist kein gültiges JPEG";
+    if (text.includes("blocked by policy") || text.includes("held by policy")) return "Die Bildprüfung hat den Upload abgelehnt";
+    if (text.includes("not configured")) return "Upload ist auf diesem Server nicht eingerichtet";
+    return text;
+  }
+
+  let uploading = false;
+  async function uploadFiles(files) {
+    const list = Array.from(files || []);
+    if (!list.length || uploading) return;
+    uploading = true;
+    const uploaded = [];
+    // The form is re-rendered after an upload, so the status node is looked up
+    // fresh instead of keeping a reference to a detached element.
+    const setUploadStatus = (text) => {
+      const node = $("#nd-upload-status");
+      if (node) node.textContent = text;
+    };
+    try {
+      for (const file of list) {
+        setUploadStatus("Lade " + file.name + " …");
+        try {
+          const result = await api("/api/v1/assets/upload?name=" + encodeURIComponent(file.name), {
+            method: "POST",
+            headers: { "content-type": file.type || "application/octet-stream" },
+            body: file,
+          });
+          uploaded.push(result.assetId);
+        } catch (error) {
+          const message = uploadFailure(error);
+          setUploadStatus(message);
+          toast(message, true);
+        }
+      }
+      if (uploaded.length) {
+        newDraft.assetIds = [...new Set([...newDraft.assetIds, ...uploaded])];
+        toast("Bild hochgeladen");
+        renderNewDraftForm(true);
+        setUploadStatus(uploaded.length + " Bild(er) hochgeladen und ausgewählt");
+      }
+    } finally {
+      uploading = false;
+      if (!uploaded.length) setUploadStatus("JPEG · Prüfung wie beim Ingest");
+    }
   }
 
   function newDraftPayload(assetIds, caption) {
@@ -224,6 +282,7 @@ export const DRAFTS = `
     if (!el || typeof el.matches !== "function") return;
     if (el.id === "nd-format") { newDraft.format = el.value; return; }
     if (el.id === "nd-account") { newDraft.accountId = el.value; return; }
+    if (el.id === "nd-upload") { void uploadFiles(el.files); el.value = ""; return; }
     if (el.matches("#new-draft-host input[type=checkbox]")) {
       newDraft.assetIds = el.checked
         ? [...newDraft.assetIds, el.value]

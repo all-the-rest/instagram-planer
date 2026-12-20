@@ -34,6 +34,18 @@ export interface IngestRequest {
   volumeLabel: string;
   volumeKind?: "internal" | "external" | "other";
   provenance?: "export" | "extra" | "website" | "manual";
+  /**
+   * Name used for policy checks and the private register. Defaults to the
+   * basename of sourcePath; an upload passes the sanitized client name while
+   * sourcePath stays a server-generated temporary path.
+   */
+  originalName?: string;
+  /**
+   * Registered source path for later revalidation. Defaults to sourcePath;
+   * `null` records that there is no revalidatable source (an upload has no
+   * source volume path - the archived derivative is the only copy).
+   */
+  relativePath?: string | null;
 }
 
 export interface IngestOutcome {
@@ -106,7 +118,7 @@ export function ingestFile(options: IngestOptions, request: IngestRequest): Inge
 
   const decision = options.plugin.evaluate({
     assetId: "pending",
-    filename: basename(request.sourcePath),
+    filename: request.originalName ?? basename(request.sourcePath),
     metadataLabels: () => inspectJpeg(readChecked()).xmpLabels,
     provenanceKnown: true,
   });
@@ -135,32 +147,40 @@ export function ingestFile(options: IngestOptions, request: IngestRequest): Inge
   const originalHash = createHash("sha256").update(data).digest("hex");
   const derivativeHash = createHash("sha256").update(sanitized.data).digest("hex");
   const assetDir = join(options.mediaDir, assetId);
-  mkdirSync(assetDir, { recursive: true, mode: 0o700 });
   const derivativePath = join(assetDir, `${derivativeHash}.jpg`);
-  writeFileSync(derivativePath, sanitized.data, { mode: 0o600 });
-  chmodSync(derivativePath, 0o600);
 
-  const volumeId = options.repo.ensureVolume({
-    label: request.volumeLabel,
-    identity: (options.volumeIdentity ?? defaultVolumeIdentity)(request.volumeRoot),
-    kind: request.volumeKind ?? "other",
-  });
+  try {
+    mkdirSync(assetDir, { recursive: true, mode: 0o700 });
+    writeFileSync(derivativePath, sanitized.data, { mode: 0o600 });
+    chmodSync(derivativePath, 0o600);
 
-  options.repo.registerAsset({
-    id: assetId,
-    sourceVolumeId: volumeId,
-    relativePath: request.sourcePath,
-    originalName: basename(request.sourcePath),
-    contentHash: originalHash,
-    mime: "image/jpeg",
-    width: sanitized.info.width,
-    height: sanitized.info.height,
-    orientation: sanitized.info.orientation,
-    provenance: request.provenance ?? "export",
-    classification: decision.classification,
-    classificationReason: decision.reasonCode,
-    classificationVersion: decision.policyVersion,
-  });
+    const volumeId = options.repo.ensureVolume({
+      label: request.volumeLabel,
+      identity: (options.volumeIdentity ?? defaultVolumeIdentity)(request.volumeRoot),
+      kind: request.volumeKind ?? "other",
+    });
+
+    options.repo.registerAsset({
+      id: assetId,
+      sourceVolumeId: volumeId,
+      relativePath: request.relativePath === undefined ? request.sourcePath : request.relativePath,
+      originalName: request.originalName ?? basename(request.sourcePath),
+      contentHash: originalHash,
+      mime: "image/jpeg",
+      width: sanitized.info.width,
+      height: sanitized.info.height,
+      orientation: sanitized.info.orientation,
+      provenance: request.provenance ?? "export",
+      classification: decision.classification,
+      classificationReason: decision.reasonCode,
+      classificationVersion: decision.policyVersion,
+    });
+  } catch (error) {
+    // Any failure after the derivative was written - volume registration or
+    // asset insert - must not leave an orphaned asset directory behind.
+    rmSync(assetDir, { recursive: true, force: true });
+    throw error;
+  }
 
   const outcome: IngestOutcome = {
     status: "accepted",

@@ -20,6 +20,8 @@ import type { TokenStore } from "../accounts/token-store.ts";
 import { OAUTH_DISABLED_MESSAGE, type AccountOAuthFlow } from "./oauth-flow.ts";
 import { type SessionStore } from "./sessions.ts";
 import type { RequestAccess } from "./access.ts";
+import { receiveUpload } from "../ingest/upload.ts";
+import type { EligibilityPlugin } from "../policy/contract.ts";
 
 /**
  * Local API with two separate clients:
@@ -55,6 +57,8 @@ export interface ApiContext {
   tokenStore?: TokenStore;
   /** Background OAuth flow for the UI login (#36); absent = disabled. */
   accountOAuth?: AccountOAuthFlow;
+  /** Upload policy (#52); absent = the upload route answers "not configured". */
+  upload?: { plugin: EligibilityPlugin; maxBytes?: number };
 }
 
 export type ActorKind = "human" | "agent";
@@ -660,6 +664,27 @@ const routes: Route[] = [
       const id = url.pathname.split("/")[4] as string;
       api.repo.removePersonTag(id);
       sendJson(res, 200, { ok: true });
+    },
+  },
+
+  // ------------------------------------------------------------ asset upload
+  {
+    // Human-only: moving bytes from another device into the archive is an
+    // operator action, not an agent capability. The ingest pipeline still
+    // decides red/yellow/green; this route only receives and validates.
+    method: "POST",
+    pattern: /^\/api\/v1\/assets\/upload$/,
+    handler: async ({ req, res, url, api }) => {
+      if (!api.upload) {
+        throw new AppError(ERROR_CODES.unavailable, "upload is not configured (serve --profile)");
+      }
+      const outcome = await receiveUpload(req, url.searchParams.get("name"), {
+        repo: api.repo,
+        config: api.config,
+        plugin: api.upload.plugin,
+        ...(api.upload.maxBytes === undefined ? {} : { maxBytes: api.upload.maxBytes }),
+      });
+      sendJson(res, 201, outcome);
     },
   },
 

@@ -129,6 +129,7 @@ export const STYLES = `
   .nd-media img { width: 32px; height: 32px; object-fit: cover; border-radius: 4px; }
   .nd-media span { overflow: hidden; text-overflow: ellipsis; }
   .nd-actions { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
+  .nd-upload { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
 
   .contact-sheet { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 4px; margin: .4rem 0; }
   .contact-cell { position: relative; aspect-ratio: 1; overflow: hidden; border-radius: 6px; background: #e9e3da; }

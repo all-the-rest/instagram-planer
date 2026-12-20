@@ -376,6 +376,12 @@ public entry point for this callback.
   filtered by capabilities and every `tools/call` is forwarded to the loopback
   Agent API. Only read/comment/suggest tools exist - no approval, publish,
   scheduling, settings or source expansion.
+- **Upload is an operator ingest path (#52):** `POST /api/v1/assets/upload`
+  (serve with `--profile <export-profile>`) streams one JPEG into a private
+  temporary file, then reuses the ingest pipeline (filename rules, profile
+  gate, labels, sanitizing). It is session-only - no agent capability - and
+  the client name never becomes a path. Uploaded assets get the synthetic
+  `Upload` volume identity and no source path.
 - Approval must be a real human action outside agent-controlled browser/API:
   on macOS, the private confirmation window signs the canonical approval
   record (account, revision, hashes, schedule, policy state) using a

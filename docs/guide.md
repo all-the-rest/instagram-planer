@@ -214,6 +214,37 @@ handshake it speaks. Keep the token in the
 environment, never in the config file. Through the proxy the endpoint is
 `https://<public-host>/mcp`; locally it is `http://127.0.0.1:<port>/mcp`.
 
+### Optional: images from another device (#52)
+
+If the UI runs on a phone or laptop but the images live there, upload them
+instead of copying them to the Mac first:
+
+```sh
+pnpm cli serve --profile <export-profile.json>
+# or: IGPLAN_EXPORT_PROFILE=<export-profile.json> pnpm cli serve
+```
+
+The profile is the same JSON you pass to `ingest --profile`; without one the
+upload endpoint answers "not configured". In the UI open **Neuer Entwurf** and
+use **Bild vom Gerät hochladen**. The endpoint is `POST /api/v1/assets/upload`
+(human session; cookie-authenticated calls need the CSRF token, never an agent
+capability).
+
+- The bytes stream into a private temporary file (max 8 MiB, `image/jpeg`
+  only - the archive, export and publishing pipeline is JPEG-based; a PNG or
+  other type is refused with a clear error) and then run through the same
+  ingest pipeline: red/yellow filename rules, the confirmed-profile gate,
+  embedded label mapping, metadata stripping and the JPEG sanitizer.
+- A file is only registered after an accepted decision. Red, unknown,
+  oversized, wrong-MIME or malformed uploads leave no asset and no derivative
+  behind; the temporary copy is always removed.
+- The client file name is metadata for the policy check only (reduced to its
+  last path segment); it is never used as a filesystem path.
+- Uploaded assets belong to the synthetic source volume `Upload`
+  (`upload:<data-dir>`) and have no revalidatable source path - the archived
+  sanitized copy is the only copy. `ingest revalidate` therefore cannot check
+  them; keep the originals on the device if you need them again.
+
 ## 3. Daily flow
 
 1. Start `pnpm start` when you want to review; install/keep the LaunchAgent for
