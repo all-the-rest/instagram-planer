@@ -11,7 +11,6 @@ export interface Session {
   csrf: string;
   /** Proxy-asserted identity, or "operator" for the local single-user mode. */
   identity: string;
-  groups: string[];
   createdAt: number;
   lastSeenAt: number;
 }
@@ -106,13 +105,12 @@ export class SessionStore {
     }
   }
 
-  create(identity: string | null, groups: string[] = []): Session {
+  create(identity: string | null): Session {
     const at = this.now();
     return this.insert({
       token: newSecret(),
       csrf: newSecret(),
       identity: identity ?? "operator",
-      groups: [...groups],
       createdAt: at,
       lastSeenAt: at,
       expiresAt: at + this.absoluteMs,
@@ -120,13 +118,12 @@ export class SessionStore {
   }
 
   /** Register an externally fixed token (tests, CLI-provided session). */
-  register(token: string, identity: string | null = "operator", groups: string[] = []): Session {
+  register(token: string, identity: string | null = "operator"): Session {
     const at = this.now();
     return this.insert({
       token,
       csrf: newSecret(),
       identity: identity ?? "operator",
-      groups: [...groups],
       createdAt: at,
       lastSeenAt: at,
       expiresAt: at + this.absoluteMs,

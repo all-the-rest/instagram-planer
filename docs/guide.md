@@ -179,9 +179,16 @@ pnpm cli serve --public-host planer.example --trust-proxy \
   (`IGPLAN_OAUTH_REDIRECT_URI`) and let the proxy forward that callback path to
   the Mac's loopback callback port (8090 by default). Otherwise the phone
   redirects to its own localhost.
-- Roles are not separated yet (#53): every identity that the proxy lets in has
-  the same operator rights, except approval/publishing, which stay CLI-only on
-  the Mac.
+- Roles (#53): `--role-map admins=operator,editors=editor` (or
+  `IGPLAN_ROLE_MAP`) maps proxy groups to `viewer`/`editor`/`operator`;
+  everyone authenticated but unmapped is a read-only viewer. The role is
+  resolved on every request from the groups the proxy asserts, so removing a
+  person from a group takes effect on the next request; changing the mapping
+  needs a restart. Reads, previews and the audit trail are open to every role;
+  editing drafts, comments, people, archive links and uploads needs `editor`;
+  account OAuth/disconnect and archive sync need `operator`; settings and
+  source expansion are CLI-only, not web routes.
+  Approval and publishing stay CLI-only on the Mac for every role.
 
 ### Optional: MCP endpoint for remote agents (#54)
 

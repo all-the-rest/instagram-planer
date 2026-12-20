@@ -92,10 +92,32 @@ GitHub Issues.
 - Residual risks, documented rather than hidden: the proxy is trusted to
   assert identities (its compromise is out of scope here); any local process
   can spoof forwarded headers because the listener is loopback (local
-  processes are already inside the operator boundary); TLS ends at the proxy;
-  and until #53 there is no role separation, so every identity the proxy
-  admits has the same operator rights - except approval and publishing, which
-  have no HTTP route at all.
+  processes are already inside the operator boundary); TLS ends at the proxy.
+  Approval and publishing have no HTTP route at all.
+
+### Roles and audit trail (#53)
+
+- Every proxy identity is mapped to `viewer` < `editor` < `operator` by the
+  operator-maintained group mapping (`IGPLAN_ROLE_MAP`); unmapped identities
+  are read-only viewers. The role is resolved on every request from the groups
+  the proxy asserts on that request - never from the session or a request body
+  - so a demotion applies on the next request. The mapping is read at start.
+- Reads default to `viewer`; mutations fail closed to `operator` unless a
+  route explicitly allows `editor`. There is no web route for approval,
+  export, private preview, stop-all or publishing for any role.
+- Mutating requests are appended to `audit_events` (actor kind, subject,
+  role, action, outcome, request id) after the handler; refused attempts are
+  recorded as `denied`. The trail is readable by every role and has no
+  update/delete route. It never stores tokens, cookies, CSRF secrets, captions
+  or file paths. Pruning is a manual database action outside the app.
+- The local loopback operator session is an operator; agent capability tokens
+  are a separate actor kind and never gain a human role.
+- Residual risk: the groups header is a list by nature (comma/pipe separated),
+  so the app cannot distinguish proxy-added groups from client-supplied ones.
+  The proxy must overwrite (never append) identity and groups headers; a
+  misconfigured proxy that appends lets a client add a group that the mapping
+  turns into a role. The proxy is already trusted to assert identities, but
+  this failure mode is worth checking during rollout.
 
 ### MCP endpoint (#54)
 
@@ -343,7 +365,8 @@ features exist (operator guide, #23).
   it privately and does not delete it automatically.
 - No face recognition or biometric identity; no claim of full anonymity for
   yellow motifs.
-- No hosted multi-tenant isolation; the local tool is single-operator.
+- No hosted multi-tenant isolation; the tool is single-tenant and, with the
+  opt-in proxy mode, multi-user with per-request roles (#53).
 - Preview safe areas are approximations, not guaranteed organic reach masks.
 
 ## Security invariants and their evidence
@@ -369,6 +392,7 @@ named issue for the stage that can prove it.
 | I14 | "Stop publishing" locks all unsent jobs and closes only this tool's image routes. | `tests/approval.test.ts` |
 | I15 | Once a later red/unknown finding is recorded, it revokes derivatives and blocks the post; active media URLs are torn down by the operator's `stop-all`. Detection before every publish is #33: `run-due --volume-root --profile` revalidates each draft image before any graph call or tunnel session. | `tests/acceptance-a.test.ts` (source revalidation via `ingest revalidate`), `tests/publish.test.ts` and `tests/target-publish.test.ts` (red/ejected after approval, zero graph calls); active URL teardown via `stop-all` (#18) |
 | I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); Keychain/trust mach services explicitly denied and runtime-proven by the keychain canary (#30, App Sandbox rejected) |
+| I17 | The human role is resolved per request from the proxy groups, never stored in the session; a demoted subject loses access on the next request, a viewer cannot mutate, and an editor cannot reach operator-only routes. Mutations are audited append-only without secrets. | `tests/roles-audit.test.ts` (demotion, viewer 403, editor 403 on OAuth, audit contents/redaction); `tests/proxy-access.test.ts` |
 
 ### Acceptance A-D coverage (reviewed 2026-12-17)
 

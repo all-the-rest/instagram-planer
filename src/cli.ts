@@ -11,6 +11,7 @@ import { DEFAULT_TIMEZONE, scheduleWarnings } from "./core/time.ts";
 import { startAppServer } from "./app/server.ts";
 import type { AgentToken } from "./app/routes.ts";
 import type { AccessOptions } from "./app/access.ts";
+import { parseRoleMap } from "./app/roles.ts";
 import type { AccountOAuthSettings } from "./app/oauth-flow.ts";
 import { HttpGraphClient } from "./archive/meta-graph.ts";
 import { openDatabase } from "./store/db.ts";
@@ -149,9 +150,12 @@ serve flags
                         Forward-auth identity header (default
                         x-authentik-username; also IGPLAN_IDENTITY_HEADER)
   --groups-header <name>
-                        Forward-auth groups header, reserved for the role
-                        mapping (#53); default x-authentik-groups
+                        Forward-auth groups header read per request for the
+                        role mapping; default x-authentik-groups
                         (also IGPLAN_GROUPS_HEADER)
+  --role-map <map>      Comma-separated group=role pairs, e.g.
+                        admins=operator,editors=editor; unmapped = viewer
+                        (also IGPLAN_ROLE_MAP)
   --profile <path>      Export profile for uploaded images (same shape as
                         ingest --profile; also IGPLAN_EXPORT_PROFILE). Without
                         it the upload endpoint stays disabled.
@@ -320,6 +324,7 @@ function proxyAccessFromArgs(args: ParsedArgs): AccessOptions | undefined {
   const trustProxy = args.flags.get("trust-proxy") === true || trustEnv === "1" || trustEnv === "true";
   const identityHeader = optionalStringFlag(args, "identity-header") ?? process.env["IGPLAN_IDENTITY_HEADER"];
   const groupsHeader = optionalStringFlag(args, "groups-header") ?? process.env["IGPLAN_GROUPS_HEADER"];
+  const roleMap = parseRoleMap(optionalStringFlag(args, "role-map") ?? process.env["IGPLAN_ROLE_MAP"]);
   const publicHosts = (hostsRaw ?? "")
     .split(",")
     .map((entry) => entry.trim().toLowerCase())
@@ -342,7 +347,7 @@ function proxyAccessFromArgs(args: ParsedArgs): AccessOptions | undefined {
   if (trustProxy && publicHosts.length === 0) {
     throw new AppError(ERROR_CODES.usage, "--trust-proxy requires --public-host (the proxy's public hostname)");
   }
-  if (publicHosts.length === 0 && !trustProxy && identityHeader === undefined && groupsHeader === undefined) {
+  if (publicHosts.length === 0 && !trustProxy && identityHeader === undefined && groupsHeader === undefined && roleMap.size === 0) {
     return undefined;
   }
   return {
@@ -350,6 +355,7 @@ function proxyAccessFromArgs(args: ParsedArgs): AccessOptions | undefined {
     ...(trustProxy ? { trustProxy } : {}),
     ...(identityHeader === undefined ? {} : { identityHeader }),
     ...(groupsHeader === undefined ? {} : { groupsHeader }),
+    ...(roleMap.size === 0 ? {} : { roleMap }),
   };
 }
 

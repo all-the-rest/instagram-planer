@@ -52,6 +52,33 @@ export type DraftStatus =
   | "draft" | "approved" | "scheduled" | "publishing" | "published"
   | "published_with_warning" | "unknown" | "failed" | "missed" | "stopped" | "exported";
 
+/** One appended audit record (#53); detail is non-secret JSON. */
+export interface AuditEvent {
+  id: string;
+  at: string;
+  actorKind: "human" | "agent" | "system";
+  actorSubject: string;
+  actorRole: string | null;
+  action: string;
+  targetKind: string | null;
+  targetId: string | null;
+  outcome: "allowed" | "denied" | "failed";
+  detail: Record<string, unknown>;
+  requestId: string | null;
+}
+
+export interface AuditEventInput {
+  actorKind: AuditEvent["actorKind"];
+  actorSubject: string;
+  actorRole?: string | null;
+  action: string;
+  targetKind?: string | null;
+  targetId?: string | null;
+  outcome: AuditEvent["outcome"];
+  detail?: Record<string, unknown>;
+  requestId?: string | null;
+}
+
 export interface Draft {
   id: string;
   revision: number;
@@ -2547,5 +2574,65 @@ export class Repository {
 
   deleteSetting(key: string): void {
     this.db.prepare("DELETE FROM settings WHERE key = ?").run(key);
+  }
+
+  // ------------------------------------------------------------------- audit
+
+  /**
+   * Append one audit event (#53). There is deliberately no update or delete:
+   * the trail is append-only and never edited through the app.
+   */
+  appendAuditEvent(input: AuditEventInput): AuditEvent {
+    const event: AuditEvent = {
+      id: newPrefixedId("au"),
+      at: now(),
+      actorKind: input.actorKind,
+      actorSubject: input.actorSubject,
+      actorRole: input.actorRole ?? null,
+      action: input.action,
+      targetKind: input.targetKind ?? null,
+      targetId: input.targetId ?? null,
+      outcome: input.outcome,
+      detail: input.detail ?? {},
+      requestId: input.requestId ?? null,
+    };
+    this.db
+      .prepare(
+        "INSERT INTO audit_events (id, at, actor_kind, actor_subject, actor_role, action, target_kind, target_id, outcome, detail_json, request_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        event.id,
+        event.at,
+        event.actorKind,
+        event.actorSubject,
+        event.actorRole,
+        event.action,
+        event.targetKind,
+        event.targetId,
+        event.outcome,
+        JSON.stringify(event.detail),
+        event.requestId,
+      );
+    return event;
+  }
+
+  /** Newest first; the API caps the limit. */
+  listAuditEvents(limit = 100): AuditEvent[] {
+    const rows = this.db
+      .prepare("SELECT * FROM audit_events ORDER BY at DESC, id DESC LIMIT ?")
+      .all(Math.max(1, Math.floor(limit))) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      id: String(row["id"]),
+      at: String(row["at"]),
+      actorKind: String(row["actor_kind"]) as AuditEvent["actorKind"],
+      actorSubject: String(row["actor_subject"]),
+      actorRole: row["actor_role"] === null ? null : String(row["actor_role"]),
+      action: String(row["action"]),
+      targetKind: row["target_kind"] === null ? null : String(row["target_kind"]),
+      targetId: row["target_id"] === null ? null : String(row["target_id"]),
+      outcome: String(row["outcome"]) as AuditEvent["outcome"],
+      detail: JSON.parse(String(row["detail_json"])) as Record<string, unknown>,
+      requestId: row["request_id"] === null ? null : String(row["request_id"]),
+    }));
   }
 }

@@ -15,20 +15,25 @@ export const FAVICON_DATA_URI =
  * derivative images. German labels, English code. The client lives in the
  * ui-script-* fragments so this shell and each fragment stay readable.
  */
-export function renderIndex(options: { csrfToken: string }): string {
+export function renderIndex(options: { csrfToken: string; role?: string; identity?: string }): string {
+  const escapeHtml = (value: string): string =>
+    value.replace(/[&<>"']/gu, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char);
+  const role = options.role ?? "operator";
+  const identity = options.identity ?? "local";
+  const roleLabel = ({ viewer: "Betrachter", editor: "Redakteur", operator: "Betreiber" } as Record<string, string>)[role] ?? role;
   return `<!doctype html>
 <html lang="de">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="csrf-token" content="${options.csrfToken}">
+<meta name="csrf-token" content="${escapeHtml(options.csrfToken)}">
 <link rel="icon" href="${FAVICON_DATA_URI}">
 <title>Instagram-Planer · Leuchttisch</title>
 <style>
 ${STYLES}
 </style>
 </head>
-<body>
+<body data-role="${escapeHtml(role)}" data-identity="${escapeHtml(identity)}">
 <header class="topbar">
   <div class="brand"><h1>Instagram-Planer</h1><span class="brand-sub">Leuchttisch</span></div>
   <nav aria-label="Bereiche">
@@ -36,6 +41,7 @@ ${STYLES}
     <button id="tab-archive" data-view="archive">Archiv</button>
   </nav>
   <div class="topbar-end">
+    <span id="whoami" class="muted small" title="Angemeldete Identität und Rolle">${escapeHtml(identity)} · ${escapeHtml(roleLabel)}</span>
     <button id="account-chip" class="account-chip pending" aria-expanded="false" aria-controls="account-panel" aria-label="Kontostatus und Kontodetails"></button>
     <button id="agent-toggle" class="btn ghost" aria-expanded="false" aria-controls="agent-sheet">Agent</button>
     <button id="decision-toggle" class="btn ghost" aria-expanded="false" aria-controls="decision-panel">Entscheidungen <span id="decision-badge" class="badge attention hidden"></span></button>

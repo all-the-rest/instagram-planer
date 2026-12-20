@@ -1,6 +1,6 @@
 # Design: multi-user separation for a shared instance
 
-**Status:** Plan
+**Status:** In Arbeit (roles, audit trail and UI hints implemented; publisher split still a plan)
 
 Issue: #53. This document decides the model; implementation follows in separate
 issues. It builds on the opt-in reverse-proxy mode (#51) and the authenticated
@@ -8,10 +8,11 @@ upload endpoint (#52).
 
 ## 1. Problem
 
-The app is a single-operator tool. There is no users table, and one
-in-memory operator session represents "the human" (`src/app/server.ts`,
-`src/app/routes.ts`). Behind an SSO proxy every authenticated person would
-inherit full operator rights, including `POST /api/v1/accounts/oauth/start` and
+The app started as a single-operator tool. There is no users table, and since
+#51 the human has a server-side session per proxy identity rather than one
+process-wide operator session (`src/app/server.ts`, `src/app/sessions.ts`).
+Without roles, every authenticated person behind an SSO proxy would inherit
+full operator rights, including `POST /api/v1/accounts/oauth/start` and
 the irreversible `POST /api/v1/accounts/:id/disconnect`. Approval and publishing
 are already CLI-only on the Mac, but the web session can still change drafts,
 confirm people, and connect or disconnect the Instagram account.
@@ -166,8 +167,11 @@ same model.
 - Agent-token mutations are audited too, as `actor_kind = agent`; the token
   itself never appears, only its label or hash prefix. The local single-operator
   session is `subject = local`, `role = operator`.
-- Written in the same transaction as the state change for allowed mutations;
-  denials are written separately so a refused attempt is still visible.
+- Written right after the state change for allowed mutations (the HTTP
+  handlers can stream uploads or wait on the account login, so one shared
+  transaction is deliberately not used); an audit-write failure is logged and
+  never hides the already-sent response. Denials are written separately so a
+  refused attempt is still visible.
 - Never recorded: tokens, cookies, CSRF secrets, file paths, original
   filenames, image bytes, captions' full text (only field names and lengths).
 - **Decided:** readable by every authenticated role (transparency), never
@@ -224,13 +228,13 @@ single-operator behaviour green.
 - Everything stays behind the existing opt-in proxy mode: without
   `--public-host`/`--trust-proxy` there is one local operator session and
   today's behaviour.
-- Enabling proxy mode invalidates the local operator session (a restart clears
-  all in-memory sessions). There is no bootstrap account: proxy sessions are
-  created lazily on the first request, so the first request from any subject
-  whose groups map to `operator` gets operator-level access. The role mapping
-  must name at least one operator group, otherwise nobody can administer the
-  instance remotely through the proxy (the local loopback operator session
-  stays).
+- Enabling proxy mode starts with fresh in-memory sessions (a restart clears all
+  of them). There is no bootstrap account: proxy sessions are created lazily on
+  the first request, so the first request from any subject whose groups map to
+  `operator` gets operator-level access. The role mapping must name at least one
+  operator group, otherwise nobody can administer the instance remotely
+  through the proxy. The separate local loopback operator session is recreated
+  on demand and stays available for work at the Mac itself.
 - The audit table arrives by migration with no backfill: earlier history stays
   in the per-draft change events.
 - Rollback is turning proxy mode off (sessions are in memory, so a restart is

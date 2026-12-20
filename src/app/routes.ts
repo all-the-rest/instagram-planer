@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -28,6 +28,7 @@ import {
 import { OAUTH_DISABLED_MESSAGE, type AccountOAuthFlow } from "./oauth-flow.ts";
 import { type SessionStore } from "./sessions.ts";
 import type { RequestAccess } from "./access.ts";
+import { roleAtLeast, type Role } from "./roles.ts";
 import { receiveUpload } from "../ingest/upload.ts";
 import type { EligibilityPlugin } from "../policy/contract.ts";
 
@@ -79,6 +80,8 @@ interface RequestContext {
   actor: ActorKind;
   /** Non-secret hash of the agent token; null for the human session. */
   agentId: string | null;
+  /** Capabilities granted to the agent token (summary for the audit trail). */
+  agentCapabilities: string[] | null;
 }
 
 type Handler = (ctx: RequestContext) => Promise<void> | void;
@@ -89,6 +92,8 @@ interface Route {
   handler: Handler;
   /** Capabilities an agent token needs; absent = human-only. */
   agent?: string[];
+  /** Minimum human role (#53); reads default to viewer, mutations to operator. */
+  minRole?: Role;
 }
 
 const MAX_BODY = 1_000_000;
@@ -180,12 +185,14 @@ function authenticate(ctx: RequestContext, route: Route): ActorKind {
   if (bearer) {
     const entry = ctx.api.agentTokens?.get(bearer);
     if (!entry) throw new AppError(ERROR_CODES.unauthorized, "unknown agent token");
+    // Attribution is a hash: the token value itself must never be stored. It
+    // is set before the capability checks so a denial is attributed correctly.
+    ctx.agentId = agentIdForToken(bearer);
+    ctx.agentCapabilities = [...entry.capabilities];
     if (!route.agent) throw new AppError(ERROR_CODES.policy, "agent may not perform this action");
     if (!route.agent.some((capability) => entry.capabilities.includes(capability))) {
       throw new AppError(ERROR_CODES.policy, "agent token lacks the required capability");
     }
-    // Attribution is a hash: the token value itself must never be stored.
-    ctx.agentId = agentIdForToken(bearer);
     return "agent";
   }
 
@@ -224,6 +231,16 @@ function authenticate(ctx: RequestContext, route: Route): ActorKind {
         throw new AppError(ERROR_CODES.policy, "missing or invalid CSRF token");
       }
     }
+  }
+  // Role check last: identity and CSRF are validated, and the role comes from
+  // the current request's groups (#53), never from the session. Reads default
+  // to viewer, mutations fail closed to operator; editor routes opt in.
+  const minimum = route.minRole ?? (method === "GET" || method === "HEAD" ? "viewer" : "operator");
+  if (!roleAtLeast(ctx.api.access.role, minimum)) {
+    throw new AppError(
+      ERROR_CODES.policy,
+      `role ${ctx.api.access.role ?? "none"} may not perform this action (needs ${minimum})`,
+    );
   }
   return "human";
 }
@@ -310,6 +327,7 @@ const routes: Route[] = [
     // body is small on purpose; the trusted asset register decides policy.
     method: "POST",
     pattern: /^\/api\/v1\/drafts$/,
+    minRole: "editor",
     handler: async ({ req, res, api }) => {
       const body = await readJson(req);
       const format = body["format"];
@@ -393,6 +411,7 @@ const routes: Route[] = [
     // Human-only: the agent never edits the draft itself.
     method: "PATCH",
     pattern: /^\/api\/v1\/drafts\/([^/]+)$/,
+    minRole: "editor",
     handler: async ({ req, res, api, url }) => {
       const id = url.pathname.split("/")[4] as string;
       const draft = api.repo.getDraft(id);
@@ -467,6 +486,7 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: /^\/api\/v1\/drafts\/([^/]+)\/comments$/,
+    minRole: "editor",
     agent: ["comment:write"],
     handler: async ({ req, res, api, url, actor }) => {
       const id = url.pathname.split("/")[4] as string;
@@ -529,6 +549,7 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: /^\/api\/v1\/drafts\/([^/]+)\/suggestions$/,
+    minRole: "editor",
     agent: ["suggest:write"],
     handler: async ({ req, res, api, url }) => {
       const id = url.pathname.split("/")[4] as string;
@@ -564,6 +585,7 @@ const routes: Route[] = [
     // Human-only: an agent never decides on its own suggestion.
     method: "POST",
     pattern: /^\/api\/v1\/suggestions\/([^/]+)\/(accept|discard)$/,
+    minRole: "editor",
     handler: ({ res, api, url }) => {
       const [, , , , suggestionId, action] = url.pathname.split("/");
       if (action === "accept") {
@@ -580,6 +602,7 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: /^\/api\/v1\/drafts\/([^/]+)\/reorder$/,
+    minRole: "editor",
     handler: async ({ req, res, api, url }) => {
       const id = url.pathname.split("/")[4] as string;
       const body = await readJson(req);
@@ -593,6 +616,7 @@ const routes: Route[] = [
   {
     method: "PATCH",
     pattern: /^\/api\/v1\/drafts\/([^/]+)\/images\/([^/]+)$/,
+    minRole: "editor",
     handler: async ({ req, res, api, url }) => {
       const parts = url.pathname.split("/");
       const draftId = parts[4] as string;
@@ -623,6 +647,7 @@ const routes: Route[] = [
   {
     method: "DELETE",
     pattern: /^\/api\/v1\/drafts\/([^/]+)\/images\/([^/]+)$/,
+    minRole: "editor",
     handler: ({ res, api, url }) => {
       const parts = url.pathname.split("/");
       api.repo.removeDraftImage(parts[4] as string, parts[6] as string);
@@ -634,6 +659,7 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: /^\/api\/v1\/drafts\/([^/]+)\/people$/,
+    minRole: "editor",
     handler: async ({ req, res, api, url }) => {
       const id = url.pathname.split("/")[4] as string;
       api.repo.getDraft(id);
@@ -663,6 +689,7 @@ const routes: Route[] = [
     // Only the human may confirm a public username.
     method: "PATCH",
     pattern: /^\/api\/v1\/people\/([^/]+)\/confirm$/,
+    minRole: "editor",
     handler: ({ res, api, url }) => {
       const id = url.pathname.split("/")[4] as string;
       api.repo.confirmPersonTag(id);
@@ -672,6 +699,7 @@ const routes: Route[] = [
   {
     method: "DELETE",
     pattern: /^\/api\/v1\/people\/([^/]+)$/,
+    minRole: "editor",
     handler: ({ res, api, url }) => {
       const id = url.pathname.split("/")[4] as string;
       api.repo.removePersonTag(id);
@@ -686,6 +714,7 @@ const routes: Route[] = [
     // decides red/yellow/green; this route only receives and validates.
     method: "POST",
     pattern: /^\/api\/v1\/assets\/upload$/,
+    minRole: "editor",
     handler: async ({ req, res, url, api }) => {
       if (!api.upload) {
         throw new AppError(ERROR_CODES.unavailable, "upload is not configured (serve --profile)");
@@ -770,6 +799,7 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: /^\/api\/v1\/archive\/links$/,
+    minRole: "editor",
     agent: ["archive:propose"],
     handler: async ({ req, res, api, actor }) => {
       const body = await readJson(req);
@@ -819,6 +849,7 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: /^\/api\/v1\/archive\/matching$/,
+    minRole: "editor",
     agent: ["archive:propose"],
     handler: ({ res, api }) => {
       sendJson(res, 200, runMatching(api.repo));
@@ -860,6 +891,7 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: /^\/api\/v1\/draft-proposals$/,
+    minRole: "editor",
     agent: ["draft:propose"],
     handler: async ({ req, res, api, agentId }) => {
       const body = await readJson(req);
@@ -912,9 +944,11 @@ const routes: Route[] = [
     },
   },
   {
-    // Human-only: only the operator promotes a proposal into a real draft.
+    // Human-only: a proposal becomes a real draft only on a human confirmation
+    // (editor or above); the agent may propose but never confirm.
     method: "POST",
     pattern: /^\/api\/v1\/draft-proposals\/([^/]+)\/confirm$/,
+    minRole: "editor",
     handler: ({ res, api, url }) => {
       const id = url.pathname.split("/")[4] as string;
       const draft = confirmDraftProposal(api.repo, id);
@@ -924,6 +958,7 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: /^\/api\/v1\/draft-proposals\/([^/]+)\/reject$/,
+    minRole: "editor",
     handler: ({ res, api, url }) => {
       const id = url.pathname.split("/")[4] as string;
       sendJson(res, 200, rejectDraftProposal(api.repo, id));
@@ -939,6 +974,19 @@ const routes: Route[] = [
     pattern: /^\/api\/v1\/operator$/,
     handler: ({ res, api }) => {
       sendJson(res, 200, operatorOverview(api.repo));
+    },
+  },
+  {
+    // Audit trail (#53): readable by every role, append-only, no delete route.
+    method: "GET",
+    pattern: /^\/api\/v1\/audit$/,
+    handler: ({ res, api, url }) => {
+      const raw = url.searchParams.get("limit");
+      const limit = raw === null ? 100 : Number(raw);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+        throw new AppError(ERROR_CODES.validation, "limit must be an integer between 1 and 500");
+      }
+      sendJson(res, 200, { events: api.repo.listAuditEvents(limit) });
     },
   },
   // ----------------------------------------------------------------- accounts
@@ -1048,15 +1096,21 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
   const method = req.method ?? "GET";
   for (const route of routes) {
     if (!route.pattern.test(url.pathname) || route.method !== method) continue;
-    const ctx: RequestContext = { req, res, url, api, actor: "human", agentId: null };
+    const requestId = randomUUID();
+    res.setHeader("x-request-id", requestId);
+    const ctx: RequestContext = { req, res, url, api, actor: "human", agentId: null, agentCapabilities: null };
     try {
       ctx.actor = authenticate(ctx, route);
       await route.handler(ctx);
+      auditRequest(api, ctx, method, url, "allowed", requestId);
     } catch (error) {
       if (error instanceof AppError) {
+        const denied = error.code === ERROR_CODES.policy || error.code === ERROR_CODES.unauthorized;
+        auditRequest(api, ctx, method, url, denied ? "denied" : "failed", requestId, error);
         const { status, body } = errorBody(error);
         if (!res.headersSent) sendJson(res, status, body);
       } else if (!res.headersSent) {
+        auditRequest(api, ctx, method, url, "failed", requestId);
         sendJson(res, 500, { error: { code: "internal", message: "internal error" } });
       } else {
         res.destroy();
@@ -1065,4 +1119,61 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     return true;
   }
   return false;
+}
+
+/**
+ * One audit row per mutating request (#53), allowed or refused. Reads are not
+ * audited; the per-draft `changes` history covers them. The row is written
+ * after the handler (not inside its transaction), and a failure to write it
+ * never changes the response the client already got.
+ */
+function auditRequest(
+  api: ApiContext,
+  ctx: RequestContext,
+  method: string,
+  url: URL,
+  outcome: "allowed" | "denied" | "failed",
+  requestId: string,
+  error?: AppError,
+): void {
+  if (method === "GET" || method === "HEAD") return;
+  const authorization = ctx.req.headers["authorization"];
+  const bearer = typeof authorization === "string" && authorization.startsWith("Bearer ")
+    && authorization.slice("Bearer ".length).trim() !== "";
+  const agentId = ctx.agentId;
+  const isAgent = agentId !== null;
+  // Never claim a human identity for a request that carried a bearer token,
+  // and never call a proxied anonymous request the local operator.
+  const actorSubject = isAgent
+    ? `agent:${agentId.slice(0, 12)}`
+    : bearer ? "agent:unknown"
+    : api.access.trustedProxy && api.access.identity === null ? "anonymous"
+    : (api.access.identity ?? "local");
+  const actorRole = isAgent
+    ? (ctx.agentCapabilities?.join("+") || "agent")
+    : bearer ? "unknown" : (api.access.role ?? "none");
+  const { targetKind, targetId } = auditTarget(url.pathname);
+  try {
+    api.repo.appendAuditEvent({
+      actorKind: isAgent || bearer ? "agent" : "human",
+      actorSubject,
+      actorRole,
+      action: `${method} ${url.pathname}`,
+      targetKind,
+      targetId,
+      outcome,
+      ...(error === undefined ? {} : { detail: { code: error.code } }),
+      requestId,
+    });
+  } catch (auditError) {
+    console.error("audit write failed:", auditError);
+  }
+}
+
+/** `/api/v1/drafts/dr_…/images/as_…` -> kind "drafts", id the first record id. */
+function auditTarget(pathname: string): { targetKind: string | null; targetId: string | null } {
+  const segments = pathname.split("/").filter(Boolean).slice(2);
+  const targetKind = segments[0] ?? null;
+  const targetId = segments.find((segment) => /^[a-z]{2,6}_[0-9a-f-]{8,}$/iu.test(segment)) ?? null;
+  return { targetKind, targetId };
 }
