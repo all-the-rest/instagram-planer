@@ -22,8 +22,9 @@ client of that process, not a second instance.
 ## 2. Prerequisites
 
 - macOS on the publishing Mac, Node >= 24, pnpm.
-- A verified export profile (`confirmed: true` only after you checked red,
-  yellow and unmarked exports).
+- A verified classification config (`pnpm cli classification show`; turn
+  `hold-unlabeled` off only after you checked red, yellow and unmarked
+  exports).
 - An Instagram app with the connected account and consent for the actions you
   will use (`pnpm cli consent list`).
 - A reverse proxy with forward auth that can send an identity header, a groups
@@ -53,9 +54,9 @@ client of that process, not a second instance.
    viewers. Verify with one person per role: a viewer cannot create a draft
    (403), an editor cannot open account OAuth (403). A group change applies on
    the next request; a mapping change needs a restart.
-5. **Uploads from other devices.** Only if needed, start `serve` with
-   `--profile <export-profile.json>`; the upload route is human-only and
-   accepts JPEG only (see the guide).
+5. **Uploads from other devices.** Only if needed; the upload route uses the
+   stored classification config (`classification show`) and is human-only,
+   accepting JPEG only (see the guide).
 6. **Agent access.** Issue capability tokens per integration
    (`IGPLAN_AGENT_TOKENS`, or one `IGPLAN_AGENT_TOKEN`). For OpenCode register
    the MCP endpoint as described in the guide. Agents can propose drafts;

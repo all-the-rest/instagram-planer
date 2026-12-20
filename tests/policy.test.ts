@@ -2,17 +2,19 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { hasNameMarker, isRedName, isYellowName } from "../src/policy/filename.ts";
 import { ReferenceProtectPlugin } from "../src/policy/reference-plugin.ts";
-import type { AssetCandidate, ExportProfile } from "../src/policy/contract.ts";
+import type { AssetCandidate } from "../src/policy/contract.ts";
+import { LIGHTROOM_LABEL, type PhotoClassificationConfig } from "../src/policy/classification.ts";
 import { evaluatePublishGate, type GateInput, type YellowConfirmation } from "../src/policy/gate.ts";
 import type { EligibilityDecision } from "../src/policy/contract.ts";
 
-const profile: ExportProfile = {
-  id: "test-profile",
-  version: "1",
-  redLabels: ["Rot", "Red"],
-  yellowLabels: ["Gelb", "Yellow"],
-  confirmed: true,
+const classification: PhotoClassificationConfig = {
+  forbidden: { filename: ["Rot", "Red"], lightroomLabel: [LIGHTROOM_LABEL.forbidden, "Rot"] },
+  anonymous: { filename: ["Gelb", "Yellow"], lightroomLabel: [LIGHTROOM_LABEL.anonymous, "Gelb"] },
 };
+
+function plugin(options: { holdUnlabeled?: boolean; config?: PhotoClassificationConfig } = {}): ReferenceProtectPlugin {
+  return new ReferenceProtectPlugin(options.config ?? classification, options.holdUnlabeled ?? false);
+}
 
 function asset(filename: string, labels: string[] = [], provenanceKnown = true): AssetCandidate {
   return {
@@ -28,7 +30,7 @@ function decision(classification: EligibilityDecision["classification"], assetId
     assetId,
     classification,
     reasonCode: "test",
-    policyVersion: "1:test-profile@1",
+    policyVersion: "2:test-policy@hold",
     pluginId: "reference-protect",
   };
 }
@@ -64,8 +66,7 @@ test("yellow filename detected, marker independent of extension", () => {
 
 test("red filename blocks before metadata is ever read", () => {
   let called = false;
-  const plugin = new ReferenceProtectPlugin(profile);
-  const result = plugin.evaluate({
+  const result = plugin().evaluate({
     assetId: "as_1",
     filename: "motiv-Rot.jpg",
     metadataLabels: () => {
@@ -75,44 +76,56 @@ test("red filename blocks before metadata is ever read", () => {
     provenanceKnown: true,
   });
   assert.equal(result.classification, "red");
-  assert.equal(result.reasonCode, "filename_red");
+  assert.equal(result.reasonCode, "filename_forbidden");
   assert.equal(called, false);
 });
 
-test("embedded red blocks even with neutral filename", () => {
-  const plugin = new ReferenceProtectPlugin(profile);
-  assert.equal(plugin.evaluate(asset("neutral.jpg", ["Red"])).classification, "red");
-  assert.equal(plugin.evaluate(asset("neutral.jpg", ["rot"])).classification, "red");
+test("the German minus-prefix convention and the English XMP label agree", () => {
+  const protection = plugin();
+  assert.equal(protection.evaluate(asset("-Rot-01.jpg")).reasonCode, "filename_forbidden");
+  assert.equal(protection.evaluate(asset("-Gelb-01.jpg")).reasonCode, "filename_anonymous");
+  assert.equal(protection.evaluate(asset("neutral.jpg", [LIGHTROOM_LABEL.forbidden])).reasonCode, "metadata_forbidden");
+  assert.equal(protection.evaluate(asset("neutral.jpg", [LIGHTROOM_LABEL.anonymous])).reasonCode, "metadata_anonymous");
 });
 
-test("red wins over yellow in any combination", () => {
-  const plugin = new ReferenceProtectPlugin(profile);
-  assert.equal(plugin.evaluate(asset("motiv-gelb.jpg", ["Rot"])).classification, "red");
-  assert.equal(plugin.evaluate(asset("motiv-rot.jpg", ["Gelb"])).classification, "red");
+test("embedded red blocks even with neutral filename", () => {
+  assert.equal(plugin().evaluate(asset("neutral.jpg", ["Red"])).classification, "red");
+  assert.equal(plugin().evaluate(asset("neutral.jpg", ["rot"])).classification, "red");
+});
+
+test("forbidden wins over anonymous in any combination", () => {
+  assert.equal(plugin().evaluate(asset("motiv-gelb.jpg", ["Red"])).classification, "red");
+  assert.equal(plugin().evaluate(asset("motiv-rot.jpg", ["Yellow"])).classification, "red");
+  // Same marker mapped in both classes: the forbidden class still wins.
+  const overlapping: PhotoClassificationConfig = {
+    forbidden: { filename: ["Rot"], lightroomLabel: ["Red"] },
+    anonymous: { filename: ["Rot"], lightroomLabel: ["Red"] },
+  };
+  assert.equal(plugin({ config: overlapping }).evaluate(asset("neutral.jpg", ["Red"])).classification, "red");
+  assert.equal(plugin({ config: overlapping }).evaluate(asset("motiv-Rot.jpg")).classification, "red");
 });
 
 test("unknown provenance is held", () => {
-  const plugin = new ReferenceProtectPlugin(profile);
-  assert.equal(plugin.evaluate(asset("neutral.jpg", [], false)).classification, "unknown");
+  assert.equal(plugin().evaluate(asset("neutral.jpg", [], false)).classification, "unknown");
 });
 
-test("unconfirmed export profile can never be green", () => {
-  const plugin = new ReferenceProtectPlugin({ ...profile, confirmed: false });
-  const result = plugin.evaluate(asset("neutral.jpg", []));
+test("holding unlabeled images can never be green", () => {
+  const held = plugin({ holdUnlabeled: true });
+  const result = held.evaluate(asset("neutral.jpg", []));
   assert.equal(result.classification, "unknown");
-  assert.equal(result.reasonCode, "export_profile_unconfirmed");
-  // red from the filename still wins over the unconfirmed profile
-  assert.equal(plugin.evaluate(asset("motiv-Rot.jpg", [])).classification, "red");
+  assert.equal(result.reasonCode, "unlabeled_held");
+  // red from the filename still wins over the hold
+  assert.equal(held.evaluate(asset("motiv-Rot.jpg", [])).classification, "red");
+  // a mapped marker is still classified, not held
+  assert.equal(held.evaluate(asset("neutral.jpg", ["Yellow"])).classification, "yellow");
 });
 
-test("confirmed profile with no marker is a normal candidate", () => {
-  const plugin = new ReferenceProtectPlugin(profile);
-  assert.equal(plugin.evaluate(asset("neutral.jpg", [])).classification, "green");
+test("configured classification with no marker is a normal candidate", () => {
+  assert.equal(plugin().evaluate(asset("neutral.jpg", [])).classification, "green");
 });
 
 test("unreadable metadata is held privately", () => {
-  const plugin = new ReferenceProtectPlugin(profile);
-  const result = plugin.evaluate({
+  const result = plugin().evaluate({
     assetId: "as_1",
     filename: "neutral.jpg",
     metadataLabels: () => {
@@ -121,12 +134,17 @@ test("unreadable metadata is held privately", () => {
     provenanceKnown: true,
   });
   assert.equal(result.classification, "unknown");
+  assert.equal(result.reasonCode, "metadata_unreadable");
 });
 
-test("policy version changes with the profile version", () => {
-  const a = new ReferenceProtectPlugin(profile);
-  const b = new ReferenceProtectPlugin({ ...profile, version: "2" });
-  assert.notEqual(a.evaluate(asset("x.jpg", [])).policyVersion, b.evaluate(asset("x.jpg", [])).policyVersion);
+test("policy version changes with the config or the hold setting", () => {
+  const base = plugin().evaluate(asset("x.jpg", [])).policyVersion;
+  const changed: PhotoClassificationConfig = {
+    ...classification,
+    anonymous: { ...classification.anonymous, filename: ["Gelb"] },
+  };
+  assert.notEqual(base, plugin({ config: changed }).evaluate(asset("x.jpg", [])).policyVersion);
+  assert.notEqual(base, plugin({ holdUnlabeled: true }).evaluate(asset("x.jpg", [])).policyVersion);
 });
 
 // -------------------------------------------------------------------- gate
@@ -141,7 +159,7 @@ function confirmation(overrides: Partial<YellowConfirmation> = {}): YellowConfir
     confirmedBy: "human",
     draftId: "dr_1",
     revision: 3,
-    assetVersions: { as_test: "1:test-profile@1" },
+    assetVersions: { as_test: "2:test-policy@hold" },
     statement: "no_depicted_person_named",
     ...overrides,
   };

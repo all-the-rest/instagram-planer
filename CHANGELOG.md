@@ -7,6 +7,15 @@ All notable changes to this project are documented here. Format based on
 
 ### Changed
 
+- **Classification config in SQLite (#67, #71)**: the photo classification
+  (`forbidden`/`anonymous`, each with `filename` and `lightroomLabel` markers)
+  is stored as the `classification.config` setting and managed with
+  `classification show|set|reset|hold-unlabeled`; `ExportProfile`, `--profile`
+  and `IGPLAN_EXPORT_PROFILE` are removed. Lightroom writes English XMP labels
+  (`Red`, `Yellow`), the filename convention stays German (`-Rot`, `-Gelb`).
+  `classification.holdUnlabeled` (default on) replaces the `confirmed` flag:
+  an image without a mapped marker stays `unknown` until the operator turns
+  the hold off.
 - **Roles, audit trail and per-person authority (#53)**: on the opt-in proxy
   setup the human role is resolved on every request from the proxy groups and
   an operator-maintained mapping (`IGPLAN_ROLE_MAP`, unmapped = viewer):

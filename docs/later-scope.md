@@ -23,11 +23,11 @@ selected.
 - No fake "optimal minute" claims; additional scopes only when explicitly
   requested.
 
-## Additional Lightroom export profiles
+## Additional Lightroom classification sources
 
-- More label mappings per profile, each re-tested on preset/label/format
-  change. The `ExportProfile.confirmed` rule stays: an unconfirmed profile can
-  never yield green.
+- More classification sources and mappings, each re-tested on
+  preset/label/format change. The `classification.holdUnlabeled` rule stays
+  available: while it is on, an unmarked image can never yield green.
 
 ## Dynamic virtual mount (macFUSE/FSKit)
 

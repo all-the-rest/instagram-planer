@@ -12,8 +12,8 @@ import { ingestFile } from "./ingest.ts";
  * Authenticated upload of one image from another device (#52).
  *
  * The bytes are streamed into a private temporary file with a hard size cap,
- * then handed to the exact ingest pipeline (filename rules, profile gate,
- * metadata labels, JPEG sanitizing, volume registration). Client-provided
+ * then handed to the exact ingest pipeline (filename rules, classification
+ * gate, metadata labels, JPEG sanitizing, volume registration). Client-provided
  * names are metadata for the policy check only: the temporary path is
  * generated here and never derived from the request.
  */

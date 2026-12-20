@@ -38,7 +38,15 @@ import {
   type LoginMethod,
 } from "./accounts/oauth.ts";
 import { createTokenStore, MemoryTokenStore, UNSUPPORTED_TOKEN_STORE_MESSAGE, type TokenStore, type TokenStoreOptions } from "./accounts/token-store.ts";
-import type { ExportProfile } from "./policy/contract.ts";
+import {
+  classificationVersion,
+  DEFAULT_CLASSIFICATION,
+  loadClassification,
+  loadHoldUnlabeled,
+  parseClassification,
+  saveClassification,
+  saveHoldUnlabeled,
+} from "./policy/classification.ts";
 import { ingestFile, revalidateAsset, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
 import { checkDraftOffline, exportDraft, simulateDraft } from "./export/offline.ts";
@@ -52,14 +60,20 @@ const USAGE = `Usage: igplan <command> [options]
 
 Commands
   serve                          Start the local preview/API server (loopback only)
-  ingest --path <p> --volume-root <r> --volume-label <l> --profile <profile.json>
+  ingest --path <p> --volume-root <r> --volume-label <l>
                                  Check, sanitize and register assets (host only)
-  ingest revalidate --asset <id> --volume-root <r> --profile <profile.json>
+  ingest revalidate --asset <id> --volume-root <r>
                                  Re-check one asset against its source; a red
                                  decision revokes the derivative, changed bytes
                                  or an unknown source are held
   private list                   Show original names (private host terminal only)
   private diagnose               Show blocked/allowed counts by reason
+  classification show            Show the stored photo classification config
+  classification set --file <json>
+                                 Validate and store a classification config (host only)
+  classification reset           Restore the default config and hold setting
+  classification hold-unlabeled on|off
+                                 Hold unmarked images as unknown (default on)
   check --offline [--draft <id>] Validate drafts offline (no network; all drafts if omitted)
   export --draft <id>            Write sanitized JPEGs and texts for manual posting
   simulate --draft <id>          Show the planned handoff sequence without doing it
@@ -95,7 +109,7 @@ Commands
   stop-all                       Park unsent jobs in the DB; closes image routes
                                   only when run in the same process as the server
                                   (a CLI invocation has no live routes)
-  run-due [--json] [--tolerance-minutes <n>] [--once] [--volume-root <r> --profile <profile.json>]
+  run-due [--json] [--tolerance-minutes <n>] [--once] [--volume-root <r>]
                                    Publish due approved jobs and publish targets,
                                    mark late runs as missed (one pass; --once is
                                    the default — continuous triggering is
@@ -156,9 +170,6 @@ serve flags
   --role-map <map>      Comma-separated group=role pairs, e.g.
                         admins=operator,editors=editor; unmapped = viewer
                         (also IGPLAN_ROLE_MAP)
-  --profile <path>      Export profile for uploaded images (same shape as
-                        ingest --profile; also IGPLAN_EXPORT_PROFILE). Without
-                        it the upload endpoint stays disabled.
 
 serve environment (values are operator secrets, never logged)
   IGPLAN_AGENT_TOKEN       One bearer token with all seven agent capabilities
@@ -370,17 +381,9 @@ function proxyAccessFromArgs(args: ParsedArgs): AccessOptions | undefined {
   };
 }
 
-/** Upload policy for `serve` (#52): same profile shape as `ingest`. */
-function uploadPolicyFromArgs(args: ParsedArgs): { plugin: ReferenceProtectPlugin } | undefined {
-  const profilePath = stringFlag(args, "profile") ?? process.env["IGPLAN_EXPORT_PROFILE"];
-  if (profilePath === undefined || profilePath === "") return undefined;
-  let profile: ExportProfile;
-  try {
-    profile = JSON.parse(readFileSync(profilePath, "utf8")) as ExportProfile;
-  } catch {
-    throw new AppError(ERROR_CODES.usage, `cannot read export profile: ${profilePath}`);
-  }
-  return { plugin: new ReferenceProtectPlugin(profile) };
+/** The ingest/upload policy: classification config and hold flag from SQLite. */
+function classificationPlugin(repo: Repository): ReferenceProtectPlugin {
+  return new ReferenceProtectPlugin(loadClassification(repo), loadHoldUnlabeled(repo));
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -401,7 +404,7 @@ async function main(argv: string[]): Promise<number> {
       const repo = new Repository(db);
       const oauth = oauthSettingsFromEnv();
       const access = proxyAccessFromArgs(args);
-      const upload = uploadPolicyFromArgs(args);
+      const upload = { plugin: classificationPlugin(repo) };
       const running = await startAppServer({
         config,
         repo,
@@ -409,7 +412,7 @@ async function main(argv: string[]): Promise<number> {
         tokenStore: createTokenStore("auto", tokenStoreOptions(config.dataDir)),
         ...(oauth === undefined ? {} : { oauth }),
         ...(access === undefined ? {} : { access }),
-        ...(upload === undefined ? {} : { upload }),
+        upload,
         ...(graph === undefined || igUserId === undefined ? {} : { graph, igUserId }),
         accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",
       });
@@ -442,18 +445,16 @@ async function main(argv: string[]): Promise<number> {
       const path = stringFlag(args, "path");
       const volumeRoot = stringFlag(args, "volume-root");
       const volumeLabel = stringFlag(args, "volume-label");
-      const profilePath = stringFlag(args, "profile");
       if (args.positionals[0] === "revalidate") {
         const assetId = stringFlag(args, "asset");
-        if (!assetId || !volumeRoot || !profilePath) {
-          throw new AppError(ERROR_CODES.usage, "ingest revalidate requires --asset, --volume-root and --profile");
+        if (!assetId || !volumeRoot) {
+          throw new AppError(ERROR_CODES.usage, "ingest revalidate requires --asset and --volume-root");
         }
-        const profile = JSON.parse(readFileSync(profilePath, "utf8")) as ExportProfile;
         const db = openDatabase(config.databasePath);
         try {
           const repo = new Repository(db);
           const outcome = revalidateAsset(
-            { repo, plugin: new ReferenceProtectPlugin(profile), mediaDir: config.mediaDir },
+            { repo, plugin: classificationPlugin(repo), mediaDir: config.mediaDir },
             { assetId, volumeRoot },
           );
           if (json) process.stdout.write(`${JSON.stringify(outcome)}\n`);
@@ -463,14 +464,13 @@ async function main(argv: string[]): Promise<number> {
         }
         return 0;
       }
-      if (!path || !volumeRoot || !volumeLabel || !profilePath) {
-        throw new AppError(ERROR_CODES.usage, "ingest requires --path, --volume-root, --volume-label and --profile");
+      if (!path || !volumeRoot || !volumeLabel) {
+        throw new AppError(ERROR_CODES.usage, "ingest requires --path, --volume-root and --volume-label");
       }
-      const profile = JSON.parse(readFileSync(profilePath, "utf8")) as ExportProfile;
       const db = openDatabase(config.databasePath);
       try {
         const repo = new Repository(db);
-        const plugin = new ReferenceProtectPlugin(profile);
+        const plugin = classificationPlugin(repo);
         const files = collectFiles(path);
         const outcomes: IngestOutcome[] = files.map((file) =>
           ingestFile(
@@ -512,6 +512,76 @@ async function main(argv: string[]): Promise<number> {
         db.close();
       }
       return 0;
+    }
+    case "classification": {
+      const sub = args.positionals[0] ?? "show";
+      const dataDir = stringFlag(args, "data-dir");
+      const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
+      const db = openDatabase(config.databasePath);
+      try {
+        const repo = new Repository(db);
+        if (sub === "show") {
+          const stored = loadClassification(repo);
+          const holdUnlabeled = loadHoldUnlabeled(repo);
+          const view = { ...stored, holdUnlabeled, version: classificationVersion(stored) };
+          if (json) {
+            process.stdout.write(`${JSON.stringify(view)}\n`);
+          } else {
+            process.stdout.write(`policy version: ${view.version}\n`);
+            process.stdout.write(`hold unlabeled: ${holdUnlabeled ? "on" : "off"}\n`);
+            for (const name of ["forbidden", "anonymous"] as const) {
+              const entry = stored[name];
+              process.stdout.write(`${name}\n`);
+              process.stdout.write(`  filename: ${entry.filename.join(", ")}\n`);
+              process.stdout.write(`  lightroomLabel: ${entry.lightroomLabel.join(", ")}\n`);
+            }
+          }
+          return 0;
+        }
+        if (sub === "set") {
+          const file = stringFlag(args, "file");
+          if (file === undefined) {
+            throw new AppError(ERROR_CODES.usage, "classification set requires --file <json>");
+          }
+          let raw: unknown;
+          let text: string;
+          try {
+            text = readFileSync(file, "utf8");
+          } catch {
+            throw new AppError(ERROR_CODES.usage, "cannot read classification file");
+          }
+          try {
+            raw = JSON.parse(text);
+          } catch {
+            throw new AppError(ERROR_CODES.validation, "classification file must be valid JSON");
+          }
+          const saved = saveClassification(repo, parseClassification(raw));
+          process.stdout.write(json
+            ? `${JSON.stringify(saved)}\n`
+            : `classification saved (${classificationVersion(saved)})\n`);
+          return 0;
+        }
+        if (sub === "reset") {
+          const saved = saveClassification(repo, DEFAULT_CLASSIFICATION);
+          saveHoldUnlabeled(repo, true);
+          process.stdout.write(json
+            ? `${JSON.stringify({ ...saved, holdUnlabeled: true })}\n`
+            : `classification reset to defaults (${classificationVersion(saved)}, hold unlabeled on)\n`);
+          return 0;
+        }
+        if (sub === "hold-unlabeled") {
+          const value = args.positionals[1];
+          if (value !== "on" && value !== "off") {
+            throw new AppError(ERROR_CODES.usage, "classification hold-unlabeled requires on or off");
+          }
+          saveHoldUnlabeled(repo, value === "on");
+          process.stdout.write(json ? `${JSON.stringify({ holdUnlabeled: value === "on" })}\n` : `hold unlabeled ${value}\n`);
+          return 0;
+        }
+        throw new AppError(ERROR_CODES.usage, "classification requires show, set --file <json>, reset or hold-unlabeled on|off");
+      } finally {
+        db.close();
+      }
     }
     case "check": {
       if (args.flags.get("offline") !== true) {
@@ -1051,14 +1121,10 @@ async function main(argv: string[]): Promise<number> {
         }
         return value * 60_000;
       })();
-      // Optional source revalidation before each publish (#33). The profile
+      // Optional source revalidation before each publish (#33). The plugin
       // and volume root stay in this process; only a verdict crosses into the
       // scheduler, so the agent never sees the plugin.
-      const volumeRoot = stringFlag(args, "volume-root");
-      const profilePath = stringFlag(args, "profile");
-      if ((volumeRoot === undefined) !== (profilePath === undefined)) {
-        throw new AppError(ERROR_CODES.usage, "--volume-root and --profile must be given together");
-      }
+      const volumeRoot = optionalStringFlag(args, "volume-root");
       // No Meta token in args or plist: credentials come from the user
       // session. Without them the scheduler still marks missed runs and
       // reports warnings, but skips due jobs.
@@ -1068,11 +1134,10 @@ async function main(argv: string[]): Promise<number> {
       const db = openDatabase(config.databasePath);
       try {
         const repo = new Repository(db);
-        const revalidateDraft = volumeRoot === undefined || profilePath === undefined
+        const revalidateDraft = volumeRoot === undefined
           ? undefined
           : (() => {
-              const profile = JSON.parse(readFileSync(profilePath, "utf8")) as ExportProfile;
-              const plugin = new ReferenceProtectPlugin(profile);
+              const plugin = classificationPlugin(repo);
               return (draftId: string): { ok: true } | { ok: false; message: string } => {
                 for (const image of repo.listDraftImages(draftId)) {
                   const outcome = revalidateAsset(

@@ -40,7 +40,7 @@ archive, or a custom Instagram login for third-party clients.
 | --- | --- | --- |
 | Core library | Data types, validation, revision/conflict rules, policy evaluation, state machines. | Shared code |
 | SQLite store | Drafts, assets metadata, people, feedback, archive links, publish jobs and targets, provenance; migrations, backup/restore/delete. | Private host data; agent never gets a DB copy |
-| Eligibility plugin | Evaluates filename/metadata/profile rules and returns red / yellow / green / unknown with reason and version. Personal filter mounts/checkers live outside the core. | Trusted host layer |
+| Eligibility plugin | Evaluates filename/metadata/classification rules and returns red / yellow / green / unknown with reason and version. Personal filter mounts/checkers live outside the core. | Trusted host layer |
 | Content-source adapter | Reads completed articles/galleries/descriptions read-only; reports publication evidence, slugs, aliases. | Private importer; returns sanitized fields + opaque IDs only |
 | Website source (#56) | Fetches a public RSS/Atom feed with timeout/size/robots limits, stores one snapshot per post (canonical URL or guid) and feeds human-confirmed draft proposals from locally available media. | Read-only public source; no credentials |
 | Asset ingest | Neutral IDs, content hashes, provenance, sanitized derivatives, private original-name view, revalidation. | Private host layer |
@@ -59,8 +59,8 @@ archive, or a custom Instagram login for third-party clients.
    planned) and are never exposed to the agent or frontend.
 2. **Read and classify assets (private).** The content-source adapter or
    folder/file source supplies assets. Filename rules are checked before any
-   metadata read or decoding; then embedded metadata/profile rules are checked
-   locally. Each asset becomes a neutral ID with a content hash, provenance and
+   metadata read or decoding; then embedded metadata and classification rules
+   are checked locally. Each asset becomes a neutral ID with a content hash, provenance and
    classification. Only sanitized, allowlisted derivatives enter the working
    area. The private host-side view is the only place showing original names.
 3. **Sync archive (read-only).** Website articles and Instagram media
@@ -140,7 +140,7 @@ archive, or a custom Instagram login for third-party clients.
 The eligibility contract returns a classification and reason per asset
 version. Recommended states:
 
-- `green` / unmarked with a confirmed export profile: normal candidate, subject
+- `green` / unmarked with the classification hold off: normal candidate, subject
   to separate rights/AI permission checks.
 - `yellow`: visible for drafting only under stricter handling. The whole post
   is treated as sensitive: no person names, handles, person tags, co-authors,
@@ -151,7 +151,7 @@ version. Recommended states:
 - `red`: blocked before metadata read/decoding/hashing/thumbnailing/KI when
   detected by filename, or blocked after trusted metadata check; never shown in
   regular lists or sent anywhere. Red always wins over any other marker.
-- `unknown` / damaged / missing provenance / unconfirmed profile: held privately
+- `unknown` / damaged / missing provenance / unmarked under hold: held privately
   for clarification; neither agent nor regular preview receives image or name.
 
 Yellow publication requires **explicit manual confirmation** that no depicted
@@ -390,11 +390,11 @@ public entry point for this callback.
   Agent API. Only read/comment/suggest tools exist - no approval, publish,
   scheduling, settings or source expansion.
 - **Upload is an editor ingest path (#52):** `POST /api/v1/assets/upload`
-  (serve with `--profile <export-profile>`) streams one JPEG into a private
-  temporary file, then reuses the ingest pipeline (filename rules, profile
-  gate, labels, sanitizing). It is session-only - no agent capability - and
-  the client name never becomes a path. Uploaded assets get the synthetic
-  `Upload` volume identity and no source path.
+  (the classification config comes from SQLite) streams one JPEG into a
+  private temporary file, then reuses the ingest pipeline (filename rules,
+  classification gate, labels, sanitizing). It is session-only - no agent
+  capability - and the client name never becomes a path. Uploaded assets get
+  the synthetic `Upload` volume identity and no source path.
 - Approval must be a real human action outside agent-controlled browser/API:
   on macOS, the private confirmation window signs the canonical approval
   record (account, revision, hashes, schedule, policy state) using a
@@ -427,12 +427,12 @@ public entry point for this callback.
 
 | Stage | Verifiable outcome |
 | --- | --- |
-| 1 · Protection first | Policy contract, test export profile, private original-name view, sanitized ingest, threat model and acceptance suite A with harmless test images. |
+| 1 · Protection first | Policy contract, test classification config, private original-name view, sanitized ingest, threat model and acceptance suite A with harmless test images. |
 | 2 · Archive and gaps | Read-only source adapter + fixtures, OAuth multi-account + Keychain, incremental Instagram sync, matching/provenance, coverage view, seasonal ideas. Develop without real credentials using reproducible mock responses. |
 | 3 · Editorial | OpenCode skill + CLI, drafts, contact sheets/model cache, feed/carousel/story preview, local API feedback loop, offline check and export. |
 | 4 · Publishing | Private approval, minimal image server + OpenTunnel, Meta container workflow, idempotency/reconciliation, warnings, archive feedback; offline + integration tests with simulated responses first. |
 | 5 · Scheduling | macOS due-job runner, timezone/DST, missed runs, restart recovery, operator docs. |
-| Later | Reels with clarified audio, Insights, more export profiles, dynamic virtual mount, optional alternative HTTPS transport. The optional MCP receiver was evaluated and implemented as a thin Streamable-HTTP adapter (#54). |
+| Later | Reels with clarified audio, Insights, more classification sources, dynamic virtual mount, optional alternative HTTPS transport. The optional MCP receiver was evaluated and implemented as a thin Streamable-HTTP adapter (#54). |
 
 Real images are used only after acceptance A passes. Ask the user before changes
 to accounts, mounts, OS permissions, productive account linkage, new recurring

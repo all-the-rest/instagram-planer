@@ -3,7 +3,7 @@
  *
  * The decision whether an asset may be previewed, sent to a model or
  * published is made in the trusted host layer. Personal filter mounts,
- * metadata checkers or export-profile validators implement this contract
+ * metadata checkers or classification validators implement this contract
  * outside the core (or as a reference plugin here). Agent-supplied booleans
  * are never part of the input.
  */
@@ -36,25 +36,11 @@ export interface AssetCandidate {
   provenanceKnown: boolean;
 }
 
-export interface ExportProfile {
-  id: string;
-  version: string;
-  /** Text values of the embedded label that mean red/yellow. */
-  redLabels: string[];
-  yellowLabels: string[];
-  /**
-   * True only after the local private profile test proved red, yellow and
-   * unmarked exports are distinguishable. An unconfirmed profile can never
-   * yield green.
-   */
-  confirmed: boolean;
-}
-
 export interface EligibilityDecision {
   assetId: string;
   classification: Classification;
   reasonCode: string;
-  /** Plugin + profile version, so a stale decision is detectable. */
+  /** Plugin + classification policy version, so a stale decision is detectable. */
   policyVersion: string;
   pluginId: string;
 }

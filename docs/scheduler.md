@@ -40,16 +40,16 @@ waiting; those exist only inside the publish pipeline for a run that is due.
 
 ## Source revalidation before publish (#33)
 
-With `--volume-root <r> --profile <profile.json>` the runner re-checks every
+With `--volume-root <r>` the runner re-checks every
 draft image against its mounted source volume, path containment and stored
 content hash before any graph call or tunnel session (`run-due` passes the
 same hook to jobs and publish targets). A red, unknown, mismatched or ejected
 source fails the unit with a `source_revalidation_blocked` message; a green,
-unchanged draft publishes normally. The profile and volume root stay in the
-CLI process and never reach the agent. Without the flags the behaviour is
-unchanged.
+unchanged draft publishes normally. The classification plugin and volume root
+stay in the CLI process and never reach the agent. Without the flag the
+behaviour is unchanged.
 
-The installed LaunchAgent passes neither flag, so the operator has to add them
+The installed LaunchAgent passes no volume root, so the operator has to add it
 to the plist for automatic revalidation. One `--volume-root` is checked for
 every image: a draft that mixes images from several volumes is blocked
 (fail closed), so revalidate such drafts per volume or leave the check off

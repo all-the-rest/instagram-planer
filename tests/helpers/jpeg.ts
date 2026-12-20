@@ -1,5 +1,7 @@
 /** Synthetic JPEG fixtures for tests. No real photos are ever used. */
 
+import type { PhotoClassificationConfig } from "../../src/policy/classification.ts";
+
 export function segment(marker: number, payload: Buffer<ArrayBufferLike>): Buffer<ArrayBufferLike> {
   const header = Buffer.alloc(4);
   header.writeUInt16BE(0xff00 | marker, 0);
@@ -50,10 +52,7 @@ export function jpegFixture(
   return Buffer.concat(parts);
 }
 
-export const testProfile = {
-  id: "test-profile",
-  version: "1",
-  redLabels: ["Rot", "Red"],
-  yellowLabels: ["Gelb", "Yellow"],
-  confirmed: true,
+export const testClassification: PhotoClassificationConfig = {
+  forbidden: { filename: ["Rot", "Red"], lightroomLabel: ["Red", "Rot"] },
+  anonymous: { filename: ["Gelb", "Yellow"], lightroomLabel: ["Yellow", "Gelb"] },
 };

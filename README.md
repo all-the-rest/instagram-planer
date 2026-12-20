@@ -61,19 +61,23 @@ flowchart LR
 ### Real CLI output (synthetic data, anonymized paths)
 
 Seeded in a temp directory with harmless generated JPEGs named
-`beispiel-01.jpg`, `motiv-gelb-02.jpg` and `test-rot-03.jpg`, plus a test
-export profile. `<DEMO_DIR>` replaces the temporary path.
+`beispiel-01.jpg`, `motiv-gelb-02.jpg` and `test-rot-03.jpg`. `<DEMO_DIR>`
+replaces the temporary path; the hold is disabled so the unmarked image can
+become a normal candidate.
 
 ```text
+$ pnpm cli classification hold-unlabeled off --data-dir <DEMO_DIR>/data
+hold unlabeled off
+
 $ pnpm cli ingest --path <DEMO_DIR>/source --volume-root <DEMO_DIR>/source \
-    --volume-label Demo --profile <DEMO_DIR>/profile.json --data-dir <DEMO_DIR>/data
+    --volume-label Demo --data-dir <DEMO_DIR>/data
 accepted:green:no_labels  1
-accepted:yellow:filename_yellow  1
-blocked:red:filename_red  1
+accepted:yellow:filename_anonymous  1
+blocked:red:filename_forbidden  1
 
 $ pnpm cli private diagnose --data-dir <DEMO_DIR>/data
 green  no_labels  1
-yellow  filename_yellow  1
+yellow  filename_anonymous  1
 
 $ pnpm cli check --offline --draft dr_demo001 --data-dir <DEMO_DIR>/data
 offline check ok (1 drafts checked)
@@ -115,6 +119,11 @@ they cannot become decorative. Deliberate updates are documented in
 - **Yellow protection:** one yellow (*gelb*) asset makes the whole post
   sensitive — no names, handles, tags or collaborators, plus mandatory human
   visual confirmation. Red and unknown never reach the preview or an agent.
+- **Configurable classification:** the forbidden/anonymous mapping for
+  filenames and Lightroom labels is stored in SQLite (`classification show`,
+  `set`, `reset`, `hold-unlabeled on|off`) instead of a profile JSON. XMP labels
+  are English (`Red`, `Yellow`), the filename convention is German
+  (`-Rot`, `-Gelb`).
 - **Approval & signed record:** approval (*Freigabe*) is a private terminal
   action bound to the exact revision, media hashes, account and schedule; any
   change invalidates it. It is signed and reverified before any network call.
