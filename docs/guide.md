@@ -182,6 +182,38 @@ pnpm cli serve --public-host planer.example --trust-proxy \
   the same operator rights, except approval/publishing, which stay CLI-only on
   the Mac.
 
+### Optional: MCP endpoint for remote agents (#54)
+
+`serve` also answers MCP over Streamable HTTP at `POST /mcp` with exactly the
+same bearer capability tokens as the Agent API (no new permission system).
+Tools cover a subset of the agent surface: draft reads and changes, comments
+and suggestions (archive tools are not exposed). There is no
+approval, publish, scheduling, settings or source-expansion tool. Register it
+in OpenCode (header auth, no OAuth). `opencode mcp add` writes only part of the
+entry, so complete the generated config by hand:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "igplan": {
+        "type": "remote",
+        "url": "https://planer.example/mcp",
+        "oauth": false,
+        "protocol": "legacy",
+        "headers": { "Authorization": "Bearer {env:IGPLAN_AGENT_TOKEN}" }
+      }
+    }
+  }
+}
+```
+
+`oauth: false` stops the client from probing for an OAuth flow this endpoint
+does not have, and `protocol: "legacy"` selects the classic `initialize`
+handshake it speaks. Keep the token in the
+environment, never in the config file. Through the proxy the endpoint is
+`https://<public-host>/mcp`; locally it is `http://127.0.0.1:<port>/mcp`.
+
 ## 3. Daily flow
 
 1. Start `pnpm start` when you want to review; install/keep the LaunchAgent for

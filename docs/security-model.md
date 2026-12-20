@@ -97,6 +97,21 @@ GitHub Issues.
   admits has the same operator rights - except approval and publishing, which
   have no HTTP route at all.
 
+### MCP endpoint (#54)
+
+- `POST /mcp` is a transport adapter over the Agent API: it authenticates the
+  same bearer capability token, filters `tools/list` by that token's
+  capabilities, and forwards each tool call to the loopback Agent API with the
+  same token. It adds no permission of its own and has no approval, publish,
+  scheduling, settings or source-expansion tool.
+- The token is read from the Authorization header only, never from a cookie or
+  a tool argument, and is never logged or returned in an MCP response. Tool
+  arguments are validated by the Agent API as before; `draftId` is URL-encoded
+  and never becomes a filesystem path.
+- The endpoint accepts no server-initiated stream and keeps no per-client
+  state beyond the request, so it works behind the #51 proxy without a session
+  store. `Origin`, when present, must match the effective origin.
+
 ### A malicious or prompt-injected agent
 
 - Cannot expand sources, read original paths/names, access the SQLite/private

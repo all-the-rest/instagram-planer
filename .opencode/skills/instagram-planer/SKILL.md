@@ -111,7 +111,12 @@ not just in the UI — do not assume a UI restriction applies to your token.
 
 ## Endpoints
 
-All paths are under the base URL above.
+All paths are under the base URL above. A subset of the capabilities is also
+exposed as MCP tools over Streamable HTTP at `POST /mcp` (draft reads/changes,
+comments and suggestions; no archive, approval, publish, scheduling, settings
+or source expansion). Tool names:
+`draft_list`, `draft_get`, `draft_changes`, `draft_comments`, `comment_create`,
+`suggestion_list`, `suggestion_create` - each requires its listed capability.
 
 | Method | Path | Agent capability |
 | --- | --- | --- |
