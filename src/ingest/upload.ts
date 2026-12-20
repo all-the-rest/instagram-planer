@@ -27,7 +27,7 @@ export interface UploadOptions {
   repo: Repository;
   config: AppConfig;
   plugin: EligibilityPlugin;
-  /** Test seam; production uses UPLOAD_LIMITS.maxBytes. */
+  /** Configured cap; defaults to UPLOAD_LIMITS.maxBytes and is re-validated. */
   maxBytes?: number;
 }
 
@@ -38,6 +38,19 @@ export interface UploadOutcome {
 }
 
 const JPEG_MAGIC = [0xff, 0xd8, 0xff] as const;
+
+/**
+ * The cap is a configuration value, so it is validated again at the boundary:
+ * NaN or a non-positive value must never disable the limits in `receiveBody`.
+ * The message is constant and never echoes the value.
+ */
+function resolveMaxBytes(maxBytes: number | undefined): number {
+  if (maxBytes === undefined) return UPLOAD_LIMITS.maxBytes;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new AppError(ERROR_CODES.validation, "upload size limit is invalid");
+  }
+  return maxBytes;
+}
 
 /**
  * Reduce an arbitrary client name to one plain file name. It is stored as
@@ -110,11 +123,11 @@ export async function receiveUpload(
   clientName: string | null,
   options: UploadOptions,
 ): Promise<UploadOutcome> {
+  const maxBytes = resolveMaxBytes(options.maxBytes);
   const declared = String(req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase();
   if (declared !== "image/jpeg") {
     throw new AppError(ERROR_CODES.validation, "upload must be sent as image/jpeg");
   }
-  const maxBytes = options.maxBytes ?? UPLOAD_LIMITS.maxBytes;
   const declaredLength = Number(req.headers["content-length"] ?? Number.NaN);
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     // Drain what the client is still sending; otherwise a large in-flight body

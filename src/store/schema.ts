@@ -457,6 +457,13 @@ CREATE INDEX audit_events_at_idx ON audit_events(at);
 CREATE INDEX audit_events_actor_idx ON audit_events(actor_subject, at);
 `;
 
+/**
+ * The policy version of each recorded asset decision. Without it a recovered
+ * classification could restore the colour but not the version it was decided
+ * under, and the next revalidation could not tell stale from current.
+ */
+const V9 = "ALTER TABLE asset_versions ADD COLUMN classification_version TEXT";
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
   {
@@ -476,4 +483,10 @@ export const MIGRATIONS: Migration[] = [
   { version: 6, name: "draft_proposals", sql: V6 },
   { version: 7, name: "source_snapshots", sql: V7 },
   { version: 8, name: "audit_events", sql: V8 },
+  {
+    version: 9,
+    name: "asset_version_classification_version",
+    sql: V9,
+    skipIfColumn: { table: "asset_versions", name: "classification_version" },
+  },
 ];

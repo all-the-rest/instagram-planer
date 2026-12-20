@@ -45,6 +45,41 @@ test("health endpoint answers on loopback with host check", async () => {
   }
 });
 
+test("the PWA shell serves a manifest and icon, and the page links the manifest", async () => {
+  const running = await startAppServer({ config: resolveConfig({ dataDir: "/tmp/igplan-test" }) });
+  try {
+    const page = await fetch(`${running.url}/`);
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /<link rel="manifest" href="\/manifest.webmanifest">/);
+
+    const manifestResponse = await fetch(`${running.url}/manifest.webmanifest`);
+    assert.equal(manifestResponse.status, 200);
+    assert.equal(manifestResponse.headers.get("content-type"), "application/manifest+json; charset=utf-8");
+    const manifest = (await manifestResponse.json()) as {
+      name: string;
+      display: string;
+      start_url: string;
+      theme_color: string;
+      background_color: string;
+      icons: Array<{ src: string }>;
+    };
+    assert.equal(manifest.name, "Instagram-Planer");
+    assert.equal(manifest.display, "standalone");
+    assert.equal(manifest.start_url, "/");
+    assert.equal(manifest.theme_color, "#0f5563");
+    assert.equal(manifest.background_color, "#faf7f2");
+    assert.ok(manifest.icons.some((icon) => icon.src === "/icon.svg"));
+
+    const icon = await fetch(`${running.url}/icon.svg`);
+    assert.equal(icon.status, 200);
+    assert.equal(icon.headers.get("content-type"), "image/svg+xml; charset=utf-8");
+    assert.match(await icon.text(), /<svg/u);
+  } finally {
+    await running.close();
+  }
+});
+
 test("foreign Host header is rejected", async () => {
   const running = await startAppServer({ config: resolveConfig({ dataDir: "/tmp/igplan-test" }) });
   try {

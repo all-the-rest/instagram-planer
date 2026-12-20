@@ -87,7 +87,8 @@ client of that process, not a second instance.
 ## 5. Limits to communicate
 
 - No multi-tenant isolation: one instance, one archive, one Instagram account.
-- Only JPEG uploads, max 8 MiB, only through a human session.
+- Only JPEG uploads, 8 MiB by default (`serve --upload-max-bytes` /
+  `IGPLAN_UPLOAD_MAX_BYTES`), only through a human session.
 - Viewers can read the audit trail and previews by design.
 - The proxy is trusted to assert identities; TLS ends there.
 - Approval and publishing are never available from a browser.

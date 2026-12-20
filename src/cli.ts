@@ -47,8 +47,9 @@ import {
   saveClassification,
   saveHoldUnlabeled,
 } from "./policy/classification.ts";
-import { ingestFile, revalidateAsset, type IngestOutcome } from "./ingest/ingest.ts";
+import { ingestFile, revalidateAsset, revalidationAllowsPublish, type IngestOutcome } from "./ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "./ingest/private-view.ts";
+import { repairUploads } from "./ingest/upload-derivative.ts";
 import { checkDraftOffline, exportDraft, simulateDraft } from "./export/offline.ts";
 import { fetchWebsiteFeed } from "./sources/website.ts";
 import { listSourceSnapshots, syncWebsiteFeed } from "./sources/website-sync.ts";
@@ -63,9 +64,14 @@ Commands
   ingest --path <p> --volume-root <r> --volume-label <l>
                                  Check, sanitize and register assets (host only)
   ingest revalidate --asset <id> --volume-root <r>
-                                 Re-check one asset against its source; a red
+                                 Re-check one asset against its source (an
+                                 upload against its stored derivative); a red
                                  decision revokes the derivative, changed bytes
                                  or an unknown source are held
+  ingest repair-uploads [--dry-run]
+                                 One-time TOFU repair of legacy upload hashes:
+                                 recompute the stored hash from the single
+                                 archived derivative (numbers only)
   private list                   Show original names (private host terminal only)
   private diagnose               Show blocked/allowed counts by reason
   classification show            Show the stored photo classification config
@@ -170,6 +176,9 @@ serve flags
   --role-map <map>      Comma-separated group=role pairs, e.g.
                         admins=operator,editors=editor; unmapped = viewer
                         (also IGPLAN_ROLE_MAP)
+  --upload-max-bytes <n>
+                        Upload size cap in bytes (default 8388608;
+                        also IGPLAN_UPLOAD_MAX_BYTES)
 
 serve environment (values are operator secrets, never logged)
   IGPLAN_AGENT_TOKEN       One bearer token with all seven agent capabilities
@@ -209,13 +218,21 @@ function parseArgs(argv: string[]): ParsedArgs {
       positionals.push(arg);
       continue;
     }
-    const key = arg.slice(2);
+    const raw = arg.slice(2);
+    // Both `--flag value` and `--flag=value` are accepted; an empty value
+    // stays an empty string so a value-needing flag reports a usage error
+    // instead of being silently ignored.
+    const equals = raw.indexOf("=");
+    if (equals !== -1) {
+      flags.set(raw.slice(0, equals), raw.slice(equals + 1));
+      continue;
+    }
     const next = rest[i + 1];
     if (next !== undefined && !next.startsWith("--")) {
-      flags.set(key, next);
+      flags.set(raw, next);
       i++;
     } else {
-      flags.set(key, true);
+      flags.set(raw, true);
     }
   }
   return { command, positionals, flags };
@@ -232,6 +249,36 @@ function optionalStringFlag(args: ParsedArgs, name: string): string | undefined 
   if (value === undefined) return undefined;
   if (typeof value !== "string" || value === "") {
     throw new AppError(ERROR_CODES.usage, `--${name} requires a value`);
+  }
+  return value;
+}
+
+/**
+ * `--data-dir` must never be empty or valueless: `resolve("")` would silently
+ * pick the current directory and put the database inside the repository.
+ */
+function dataDirFlag(args: ParsedArgs): string | undefined {
+  const value = args.flags.get("data-dir");
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value === "") {
+    throw new AppError(ERROR_CODES.usage, "--data-dir requires a value");
+  }
+  return value;
+}
+
+/**
+ * Positive byte count from a flag or environment value. Anything else -
+ * including zero, fractions, units and sign prefixes - is a usage error:
+ * a silently ignored limit would be worse than a refusal.
+ */
+function positiveByteCount(raw: string | undefined, label: string): number | undefined {
+  if (raw === undefined) return undefined;
+  if (!/^[0-9]+$/u.test(raw)) {
+    throw new AppError(ERROR_CODES.usage, `${label} must be a positive integer byte count`);
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new AppError(ERROR_CODES.usage, `${label} must be a positive integer byte count`);
   }
   return value;
 }
@@ -392,7 +439,7 @@ async function main(argv: string[]): Promise<number> {
 
   switch (args.command) {
     case "serve": {
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       const agentTokens = agentTokensFromEnv();
       const igUserId = process.env["IGPLAN_IG_USER_ID"];
@@ -404,7 +451,17 @@ async function main(argv: string[]): Promise<number> {
       const repo = new Repository(db);
       const oauth = oauthSettingsFromEnv();
       const access = proxyAccessFromArgs(args);
-      const upload = { plugin: classificationPlugin(repo) };
+      // An empty environment value means "not set", like IGPLAN_TOKEN_KEY_FILE;
+      // otherwise a shell default of "" would turn into a usage error.
+      const uploadMaxEnv = process.env["IGPLAN_UPLOAD_MAX_BYTES"];
+      const uploadMaxBytes = positiveByteCount(
+        optionalStringFlag(args, "upload-max-bytes") ?? (uploadMaxEnv === "" ? undefined : uploadMaxEnv),
+        "--upload-max-bytes/IGPLAN_UPLOAD_MAX_BYTES",
+      );
+      const upload = {
+        plugin: classificationPlugin(repo),
+        ...(uploadMaxBytes === undefined ? {} : { maxBytes: uploadMaxBytes }),
+      };
       const running = await startAppServer({
         config,
         repo,
@@ -440,11 +497,32 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "ingest": {
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       const path = stringFlag(args, "path");
       const volumeRoot = stringFlag(args, "volume-root");
       const volumeLabel = stringFlag(args, "volume-label");
+      if (args.positionals[0] === "repair-uploads") {
+        // Human-only, one-time TOFU repair of uploads registered before the
+        // stored hash described the sanitized derivative (#70).
+        const dryRun = args.flags.get("dry-run") === true;
+        const db = openDatabase(config.databasePath);
+        try {
+          const repo = new Repository(db);
+          const summary = repairUploads({ repo, mediaDir: config.mediaDir, dryRun });
+          if (json) {
+            process.stdout.write(`${JSON.stringify({ dryRun, ...summary })}\n`);
+          } else {
+            process.stdout.write(`checked  ${summary.checked}\n`);
+            process.stdout.write(`repaired ${summary.repaired}\n`);
+            process.stdout.write(`unchanged ${summary.unchanged}\n`);
+            process.stdout.write(`skipped  ${summary.skipped}\n`);
+          }
+        } finally {
+          db.close();
+        }
+        return 0;
+      }
       if (args.positionals[0] === "revalidate") {
         const assetId = stringFlag(args, "asset");
         if (!assetId || !volumeRoot) {
@@ -491,7 +569,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "private": {
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);
@@ -515,7 +593,7 @@ async function main(argv: string[]): Promise<number> {
     }
     case "classification": {
       const sub = args.positionals[0] ?? "show";
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       const db = openDatabase(config.databasePath);
       try {
@@ -587,7 +665,7 @@ async function main(argv: string[]): Promise<number> {
       if (args.flags.get("offline") !== true) {
         throw new AppError(ERROR_CODES.usage, "check currently requires --offline");
       }
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
       const draftId = stringFlag(args, "draft");
       const results: ReturnType<typeof checkDraftOffline>[] = [];
@@ -613,7 +691,7 @@ async function main(argv: string[]): Promise<number> {
     case "export": {
       const draftId = stringFlag(args, "draft");
       if (!draftId) throw new AppError(ERROR_CODES.usage, "export requires --draft <id>");
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);
@@ -629,7 +707,7 @@ async function main(argv: string[]): Promise<number> {
     case "simulate": {
       const draftId = stringFlag(args, "draft");
       if (!draftId) throw new AppError(ERROR_CODES.usage, "simulate requires --draft <id>");
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);
@@ -645,7 +723,7 @@ async function main(argv: string[]): Promise<number> {
     case "approval-preview": {
       const draftId = stringFlag(args, "draft");
       if (!draftId) throw new AppError(ERROR_CODES.usage, "approval-preview requires --draft <id>");
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);
@@ -685,7 +763,7 @@ async function main(argv: string[]): Promise<number> {
       if (publishNow && scheduleLocal !== undefined) {
         throw new AppError(ERROR_CODES.usage, "--publish-now is mutually exclusive with --schedule-local");
       }
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);
@@ -734,7 +812,7 @@ async function main(argv: string[]): Promise<number> {
         throw new AppError(ERROR_CODES.usage,
           "accounts requires list, status, connect, switch, disconnect, refresh or pages");
       }
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       const db = openDatabase(config.databasePath);
       try {
@@ -975,7 +1053,7 @@ async function main(argv: string[]): Promise<number> {
     }
     case "rights": {
       const sub = args.positionals[0] ?? "list";
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       const db = openDatabase(config.databasePath);
       try {
@@ -1066,7 +1144,7 @@ async function main(argv: string[]): Promise<number> {
     }
     case "consent": {
       const sub = args.positionals[0] ?? "list";
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       const db = openDatabase(config.databasePath);
       try {
@@ -1092,7 +1170,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "stop-all": {
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);
@@ -1107,7 +1185,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "run-due": {
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       const toleranceRaw = stringFlag(args, "tolerance-minutes");
       const toleranceMs = ((): number | undefined => {
@@ -1144,9 +1222,9 @@ async function main(argv: string[]): Promise<number> {
                     { repo, plugin, mediaDir: config.mediaDir },
                     { assetId: image.assetId, volumeRoot },
                   );
-                  // A green reclassification (e.g. a new policy version) is
-                  // still safe to publish; anything else blocks.
-                  if (outcome.status !== "unchanged" && outcome.classification !== "green") {
+                  // Red and unknown always block; a green reclassification
+                  // (e.g. a new policy version) is still safe to publish.
+                  if (!revalidationAllowsPublish(outcome)) {
                     return { ok: false, message: `${outcome.status}: ${outcome.reasonCode} for asset ${outcome.assetId} (${outcome.classification})` };
                   }
                 }
@@ -1234,7 +1312,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "next-due": {
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);
@@ -1255,7 +1333,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "status": {
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);
@@ -1284,7 +1362,7 @@ async function main(argv: string[]): Promise<number> {
       if (sub !== "fetch" && sub !== "list") {
         throw new AppError(ERROR_CODES.usage, "sources requires fetch or list");
       }
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: sub === "fetch" });
       if (sub === "list" && !existsSync(config.databasePath)) {
         throw new AppError(ERROR_CODES.notFound, "no local database yet");
@@ -1348,7 +1426,7 @@ async function main(argv: string[]): Promise<number> {
       if (!articleId || !mediaId) {
         throw new AppError(ERROR_CODES.usage, "archive link-manual requires --article <id> --media <id>");
       }
-      const dataDir = stringFlag(args, "data-dir");
+      const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }) });
       if (!existsSync(config.databasePath)) throw new AppError(ERROR_CODES.notFound, "no local database yet");
       const db = openDatabase(config.databasePath);

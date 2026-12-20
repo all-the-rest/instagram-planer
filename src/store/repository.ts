@@ -831,9 +831,17 @@ export class Repository {
         .get(id);
       this.db
         .prepare(
-          "INSERT INTO asset_versions (asset_id, version, content_hash, classification, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO asset_versions (asset_id, version, content_hash, classification, reason, classification_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
-        .run(id, version ? num(version, "next") : 1, input.contentHash ?? "", classification, input.classificationReason ?? null, timestamp);
+        .run(
+          id,
+          version ? num(version, "next") : 1,
+          input.contentHash ?? "",
+          classification,
+          input.classificationReason ?? null,
+          input.classificationVersion ?? null,
+          timestamp,
+        );
     });
     return id;
   }
@@ -845,6 +853,7 @@ export class Repository {
     relativePath: string | null;
     contentHash: string | null;
     classification: "red" | "yellow" | "green" | "unknown";
+    classificationReason: string | null;
     classificationVersion: string | null;
     provenance: string;
   } {
@@ -857,8 +866,66 @@ export class Repository {
       relativePath: optStr(row, "relative_path"),
       contentHash: optStr(row, "content_hash"),
       classification: str(row, "classification") as "red" | "yellow" | "green" | "unknown",
+      classificationReason: optStr(row, "classification_reason"),
       classificationVersion: optStr(row, "classification_version"),
       provenance: str(row, "provenance"),
+    };
+  }
+
+  /** Upload assets: no source path, bound to the synthetic `upload:` volume. */
+  listUploadAssets(): {
+    id: string;
+    sourceVolumeId: string | null;
+    originalName: string | null;
+    contentHash: string | null;
+    classification: "red" | "yellow" | "green" | "unknown";
+    classificationReason: string | null;
+    classificationVersion: string | null;
+  }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT a.id, a.source_volume_id, a.original_name, a.content_hash, a.classification,
+                a.classification_reason, a.classification_version
+         FROM assets a JOIN source_volumes v ON v.id = a.source_volume_id
+         WHERE a.relative_path IS NULL AND v.volume_identity LIKE 'upload:%'
+         ORDER BY a.id`,
+      )
+      .all() as Record<string, unknown>[];
+    return rows.map((row) => ({
+      id: str(row, "id"),
+      sourceVolumeId: optStr(row, "source_volume_id"),
+      originalName: optStr(row, "original_name"),
+      contentHash: optStr(row, "content_hash"),
+      classification: str(row, "classification") as "red" | "yellow" | "green" | "unknown",
+      classificationReason: optStr(row, "classification_reason"),
+      classificationVersion: optStr(row, "classification_version"),
+    }));
+  }
+
+  /**
+   * Latest recorded decision for exactly these bytes that was not a hold.
+   * A held asset recovers from this instead of being re-judged from scratch.
+   */
+  latestClassifiedAssetVersion(assetId: string, contentHash: string): {
+    version: number;
+    classification: "red" | "yellow" | "green";
+    reason: string | null;
+    classificationVersion: string | null;
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT version, classification, reason, classification_version
+         FROM asset_versions
+         WHERE asset_id = ? AND content_hash = ? AND classification <> 'unknown'
+         ORDER BY version DESC LIMIT 1`,
+      )
+      .get(assetId, contentHash);
+    if (!row) return null;
+    return {
+      version: num(row, "version"),
+      classification: str(row, "classification") as "red" | "yellow" | "green",
+      reason: optStr(row, "reason"),
+      classificationVersion: optStr(row, "classification_version"),
     };
   }
 

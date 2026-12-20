@@ -28,6 +28,8 @@ export function renderIndex(options: { csrfToken: string; role?: string; identit
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="csrf-token" content="${escapeHtml(options.csrfToken)}">
 <link rel="icon" href="${FAVICON_DATA_URI}">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0f5563">
 <title>Instagram-Planer · Leuchttisch</title>
 <style>
 ${STYLES}

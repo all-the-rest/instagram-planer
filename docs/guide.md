@@ -256,20 +256,46 @@ and use **Bild vom Gerät hochladen**. The endpoint is `POST /api/v1/assets/uplo
 (human session; cookie-authenticated calls need the CSRF token, never an agent
 capability).
 
-- The bytes stream into a private temporary file (max 8 MiB, `image/jpeg`
-  only - the archive, export and publishing pipeline is JPEG-based; a PNG or
-  other type is refused with a clear error) and then run through the same
-  ingest pipeline: filename rules, the classification hold, embedded label
-  mapping, metadata stripping and the JPEG sanitizer.
+- The bytes stream into a private temporary file (max 8 MiB by default,
+  `image/jpeg` only - the archive, export and publishing pipeline is
+  JPEG-based; a PNG or other type is refused with a clear error) and then run
+  through the same ingest pipeline: filename rules, the classification hold,
+  embedded label mapping, metadata stripping and the JPEG sanitizer. Raise or
+  lower the cap with `serve --upload-max-bytes <n>` or
+  `IGPLAN_UPLOAD_MAX_BYTES` (positive byte count; anything else is a usage
+  error).
 - A file is only registered after an accepted decision. Red, unknown,
   oversized, wrong-MIME or malformed uploads leave no asset and no derivative
   behind; the temporary copy is always removed.
 - The client file name is metadata for the policy check only (reduced to its
   last path segment); it is never used as a filesystem path.
 - Uploaded assets belong to the synthetic source volume `Upload`
-  (`upload:<data-dir>`) and have no revalidatable source path - the archived
-  sanitized copy is the only copy. `ingest revalidate` therefore cannot check
-  them; keep the originals on the device if you need them again.
+  (`upload:<data-dir>`). Their stored content hash describes the sanitized
+  derivative - the only copy that remains - so `ingest revalidate --asset <id>
+  --volume-root <data-dir>` re-checks exactly that file: an intact copy is
+  `unchanged` with its classification kept, a modified copy is held as
+  `derivative_changed` and a missing/unreadable one as `derivative_unreadable`.
+  No client path or mounted volume is touched. Keep the originals on the
+  device if you need them again.
+- A held upload whose derivative is intact again recovers its previous
+  classification from the private asset history (or a fresh policy check if
+  no history exists); a forbidden file name always stays red. A directory
+  with more than one `.jpg` is ambiguous and stays held, because the export
+  serves the first entry.
+- Uploads registered before the derivative hash was stored carry the old
+  original-bytes hash and look changed. Repair them once with
+  `pnpm cli ingest repair-uploads --dry-run` and then without `--dry-run`.
+  This trust-on-first-use repair recomputes the hash from the single archived
+  derivative for every upload asset, held ones included: it trusts the archive
+  and cannot tell a legacy hash from a manipulated copy. Run it once
+  deliberately, never to clear a hold you do not understand. The output is
+  counts only.
+- The UI ships a web app manifest (`/manifest.webmanifest`, icon `/icon.svg`),
+  so it can be installed as a standalone app. There is deliberately no
+  service worker: no offline mode is offered, and avoiding caches keeps
+  private API responses and media off the device's disk after logout. iOS
+  ignores an SVG for the home-screen icon and wants an `apple-touch-icon` PNG;
+  that is a follow-up, the app still works in the browser.
 
 ## 3. Daily flow
 
