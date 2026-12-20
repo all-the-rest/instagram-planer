@@ -145,6 +145,9 @@ serve flags
                         Forward-auth groups header, reserved for the role
                         mapping (#53); default x-authentik-groups
                         (also IGPLAN_GROUPS_HEADER)
+  --profile <path>      Export profile for uploaded images (same shape as
+                        ingest --profile; also IGPLAN_EXPORT_PROFILE). Without
+                        it the upload endpoint stays disabled.
 
 serve environment (values are operator secrets, never logged)
   IGPLAN_AGENT_TOKEN       One bearer token with all six agent capabilities
@@ -343,6 +346,19 @@ function proxyAccessFromArgs(args: ParsedArgs): AccessOptions | undefined {
   };
 }
 
+/** Upload policy for `serve` (#52): same profile shape as `ingest`. */
+function uploadPolicyFromArgs(args: ParsedArgs): { plugin: ReferenceProtectPlugin } | undefined {
+  const profilePath = stringFlag(args, "profile") ?? process.env["IGPLAN_EXPORT_PROFILE"];
+  if (profilePath === undefined || profilePath === "") return undefined;
+  let profile: ExportProfile;
+  try {
+    profile = JSON.parse(readFileSync(profilePath, "utf8")) as ExportProfile;
+  } catch {
+    throw new AppError(ERROR_CODES.usage, `cannot read export profile: ${profilePath}`);
+  }
+  return { plugin: new ReferenceProtectPlugin(profile) };
+}
+
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   const json = args.flags.get("json") === true;
@@ -361,6 +377,7 @@ async function main(argv: string[]): Promise<number> {
       const repo = new Repository(db);
       const oauth = oauthSettingsFromEnv();
       const access = proxyAccessFromArgs(args);
+      const upload = uploadPolicyFromArgs(args);
       const running = await startAppServer({
         config,
         repo,
@@ -368,6 +385,7 @@ async function main(argv: string[]): Promise<number> {
         tokenStore: createTokenStore("auto"),
         ...(oauth === undefined ? {} : { oauth }),
         ...(access === undefined ? {} : { access }),
+        ...(upload === undefined ? {} : { upload }),
         ...(graph === undefined || igUserId === undefined ? {} : { graph, igUserId }),
         accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",
       });

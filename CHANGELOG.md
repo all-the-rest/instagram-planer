@@ -30,6 +30,17 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Authenticated image upload from another device (#52)**: `POST
+  /api/v1/assets/upload` on `serve` (enabled with `--profile <export-profile>`
+  or `IGPLAN_EXPORT_PROFILE`) streams one JPEG (max 8 MiB) into a private
+  temporary file and runs it through the existing ingest pipeline - filename
+  red/yellow rules, confirmed-profile gate, embedded labels, sanitizing and
+  volume registration. It is a human-session route (Origin check, CSRF for
+  cookie-authenticated calls), not an agent capability; the client file name is
+  metadata only and never a path. Rejected uploads leave no asset or
+  derivative. Uploaded assets use the
+  synthetic `Upload` volume identity and have no source path to revalidate.
+  The UI exposes it in the new-draft form.
 - **MCP endpoint over Streamable HTTP (#54)**: `POST /mcp` on the existing app
   server speaks JSON-RPC MCP with the same bearer capability tokens as the
   Agent API. `tools/list` is filtered by capabilities and every `tools/call`

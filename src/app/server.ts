@@ -10,6 +10,7 @@ import { handleApiRequest, type AgentToken } from "./routes.ts";
 import { isLoopbackHost as accessIsLoopbackHost, resolveRequestAccess, type AccessOptions, type RequestAccess } from "./access.ts";
 import { SESSION_LIMITS, SessionStore, cookieValue } from "./sessions.ts";
 import { handleMcpRequest } from "../mcp/server.ts";
+import type { EligibilityPlugin } from "../policy/contract.ts";
 
 export interface AppServerOptions {
   config: AppConfig;
@@ -34,6 +35,8 @@ export interface AppServerOptions {
   access?: AccessOptions;
   /** Test seam; otherwise one store per server. */
   sessions?: SessionStore;
+  /** Upload policy (#52); absent = the upload route answers "not configured". */
+  upload?: { plugin: EligibilityPlugin; maxBytes?: number };
 }
 
 export interface RunningAppServer {
@@ -181,6 +184,7 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
         ...(options.accountId === undefined ? {} : { accountId: options.accountId }),
         ...(options.tokenStore === undefined ? {} : { tokenStore: options.tokenStore }),
         ...(accountOAuth === undefined ? {} : { accountOAuth }),
+        ...(options.upload === undefined ? {} : { upload: options.upload }),
       }).then((handled) => {
         if (!handled) sendJson(res, 404, { error: { code: "not_found", message: "no such route" } });
       });
