@@ -105,9 +105,12 @@ GitHub Issues.
 - Reads default to `viewer`; mutations fail closed to `operator` unless a
   route explicitly allows `editor`. There is no web route for approval,
   export, private preview, stop-all or publishing for any role.
-- Mutating requests are appended to `audit_events` (actor kind, subject,
-  role, action, outcome, request id) after the handler; refused attempts are
-  recorded as `denied`. The trail is readable by every role and has no
+- Mutating requests that reach an API route are appended to `audit_events`
+  (actor kind, subject, role, action, target, outcome, request id) after the
+  handler; refused attempts are recorded as `denied`. Requests rejected earlier
+  (bad Host, malformed target, unknown route) and the MCP transport itself are
+  not audited - an MCP tool call is audited by the Agent API it forwards to.
+  The trail is readable by every role and has no
   update/delete route. It never stores tokens, cookies, CSRF secrets, captions
   or file paths. Pruning is a manual database action outside the app.
 - The local loopback operator session is an operator; agent capability tokens

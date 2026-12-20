@@ -99,10 +99,79 @@ function stripCdata(value: string): string {
   }
 }
 
+/**
+ * Every `<...>` element in one linear pass. A `<` without a following `>` can
+ * never start a tag, so the scan stops instead of rescanning to the end for
+ * every opener (which is what a regex like /<[^>]+>/ would do).
+ */
+function* tagsOf(value: string): Generator<string> {
+  let index = 0;
+  for (;;) {
+    const open = value.indexOf("<", index);
+    if (open === -1) return;
+    const end = value.indexOf(">", open + 1);
+    if (end === -1) return;
+    yield value.slice(open, end + 1);
+    index = end + 1;
+  }
+}
+
+/** Lower-case tag name of one element, or null. Bounded by the element. */
+function tagNameOf(element: string): string | null {
+  const match = /^<\s*([a-z][a-z0-9:._-]*)/iu.exec(element);
+  return match === null ? null : (match[1] ?? "").toLowerCase();
+}
+
+/** Replace every tag with a space in one linear pass. */
+function stripTags(value: string): string {
+  let out = "";
+  let index = 0;
+  for (;;) {
+    const open = value.indexOf("<", index);
+    if (open === -1) return out + value.slice(index);
+    const end = value.indexOf(">", open + 1);
+    if (end === -1) return out + value.slice(index);
+    if (end === open + 1) {
+      out += value.slice(index, end + 1);
+      index = end + 1;
+      continue;
+    }
+    out += value.slice(index, open) + " ";
+    index = end + 1;
+  }
+}
+
+/**
+ * One attribute value inside one element, parsed in a single pass over the
+ * element. A regex with `[^>]*` or `[^"]*` backtracks quadratically on hostile
+ * attribute soup.
+ */
+function attributeOf(element: string, attribute: string): string | null {
+  const needle = attribute.toLowerCase();
+  let index = element.indexOf("<");
+  index = index === -1 ? 0 : index + 1;
+  while (index < element.length) {
+    while (index < element.length && /[\s/]/u.test(element[index] ?? "")) index++;
+    const nameStart = index;
+    while (index < element.length && !/[\s=/]/u.test(element[index] ?? "")) index++;
+    const name = element.slice(nameStart, index).toLowerCase();
+    while (index < element.length && /\s/u.test(element[index] ?? "")) index++;
+    if (element[index] !== "=") continue;
+    index++;
+    while (index < element.length && /\s/u.test(element[index] ?? "")) index++;
+    const quote = element[index];
+    if (quote !== '"' && quote !== "'") continue;
+    const end = element.indexOf(quote, index + 1);
+    if (end === -1) return null;
+    if (name === needle) return decodeEntities(element.slice(index + 1, end));
+    index = end + 1;
+  }
+  return null;
+}
+
 function stripMarkup(value: string): string {
   return decodeEntities(
-    stripScriptsAndStyles(stripCdata(value))
-      .replace(/<[^>]+>/gu, " "),
+    stripTags(stripScriptsAndStyles(stripCdata(value))),
   )
     // Terminal escapes from an untrusted feed must never reach the CLI output.
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, "")
@@ -134,11 +203,6 @@ function tagText(block: string, names: readonly string[]): string | null {
   return null;
 }
 
-function attr(block: string, tag: string, attribute: string): string | null {
-  const match = new RegExp(`<${tag}\\b[^>]*\\b${attribute}\\s*=\\s*("([^"]*)"|'([^']*)')`, "iu").exec(block);
-  if (!match) return null;
-  return decodeEntities(match[2] ?? match[3] ?? "");
-}
 
 /**
  * Canonical form for de-duplication: lower-case scheme/host, no default port,
@@ -165,24 +229,26 @@ export function normalizeCanonicalUrl(raw: string, base?: string): string | null
 
 function mediaFromBlock(block: string, base: string | undefined): string[] {
   const found: string[] = [];
-  for (const tag of ["enclosure", "media:content", "media:thumbnail"]) {
-    const global = new RegExp(`<${tag}\\b[^>]*>`, "giu");
-    for (const match of block.matchAll(global)) {
-      const url = attr(match[0], tag, "url");
+  const mediaTags = new Set(["enclosure", "media:content", "media:thumbnail"]);
+  // CDATA markers are unwrapped first: otherwise tagsOf pairs the "<!" opener
+  // with the first ">" and swallows the real tag behind it.
+  for (const element of tagsOf(stripCdata(block))) {
+    const name = tagNameOf(element);
+    if (name === null) continue;
+    if (mediaTags.has(name)) {
+      const url = attributeOf(element, "url");
       if (url) found.push(url);
+    } else if (name === "link") {
+      const rel = attributeOf(element, "rel");
+      const href = attributeOf(element, "href");
+      if (href && (rel === "enclosure" || rel === "image")) found.push(href);
     }
   }
-  // Atom enclosures are <link rel="enclosure" href="...">.
-  for (const match of block.matchAll(/<link\b[^>]*>/giu)) {
-    const element = match[0];
-    const rel = attr(element, "link", "rel");
-    const href = attr(element, "link", "href");
-    if (href && (rel === "enclosure" || rel === "image")) found.push(href);
-  }
   // Images actually referenced in the HTML body.
-  const body = tagText(block, ["content:encoded", "content", "description", "summary"]) ?? "";
-  for (const match of body.matchAll(/<img\b[^>]*>/giu)) {
-    const src = attr(match[0], "img", "src");
+  const body = stripCdata(tagText(block, ["content:encoded", "content", "description", "summary"]) ?? "");
+  for (const element of tagsOf(body)) {
+    if (tagNameOf(element) !== "img") continue;
+    const src = attributeOf(element, "src");
     if (src) found.push(src);
   }
   const resolved = found
@@ -204,9 +270,10 @@ function parseBlock(block: string, base: string | undefined): WebsitePost | null
   const rssLink = tagText(block, ["link"]);
   if (rssLink !== null) link = stripMarkup(rssLink);
   if (!link) {
-    for (const match of block.matchAll(/<link\b[^>]*>/giu)) {
-      const rel = attr(match[0], "link", "rel");
-      const href = attr(match[0], "link", "href");
+    for (const element of tagsOf(stripCdata(block))) {
+      if (tagNameOf(element) !== "link") continue;
+      const rel = attributeOf(element, "rel");
+      const href = attributeOf(element, "href");
       if (href && (rel === null || rel === "alternate")) { link = href; break; }
     }
   }
@@ -473,7 +540,8 @@ export async function fetchWebsiteFeed(options: FetchWebsiteFeedOptions): Promis
     throw new AppError(ERROR_CODES.validation, "website feed is not XML");
   }
   const xml = await readCapped(response, maxBytes);
-  const feed = parseWebsiteFeed(xml, url.toString());
+  // Relative links resolve against the final URL after redirects.
+  const feed = parseWebsiteFeed(xml, response.url || url.toString());
   if (feed.posts.length === 0 && !/<(rss|feed|rdf:RDF)\b/iu.test(xml)) {
     throw new AppError(ERROR_CODES.validation, "website response is not a recognizable feed");
   }

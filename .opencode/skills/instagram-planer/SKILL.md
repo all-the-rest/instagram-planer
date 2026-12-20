@@ -17,7 +17,11 @@ publishes through a separate private host layer. An agent may **read** and
 - Two clients share the API:
   - **Human UI** — session cookie `igplan_session=<token>` (set by `GET /`) or
     `x-session-token: <token>` header. Mutations also require a same-origin
-    `Origin`. The human may do everything.
+    `Origin`, and cookie-authenticated mutations need the per-session
+    `x-csrf-token` the page carries in `meta[name=csrf-token]` (the
+    `x-session-token` header is exempt). The human may do everything its role
+    allows: proxy deployments map groups to viewer/editor/operator, the local
+    loopback session is an operator.
   - **Agent** — `Authorization: Bearer <agent-token>` only. Every request must
     carry a token granted by the operator; there is no anonymous access.
 - Missing/wrong session token → `401`; unknown bearer token → `401`; a valid
