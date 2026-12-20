@@ -18,13 +18,13 @@ import type { GraphClient } from "../archive/meta-graph.ts";
 import { disconnectAccount } from "../accounts/service.ts";
 import type { TokenStore } from "../accounts/token-store.ts";
 import {
-  agentIdForToken,
   confirmDraftProposal,
   createDraftProposal,
   listDraftProposals,
   rejectDraftProposal,
   type ProposalStatus,
 } from "../proposals/proposals.ts";
+import { resolveAgentToken, type AgentTokenStore } from "../agent/tokens.ts";
 import { OAUTH_DISABLED_MESSAGE, type AccountOAuthFlow } from "./oauth-flow.ts";
 import { type SessionStore } from "./sessions.ts";
 import type { RequestAccess } from "./access.ts";
@@ -58,6 +58,8 @@ export interface ApiContext {
   access: RequestAccess;
   /** Capability tokens handed out by the operator (see docs/architecture.md). */
   agentTokens?: Map<string, AgentToken>;
+  /** Persistent agent tokens (#66); resolved after the environment map. */
+  agentTokenStore?: AgentTokenStore;
   /** Meta Graph access for archive sync (only when credentials exist). */
   graph?: GraphClient;
   igUserId?: string;
@@ -183,11 +185,12 @@ function authenticate(ctx: RequestContext, route: Route): ActorKind {
     ? authorization.slice("Bearer ".length)
     : "";
   if (bearer) {
-    const entry = ctx.api.agentTokens?.get(bearer);
-    if (!entry) throw new AppError(ERROR_CODES.unauthorized, "unknown agent token");
-    // Attribution is a hash: the token value itself must never be stored. It
-    // is set before the capability checks so a denial is attributed correctly.
-    ctx.agentId = agentIdForToken(bearer);
+    const entry = resolveAgentToken(ctx.api.agentTokens, ctx.api.agentTokenStore, bearer);
+    if (entry === null) throw new AppError(ERROR_CODES.unauthorized, "unknown agent token");
+    // Attribution is a non-secret id: the row id for stored tokens, the hash
+    // for environment tokens. The token value itself is never stored. It is
+    // set before the capability checks so a denial is attributed correctly.
+    ctx.agentId = entry.id;
     ctx.agentCapabilities = [...entry.capabilities];
     if (!route.agent) throw new AppError(ERROR_CODES.policy, "agent may not perform this action");
     if (!route.agent.some((capability) => entry.capabilities.includes(capability))) {

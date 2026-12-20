@@ -208,7 +208,7 @@ pnpm cli serve --public-host planer.example --trust-proxy \
   source expansion are CLI-only, not web routes.
   Approval and publishing stay CLI-only on the Mac for every role.
 
-### Optional: MCP endpoint for remote agents (#54)
+### Optional: MCP endpoint for remote agents (#54, #66)
 
 `serve` also answers MCP over Streamable HTTP at `POST /mcp` with exactly the
 same bearer capability tokens as the Agent API (no new permission system).
@@ -239,6 +239,37 @@ does not have, and `protocol: "legacy"` selects the classic `initialize`
 handshake it speaks. Keep the token in the
 environment, never in the config file. Through the proxy the endpoint is
 `https://<public-host>/mcp`; locally it is `http://127.0.0.1:<port>/mcp`.
+
+#### Agent token management (#66)
+
+Persistent bearer tokens live in the local SQLite database. Only the SHA-256
+hash is stored: the plaintext token is printed exactly once at creation or
+rotation. Manage them in the private terminal (never over the web UI):
+
+```sh
+pnpm cli agent token create --name opencode --capability draft:read \
+  --capability comment:write --expires-in-days 90
+pnpm cli agent token list          # id, name, capabilities, expiry, last use, revocation
+pnpm cli agent token rotate <id>   # new secret, the old one stops working
+pnpm cli agent token revoke <id>   # immediate, no server restart
+```
+
+Known capabilities are `draft:read`, `draft:propose`, `comment:write`,
+`suggest:write`, `archive:read`, `archive:propose` and `archive:sync`; a token
+only sees and calls the tools its capabilities cover. `--capability` may be
+repeated (or comma-separated) and `--expires-in-days` is optional. Revocation
+and expiry are checked on every request, and `last_used_at` is refreshed at
+most once per minute. The environment tokens `IGPLAN_AGENT_TOKEN` /
+`IGPLAN_AGENT_TOKENS` keep working and are resolved first - use them for
+ephemeral setups, the database tokens for anything long-lived.
+
+`/mcp` throttles per token (60 requests per minute, then `429` with
+`Retry-After`) and blocks a source address for 5 minutes after 10 invalid
+credentials within 5 minutes. Both counters are in memory and reset on
+restart. Every `tools/call` appends one audit row with the token id, tool,
+capability and ok/error - never arguments, captions or file names. Only
+`Authorization: Bearer` authenticates MCP: a browser cookie or UI session
+header is never accepted.
 
 ### Optional: images from another device (#52)
 

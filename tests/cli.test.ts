@@ -400,3 +400,103 @@ test("serve rejects malformed IGPLAN_AGENT_TOKENS at startup", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("agent token CLI: create prints once, list hides secrets, rotate and revoke take effect", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-agent-cli-"));
+  try {
+    const dataDir = join(dir, "data");
+    const created = await cli([
+      "agent", "token", "create", "--name", "opencode",
+      "--capability", "draft:read", "--capability", "comment:write",
+      "--expires-in-days", "30", "--data-dir", dataDir, "--json",
+    ]);
+    assert.equal(created.code, 0, created.stderr);
+    const issued = JSON.parse(created.stdout) as {
+      id: string; name: string; capabilities: string[]; expiresAt: string | null; token: string;
+    };
+    assert.match(issued.token, /^agtok_[A-Za-z0-9_-]{43}$/u);
+    assert.match(issued.id, /^agt_[0-9a-f]{16}$/u);
+    assert.equal(issued.name, "opencode");
+    assert.deepEqual(issued.capabilities, ["draft:read", "comment:write"]);
+    assert.ok(issued.expiresAt);
+
+    const listed = JSON.parse((await cli(["agent", "token", "list", "--data-dir", dataDir, "--json"])).stdout) as {
+      tokens: Record<string, unknown>[];
+    };
+    const row = listed.tokens.find((entry) => entry["id"] === issued.id);
+    assert.ok(row);
+    assert.equal("token" in row, false);
+    assert.equal("token_hash" in row, false);
+    assert.equal(JSON.stringify(listed).includes(issued.token), false);
+
+    // Repeated --capability flags are all kept; a comma list works too.
+    const comma = await cli([
+      "agent", "token", "create", "--name", "comma", "--capability", "draft:read,suggest:write",
+      "--data-dir", dataDir, "--json",
+    ]);
+    assert.deepEqual((JSON.parse(comma.stdout) as { capabilities: string[] }).capabilities, ["draft:read", "suggest:write"]);
+
+    const rotated = JSON.parse((await cli(["agent", "token", "rotate", issued.id, "--data-dir", dataDir, "--json"])).stdout) as {
+      id: string; token: string;
+    };
+    assert.equal(rotated.id, issued.id);
+    assert.notEqual(rotated.token, issued.token);
+    assert.match(rotated.token, /^agtok_/u);
+
+    const revoked = await cli(["agent", "token", "revoke", issued.id, "--data-dir", dataDir, "--json"]);
+    assert.equal(revoked.code, 0, revoked.stderr);
+    const after = JSON.parse((await cli(["agent", "token", "list", "--data-dir", dataDir, "--json"])).stdout) as {
+      tokens: { id: string; revokedAt: string | null }[];
+    };
+    assert.notEqual(after.tokens.find((entry) => entry.id === issued.id)?.revokedAt, null);
+    assert.equal((await cli(["agent", "token", "rotate", issued.id, "--data-dir", dataDir])).code, 5);
+
+    // `serve` resolves the stored token on both the Agent API and MCP.
+    const served = await startServe(["--data-dir", dataDir]);
+    try {
+      const api = await fetch(`${served.url}/api/v1/drafts`, {
+        headers: { authorization: `Bearer ${rotated.token}` },
+      });
+      // The token was revoked, so both surfaces answer 401.
+      assert.equal(api.status, 401);
+      const fresh = JSON.parse((await cli([
+        "agent", "token", "create", "--name", "serve", "--capability", "draft:read",
+        "--data-dir", dataDir, "--json",
+      ])).stdout) as { token: string };
+      const allowed = await fetch(`${served.url}/api/v1/drafts`, {
+        headers: { authorization: `Bearer ${fresh.token}` },
+      });
+      assert.equal(allowed.status, 200);
+      const mcp = await fetch(`${served.url}/mcp`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${fresh.token}`,
+          "content-type": "application/json",
+          accept: "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      assert.equal(mcp.status, 200);
+      const mcpResult = JSON.parse(await mcp.text()) as { result: { tools: { name: string }[] } };
+      assert.deepEqual(mcpResult.result.tools.map((tool) => tool.name).sort(), [
+        "draft_changes", "draft_comments", "draft_get", "draft_list", "suggestion_list",
+      ]);
+    } finally {
+      await served.stop();
+    }
+
+    const badCapability = await cli([
+      "agent", "token", "create", "--name", "x", "--capability", "root:all", "--data-dir", dataDir,
+    ]);
+    assert.equal(badCapability.code, 2);
+    const badExpiry = await cli([
+      "agent", "token", "create", "--name", "x", "--capability", "draft:read", "--expires-in-days", "0",
+      "--data-dir", dataDir,
+    ]);
+    assert.equal(badExpiry.code, 2);
+    assert.equal((await cli(["agent", "token", "rotate", "agt_missing", "--data-dir", dataDir])).code, 4);
+    assert.equal((await cli(["agent"])).code, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

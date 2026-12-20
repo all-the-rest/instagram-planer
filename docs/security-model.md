@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
+**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. Persistent agent/MCP tokens with revocation, throttling and per-call audit (#66) ship as well. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -108,9 +108,9 @@ GitHub Issues.
 - Mutating requests that reach an API route are appended to `audit_events`
   (actor kind, subject, role, action, target, outcome, request id) after the
   handler; refused attempts are recorded as `denied`. Requests rejected earlier
-  (bad Host, malformed target, unknown route) and the MCP transport itself are
-  not audited - an MCP tool call is audited by the Agent API it forwards to.
-  The trail is readable by every role and has no
+  (bad Host, malformed target, unknown route) are not audited; MCP `tools/call`
+  is audited by the MCP endpoint itself (#66) and the forwarded Agent API call
+  keeps its own row. The trail is readable by every role and has no
   update/delete route. It never stores tokens, cookies, CSRF secrets, captions
   or file paths. Pruning is a manual database action outside the app.
 - The local loopback operator session is an operator; agent capability tokens
@@ -122,20 +122,46 @@ GitHub Issues.
   turns into a role. The proxy is already trusted to assert identities, but
   this failure mode is worth checking during rollout.
 
-### MCP endpoint (#54)
+### MCP endpoint (#54, #66)
 
 - `POST /mcp` is a transport adapter over the Agent API: it authenticates the
   same bearer capability token, filters `tools/list` by that token's
   capabilities, and forwards each tool call to the loopback Agent API with the
   same token. It adds no permission of its own and has no approval, publish,
   scheduling, settings or source-expansion tool.
-- The token is read from the Authorization header only, never from a cookie or
-  a tool argument, and is never logged or returned in an MCP response. Tool
-  arguments are validated by the Agent API as before; `draftId` is URL-encoded
-  and never becomes a filesystem path.
+- **Token sources:** persistent opaque tokens in `agent_tokens` (migration
+  V10) and the environment map `IGPLAN_AGENT_TOKEN[S]` (resolved first, kept
+  for compatibility). A stored token is 32 random bytes behind a fixed prefix;
+  the plaintext is shown once at creation/rotation and never persisted. The
+  row stores only the SHA-256 hex hash, looked up by hash and re-checked with a
+  constant-time comparison. Revocation and expiry are evaluated on every
+  request (no cache), so they act immediately without a restart; the row id is
+  the non-secret identity used by listings and the audit trail.
+- **Cookie chain excluded:** the endpoint reads only `Authorization: Bearer`.
+  A browser cookie (`igplan_session`) or the UI `x-session-token` header never
+  authenticates MCP, even alongside an invalid bearer; the human session and
+  the agent client stay separate.
+- **Throttling and brute-force lockout (in memory, bounded):** 60
+  authenticated requests per minute per token answer `429` with
+  `Retry-After`; 10 invalid credentials from one source address within 5
+  minutes block that address for 5 minutes. The source check runs before the
+  credential lookup, so a blocked source receives the same `429` for valid and
+  invalid tokens. The source is the TCP peer (normalized, never a forwarded
+  header). Both maps evict their oldest entry, so a flood cannot grow memory.
+  A restart clears the counters - this is abuse control, not authorization.
+- **Audit:** every `tools/call` appends exactly one `audit_events` row
+  (allowed/denied/failed) with the acting token id, tool name, required
+  capability and ok/error. Arguments, captions, file names, tool output and
+  token values never reach it.
+- **`last_used_at`:** updated on successful use, at most once per minute per
+  token (the throttle map is bounded too), never a write per request.
 - The endpoint accepts no server-initiated stream and keeps no per-client
   state beyond the request, so it works behind the #51 proxy without a session
   store. `Origin`, when present, must match the effective origin.
+- **Residual limits:** a bearer token is a secret - anyone who obtains it has
+  its capabilities until revocation; the hash protects against plaintext
+  disclosure of a copied database, not against code execution as the same OS
+  user; throttling is per server process, not global across replicas.
 
 ### Upload from another device (#52)
 
@@ -444,6 +470,7 @@ named issue for the stage that can prove it.
 | I15 | Once a later red/unknown finding is recorded, it revokes derivatives and blocks the post; active media URLs are torn down by the operator's `stop-all`. Detection before every publish is #33: `run-due --volume-root <r>` revalidates each draft image before any graph call or tunnel session. | `tests/acceptance-a.test.ts` (source revalidation via `ingest revalidate`), `tests/publish.test.ts` and `tests/target-publish.test.ts` (red/ejected after approval, zero graph calls); active URL teardown via `stop-all` (#18) |
 | I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); Keychain/trust mach services explicitly denied and runtime-proven by the keychain canary (#30, App Sandbox rejected) |
 | I17 | The human role is resolved per request from the proxy groups, never stored in the session; a demoted subject loses access on the next request, a viewer cannot mutate, and an editor cannot reach operator-only routes. Mutations are audited append-only without secrets. | `tests/roles-audit.test.ts` (demotion, viewer 403, editor 403 on OAuth, audit contents/redaction); `tests/proxy-access.test.ts` |
+| I18 | MCP accepts only bearer credentials (never a cookie/UI session); stored tokens are hash-only; revocation/expiry apply on the next request; throttling/lockout are bounded; `tools/call` is audited without arguments or content. | `tests/mcp-tokens.test.ts`, `tests/agent-tokens.test.ts`, `tests/mcp.test.ts` |
 
 ### Acceptance A-D coverage (reviewed 2026-12-17)
 

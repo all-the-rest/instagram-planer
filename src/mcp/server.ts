@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { AgentToken } from "../app/routes.ts";
 import type { RequestAccess } from "../app/access.ts";
+import { resolveAgentToken, type AgentTokenStore } from "../agent/tokens.ts";
+import { McpGuard, normalizeSourceAddress } from "./guard.ts";
 import { findTool, toolsForCapabilities, type McpTool } from "./tools.ts";
 
 /**
@@ -19,10 +21,31 @@ import { findTool, toolsForCapabilities, type McpTool } from "./tools.ts";
 
 export interface McpContext {
   agentTokens?: Map<string, AgentToken>;
+  /** Persistent tokens from SQLite; resolved after the environment map. */
+  agentTokenStore?: AgentTokenStore;
   access: RequestAccess;
   /** Loopback port of this server, for forwarding to the Agent API. */
   port: number;
+  /** In-memory throttle/lockout; one instance per server process. */
+  guard?: McpGuard;
+  /** One non-secret audit row per `tools/call`; never receives arguments. */
+  audit?: (event: McpAuditEvent) => void;
 }
+
+/** Deliberately argument-free: no tool arguments, captions or file names. */
+export interface McpAuditEvent {
+  /** Non-secret token identity (row id, or the hash for env tokens). */
+  tokenId: string;
+  capabilities: string[];
+  tool: string;
+  /** Capability the tool requires; null for an unknown tool. */
+  capability: string | null;
+  outcome: "allowed" | "denied" | "failed";
+  result: "ok" | "error";
+}
+
+/** Fallback for direct callers; the app server passes one shared instance. */
+const DEFAULT_GUARD = new McpGuard();
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26"] as const;
 const MAX_MCP_BODY = 1_000_000;
@@ -120,6 +143,44 @@ function respond(req: IncomingMessage, res: ServerResponse, payload: Record<stri
   sendJson(res, 200, payload);
 }
 
+/** One constant answer for missing, unknown, expired and revoked tokens. */
+function sendUnauthorized(res: ServerResponse): void {
+  sendJson(res, 401, { error: { code: "unauthorized", message: "agent capability token required" } }, {
+    "www-authenticate": "Bearer",
+  });
+}
+
+/** Same body for the token throttle and the source lockout: no side channel. */
+function sendRateLimited(res: ServerResponse, retryAfterSeconds: number): void {
+  sendJson(res, 429, { error: { code: "rate_limited", message: "too many requests" } }, {
+    "retry-after": String(retryAfterSeconds),
+  });
+}
+
+function auditToolCall(
+  ctx: McpContext,
+  entry: { id: string; capabilities: string[] },
+  tool: string,
+  capability: string | null,
+  outcome: McpAuditEvent["outcome"],
+  result: McpAuditEvent["result"],
+): void {
+  if (ctx.audit === undefined) return;
+  try {
+    ctx.audit({
+      tokenId: entry.id,
+      capabilities: [...entry.capabilities],
+      tool: tool.length > 100 ? tool.slice(0, 100) : tool,
+      capability,
+      outcome,
+      result,
+    });
+  } catch (error) {
+    // The audit trail must never turn a tool answer into a transport error.
+    console.error("mcp audit write failed:", error);
+  }
+}
+
 async function forward(
   ctx: McpContext,
   bearer: string,
@@ -154,12 +215,28 @@ export async function handleMcpRequest(req: IncomingMessage, res: ServerResponse
     sendJson(res, 403, { error: { code: "policy", message: "cross-origin MCP request rejected" } });
     return;
   }
+  const guard = ctx.guard ?? DEFAULT_GUARD;
+  // The source bucket is the TCP peer (or its normalized IPv4 form), never a
+  // forwarded header. Checked before the credential lookup so a blocked source
+  // gets the same 429 for valid and invalid tokens.
+  const source = normalizeSourceAddress(req.socket?.remoteAddress);
+  const sourceDecision = guard.checkSource(source);
+  if (!sourceDecision.allowed) {
+    sendRateLimited(res, sourceDecision.retryAfterSeconds);
+    return;
+  }
+  // Bearer only: a browser cookie (or x-session-token) never authenticates MCP.
   const bearer = bearerOf(req);
-  const entry = bearer === "" ? undefined : ctx.agentTokens?.get(bearer);
-  if (!entry) {
-    sendJson(res, 401, { error: { code: "unauthorized", message: "agent capability token required" } }, {
-      "www-authenticate": "Bearer",
-    });
+  const entry = resolveAgentToken(ctx.agentTokens, ctx.agentTokenStore, bearer);
+  if (entry === null) {
+    guard.recordFailure(source);
+    sendUnauthorized(res);
+    return;
+  }
+  guard.recordSuccess(source);
+  const tokenDecision = guard.checkToken(entry.id);
+  if (!tokenDecision.allowed) {
+    sendRateLimited(res, tokenDecision.retryAfterSeconds);
     return;
   }
   const protocolHeader = req.headers["mcp-protocol-version"];
@@ -241,17 +318,20 @@ export async function handleMcpRequest(req: IncomingMessage, res: ServerResponse
   if (method === "tools/call") {
     const name = params["name"];
     if (typeof name !== "string" || name === "") {
+      auditToolCall(ctx, entry, typeof name === "string" ? name : "invalid", null, "denied", "error");
       respond(req, res, rpcError(id, -32602, "tool name required"));
       return;
     }
     const tool = findTool(name);
     if (!tool) {
+      auditToolCall(ctx, entry, name, null, "denied", "error");
       respond(req, res, rpcError(id, -32602, `unknown tool: ${name}`));
       return;
     }
     if (!entry.capabilities.includes(tool.capability)) {
       // Hidden from tools/list, so "not available" is a protocol error, not a
       // tool execution failure; the capability name stays server-side.
+      auditToolCall(ctx, entry, name, tool.capability, "denied", "error");
       respond(req, res, rpcError(id, -32602, `tool not available: ${name}`));
       return;
     }
@@ -262,16 +342,19 @@ export async function handleMcpRequest(req: IncomingMessage, res: ServerResponse
     try {
       request = tool.request(args);
     } catch (error) {
+      auditToolCall(ctx, entry, name, tool.capability, "failed", "error");
       respond(req, res, rpcError(id, -32602, error instanceof Error ? error.message : "invalid arguments"));
       return;
     }
     try {
       const inner = await forward(ctx, bearer, request);
+      auditToolCall(ctx, entry, name, tool.capability, inner.ok ? "allowed" : "failed", inner.ok ? "ok" : "error");
       respond(req, res, rpcResult(id, {
         content: [{ type: "text", text: inner.text === "" ? `HTTP ${inner.status}` : inner.text }],
         isError: !inner.ok,
       }));
     } catch {
+      auditToolCall(ctx, entry, name, tool.capability, "failed", "error");
       respond(req, res, toolError(id, "local Agent API is unreachable"));
     }
     return;

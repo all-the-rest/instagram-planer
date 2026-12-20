@@ -57,10 +57,12 @@ client of that process, not a second instance.
 5. **Uploads from other devices.** Only if needed; the upload route uses the
    stored classification config (`classification show`) and is human-only,
    accepting JPEG only (see the guide).
-6. **Agent access.** Issue capability tokens per integration
-   (`IGPLAN_AGENT_TOKENS`, or one `IGPLAN_AGENT_TOKEN`). For OpenCode register
-   the MCP endpoint as described in the guide. Agents can propose drafts;
-   confirmation is a human web action.
+6. **Agent access.** Issue capability tokens per integration in the terminal:
+   `pnpm cli agent token create --name <n> --capability <c> …` stores them
+   hashed in the local database and `agent token revoke <id>` cuts access
+   immediately; `IGPLAN_AGENT_TOKENS` / `IGPLAN_AGENT_TOKEN` still work for
+   ephemeral setups. For OpenCode register the MCP endpoint as described in
+   the guide. Agents can propose drafts; confirmation is a human web action.
 7. **Scheduler.** Install the launchd template from
    [scheduler.md](scheduler.md). Approval and publishing stay in the terminal:
    `pnpm cli approve`, `export`, `stop-all`.
