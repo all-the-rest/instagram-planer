@@ -30,6 +30,14 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **MCP endpoint over Streamable HTTP (#54)**: `POST /mcp` on the existing app
+  server speaks JSON-RPC MCP with the same bearer capability tokens as the
+  Agent API. `tools/list` is filtered by capabilities and every `tools/call`
+  is forwarded to the loopback Agent API, so the route checks stay the source
+  of truth. Tools are read-only draft reads plus comment and suggestion
+  writing; there is no approval, publish, scheduling, settings or
+  source-expansion tool. Responses never contain the capability token, and
+  the stateless request model works behind the #51 proxy.
 - **Opt-in reverse-proxy mode for the remote UI (#51)**: `igplan serve
   --public-host <hosts> --trust-proxy` (or `IGPLAN_PUBLIC_HOSTS`/
   `IGPLAN_TRUST_PROXY`) accepts an exact allowlist of public hostnames while

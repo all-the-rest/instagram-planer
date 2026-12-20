@@ -9,6 +9,7 @@ import { AccountOAuthFlow, type AccountOAuthSettings } from "./oauth-flow.ts";
 import { handleApiRequest, type AgentToken } from "./routes.ts";
 import { isLoopbackHost as accessIsLoopbackHost, resolveRequestAccess, type AccessOptions, type RequestAccess } from "./access.ts";
 import { SESSION_LIMITS, SessionStore, cookieValue } from "./sessions.ts";
+import { handleMcpRequest } from "../mcp/server.ts";
 
 export interface AppServerOptions {
   config: AppConfig;
@@ -155,6 +156,17 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
       url = new URL(req.url ?? "/", access.origin);
     } catch {
       sendJson(res, 400, { error: { code: "validation", message: "malformed request target" } });
+      return;
+    }
+    if (url.pathname === "/mcp") {
+      void handleMcpRequest(req, res, {
+        ...(options.agentTokens === undefined ? {} : { agentTokens: options.agentTokens }),
+        access,
+        port: req.socket.localPort ?? 0,
+      }).catch(() => {
+        if (!res.headersSent) sendJson(res, 500, { error: { code: "internal", message: "internal error" } });
+        else res.destroy();
+      });
       return;
     }
     if (url.pathname.startsWith("/api/v1/") && options.repo) {

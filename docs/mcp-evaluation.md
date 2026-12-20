@@ -1,6 +1,6 @@
 # MCP / automation comment receiver
 
-**Status:** Empfehlung, nicht implementiert (Decision: keep polling, no MCP adapter in V1)
+**Status:** Umgesetzt als begrenzter Adapter (#54): Streamable HTTP über der bestehenden Agent-API, nur read/comment/suggest. Die ursprüngliche Empfehlung (kein MCP in V1) bleibt als Entscheidungshistorie unten stehen.
 
 ## Question
 
@@ -43,3 +43,14 @@ demand. There is no measured need that justifies the adapter now.
 - If revisited, open a scoped follow-up issue with hard limits: read,
   comment and suggest capabilities only; no approval, publish, settings,
   source expansion or Meta credentials.
+
+## Update 2026-12-20: scoped revisit implemented (#54)
+
+The operator asked for the revisit. The adapter is `POST /mcp` (Streamable
+HTTP, stateless-friendly) and forwards every tool call to the existing Agent
+API with the same capability token; the route checks remain the source of
+truth. Exposed tools: draft list/get/changes/comments, comment create
+(idempotency keys) and suggestion list/create. Approval, publish, scheduling,
+settings, source expansion and draft confirmation are not tools. Protocol
+support is the classic `initialize` handshake, so OpenCode clients should set
+`"protocol": "legacy"`.

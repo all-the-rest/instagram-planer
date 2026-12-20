@@ -371,6 +371,11 @@ public entry point for this callback.
   per-session CSRF token for cookie-authenticated mutations. Default behaviour
   without the flags is unchanged. Roles are still flat
   (#53); approval/publishing stay CLI-only on the Mac.
+- **MCP is a transport adapter, not a second API (#54):** `POST /mcp` speaks
+  MCP Streamable HTTP with the same bearer capability tokens; `tools/list` is
+  filtered by capabilities and every `tools/call` is forwarded to the loopback
+  Agent API. Only read/comment/suggest tools exist - no approval, publish,
+  scheduling, settings or source expansion.
 - Approval must be a real human action outside agent-controlled browser/API:
   on macOS, the private confirmation window signs the canonical approval
   record (account, revision, hashes, schedule, policy state) using a
@@ -408,7 +413,7 @@ public entry point for this callback.
 | 3 · Editorial | OpenCode skill + CLI, drafts, contact sheets/model cache, feed/carousel/story preview, local API feedback loop, offline check and export. |
 | 4 · Publishing | Private approval, minimal image server + OpenTunnel, Meta container workflow, idempotency/reconciliation, warnings, archive feedback; offline + integration tests with simulated responses first. |
 | 5 · Scheduling | macOS due-job runner, timezone/DST, missed runs, restart recovery, operator docs. |
-| Later | Reels with clarified audio, Insights, more export profiles, dynamic virtual mount, optional alternative HTTPS transport, optional MCP receiver only if proven useful. |
+| Later | Reels with clarified audio, Insights, more export profiles, dynamic virtual mount, optional alternative HTTPS transport. The optional MCP receiver was evaluated and implemented as a thin Streamable-HTTP adapter (#54). |
 
 Real images are used only after acceptance A passes. Ask the user before changes
 to accounts, mounts, OS permissions, productive account linkage, new recurring

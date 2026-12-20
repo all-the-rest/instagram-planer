@@ -21,8 +21,8 @@
    is connected. Tokens must be stored and refreshed; the plan uses macOS
    Keychain per account plus login-path-specific refresh and explicit reconnect.
 6. **AI integration is a fixed OpenCode skill + CLI/local API** using the
-   existing OpenCode/opencode-go setup. An MCP adapter is only evaluated later
-   if it provides a concrete benefit.
+   existing OpenCode/opencode-go setup. An MCP adapter was evaluated and
+   implemented as a thin Streamable-HTTP adapter over the same Agent API (#54).
 7. **Eligibility behaviour.** Red blocks a post; yellow or green can be drafted;
    a yellow post requires explicit manual confirmation that depicted persons
    are not named. An advisory decision model/rule check may assist, but manual
