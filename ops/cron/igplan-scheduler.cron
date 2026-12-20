@@ -1,0 +1,7 @@
+# Template crontab entry: one due-job pass per minute (#69).
+# Install with `crontab -e` after replacing every ABS/PATH placeholder.
+# The env file is sourced with `set -a`, so every IGPLAN_* value is exported
+# to the CLI; keep it 0600. Do NOT install this together with the systemd
+# timer: exactly one trigger may exist.
+# Output appends to scheduler.log in the data directory; rotate or truncate it.
+* * * * * set -a; . "$HOME/.config/instagram-planer/scheduler.env"; set +a; cd /ABS/PATH/TO/instagram-planer && exec /ABS/PATH/TO/node src/cli.ts run-due --once --data-dir /ABS/PATH/TO/instagram-planer-data >> /ABS/PATH/TO/instagram-planer-data/scheduler.log 2>&1

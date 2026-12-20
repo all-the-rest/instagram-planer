@@ -1,0 +1,15 @@
+# Template: systemd user timer that triggers one due-job pass per minute (#69).
+# Install to ~/.config/systemd/user/igplan-scheduler.timer next to the service.
+[Unit]
+Description=Instagram-Planer due-job scheduler timer
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+# After downtime fire once instead of replaying every missed minute; the
+# runner's tolerance decides whether a late job publishes or is marked missed.
+Persistent=true
+Unit=igplan-scheduler.service
+
+[Install]
+WantedBy=timers.target

@@ -4,24 +4,26 @@ This is the operator checklist for taking the planner live. It builds on the
 [guide](guide.md) (commands), the [security model](security-model.md) (trust
 boundaries) and the [architecture](architecture.md). Nothing here grants new
 permissions: approval, publishing and scheduling stay terminal actions on the
-Mac.
+publisher host (the Mac or a Linux VPS).
 
 ## 1. Picture
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Publisher + archive | Mac (one machine, one process) | Owns the SQLite data directory, media, the approval key and the Instagram account. Runs `serve`, the launchd scheduler and the approval CLI. |
-| Web UI | same Mac, loopback listener | Served by `serve`; optional reverse proxy with forward auth makes it reachable from other devices. |
-| Proxy | same Mac, loopback peer | Authentik (or equivalent) forward auth. Asserts identity and groups; terminates TLS. |
+| Publisher + archive | Mac or Linux VPS (one machine, one process) | Owns the SQLite data directory, media, the approval key and the Instagram account. Runs `serve`, the scheduler trigger and the approval CLI. |
+| Web UI | same host, loopback listener | Served by `serve`; optional reverse proxy with forward auth makes it reachable from other devices. |
+| Proxy | same host, loopback peer | Authentik (or equivalent) forward auth. Asserts identity and groups; terminates TLS. |
 | Phones / other devices | browser only | Prepare drafts, comment, upload JPEGs. Never publish. |
 | Agents | MCP or Agent API | Capability bearer tokens; propose drafts, never confirm or publish. |
 
-SQLite stays local on the Mac (single writer, one process). The remote UI is a
-client of that process, not a second instance.
+SQLite stays local on the publisher host (single writer, one process). The
+remote UI is a client of that process, not a second instance.
 
 ## 2. Prerequisites
 
-- macOS on the publishing Mac, Node >= 24, pnpm.
+- macOS or Linux on the publishing host, Node >= 24, pnpm. On Linux the
+  encrypted token store needs `IGPLAN_TOKEN_KEY_FILE` and the scheduler runs
+  as a systemd user timer or cron (see [scheduler.md](scheduler.md)).
 - A verified classification config (`pnpm cli classification show`; turn
   `hold-unlabeled` off only after you checked red, yellow and unmarked
   exports).
@@ -63,20 +65,42 @@ client of that process, not a second instance.
    immediately; `IGPLAN_AGENT_TOKENS` / `IGPLAN_AGENT_TOKEN` still work for
    ephemeral setups. For OpenCode register the MCP endpoint as described in
    the guide. Agents can propose drafts; confirmation is a human web action.
-7. **Scheduler.** Install the launchd template from
-   [scheduler.md](scheduler.md). Approval and publishing stay in the terminal:
+7. **Scheduler.** Install exactly one trigger from
+   [scheduler.md](scheduler.md): launchd on macOS, systemd user timer or cron
+   on Linux. Approval and publishing stay in the terminal:
    `pnpm cli approve`, `export`, `stop-all`.
 8. **Go-live check.** See section 6.
 
+### Linux (VPS) variant
+
+Same order, with these differences:
+
+- **Host:** Linux, Node >= 24, pnpm, and a systemd user session (or cron).
+  `loginctl enable-linger <user>` keeps the timer running without an SSH login.
+- **Token store:** set `IGPLAN_TOKEN_KEY_FILE` to a 32-byte key file outside
+  the data directory (0600). Without it the store stays `unsupported`.
+- **Approval key:** non-macOS uses `<dataDir>/keys/approval.key.pem` by
+  default (0600, owner-checked, never replaced automatically); there is no
+  Keychain. Approval stays a human terminal action over SSH.
+- **Scheduler:** copy `ops/systemd/igplan-scheduler.service` and `.timer`
+  (or the cron example) and fill the placeholders; secrets live in
+  `~/.config/instagram-planer/scheduler.env` (0600), never in the unit.
+- **Data:** move the data directory only with a backup on the Mac and the same
+  ownership/0700/0600 modes. Migrating the existing data and account is its
+  own reviewed step, not part of this rollout.
+- **UI:** `serve` stays on loopback; Caddy/Authentik is the loopback proxy
+  peer, so no reverse tunnel is needed for the UI.
+
 ## 4. Operations
 
-- **Backup:** stop `serve` and the LaunchAgent, then copy the data directory
+- **Backup:** stop `serve` and the scheduler trigger (LaunchAgent, systemd
+  timer or cron), then copy the data directory
   (or `VACUUM INTO` + `media/`). Keep `keys/` private. Restore with the same
   ownership and 0700 modes and verify with `pnpm cli status` +
   `pnpm cli check --offline`.
 - **Upgrade:** `git pull`, `pnpm install`, `pnpm check`, restart `serve` and the
-  LaunchAgent. Migrations run on start and do not back up automatically: take
-  the backup yourself before pulling the new version.
+  scheduler trigger. Migrations run on start and do not back up automatically:
+  take the backup yourself before pulling the new version.
 - **Rollback:** stop the new process, restore the previous checkout and the
   backed-up data directory. In-memory sessions are gone after a restart, so
   everyone re-authenticates through the proxy.

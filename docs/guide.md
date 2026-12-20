@@ -11,11 +11,13 @@ private filenames, paths or tokens appear here.
 
 ## 1. Prerequisites and setup
 
-- **macOS** is the primary platform: Keychain token storage, `launchd` and the
-  sandbox proof are Mac-specific. On other hosts (for example a Linux VPS),
-  token storage works only with the encrypted file store: set
-  `IGPLAN_TOKEN_KEY_FILE` to a 32-byte key file outside the data directory.
-  Without it the token store fails closed (`unsupported`).
+- **macOS and Linux** are supported hosts. macOS is the primary platform:
+  Keychain token storage, `launchd` and the sandbox proof are Mac-specific. On
+  other hosts (for example a Linux VPS) token storage works with the encrypted
+  file store: set `IGPLAN_TOKEN_KEY_FILE` to a 32-byte key file outside the
+  data directory (without it the token store fails closed as `unsupported`).
+  The approval key is the Ed25519 file key there, and the scheduler runs as a
+  systemd user timer or cron ([scheduler.md](scheduler.md)).
 - **Node >= 24** and **pnpm**. No external image tools (ImageMagick, ExifTool,
   RAW converters) are required by the core: JPEG inspection, metadata stripping
   and sanitized derivatives are built in. A private classification checker or
@@ -42,10 +44,11 @@ private filenames, paths or tokens appear here.
   | `media/<assetId>/` | Sanitized derivatives (only allowlisted JPEG bytes). |
   | `previews/`, `exports/` | Generated preview images; ordered manual-post bundles. |
   | `staging/`, `scheduler.lock` | Per-job temporary exports and the scheduler lock. |
-  | `keys/` | Local Ed25519 approval key (0700 dir, 0600 private key). |
+  | `keys/` | Approval signing key (0700 dir). The private Ed25519 key is 0600 and owner-checked; on macOS it may live in the login Keychain instead. Public verification keys are archived here. |
   | `token-<sha256>.json` | One encrypted token file per account, only with `IGPLAN_TOKEN_KEY_FILE` on non-macOS hosts (AES-256-GCM, 0600 in the 0700 data directory). The key file itself lives outside this directory. |
 
-- **Backup / restore / delete.** Stop `serve` and the LaunchAgent first, then
+- **Backup / restore / delete.** Stop `serve` and the scheduler trigger
+  (LaunchAgent, systemd timer or cron) first, then
   copy the whole data directory (e.g. with `cp -a` or `tar`) to a private
   location. For a consistent copy while the app is running, use SQLite's
   `VACUUM INTO` (the library helper is `backupDatabase` in `src/store/db.ts`)
@@ -479,6 +482,9 @@ stderr are `<code>: <message>`; API errors are
 | `token key file must be owned by the current user with mode 0600` | `chmod 600 <key>` (and fix the owner). A group/world-readable key is refused, not silently tightened. |
 | `stored token could not be decrypted; reconnect the account or restore the token key` | Key and token file do not match (wrong or rotated key, tampered or copied file). Restore the original key or reconnect the account; there is no plaintext fallback. |
 | `token key file must not live inside the token directory` | Move the key out of the data directory - a backup of the data must not contain its own decryption key. |
+| `local approval signing key is unavailable` | `keys/approval.key.pem` is unreadable, corrupt or not a key. Restore it from a backup; an existing key is never replaced automatically. |
+| `approval key file must be owned by the current user with mode 0600` | `chmod 600 <dataDir>/keys/approval.key.pem` and fix the owner. A group/world-readable key is refused, not silently tightened. |
+| `approval key file is missing; …` | Restore the key from a backup. If it is truly lost, move `keys/approval.pub.pem` and `keys/approval.signer` aside to create a new key: old approvals stay verifiable with their archived public keys but need a fresh approval. |
 | `expired` / `revoked` token | Run `accounts refresh <id>` where supported; revoked or expired needs a fresh `accounts connect` and `link_meta_account` consent. Instagram Login refresh only for ≥24h old unexpired tokens; BISU is not refreshed here. |
 | Tunnel/Meta failure | No fallback service is used. Keep the draft/export/job intact, check logs and `status`; re-consent with `start_tunnel` / `first_external_transfer` if revoked; remove only this tool's profile with `tunnel remove-profile`. A leaked image URL exposes at most the current job's images; a leaked OAuth redirect URI exposes no token (the code exchange needs the app secret). |
 | Missed schedule | Late beyond tolerance is terminal `missed`; `status` shows it under *Aufmerksamkeit nötig*. The old approval is detached — create a new draft revision/approval/job. |
@@ -498,12 +504,14 @@ stderr are `<code>: <message>`; API errors are
   test. The image-child `sandbox-exec` canary passed on macOS 27 (#3); #30 is
   decided (App Sandbox rejected for Keychain exposure, `sandbox-exec` kept with
   explicit Keychain/trust denies and a documented residual risk). Approval
-  signing (#31): the default Ed25519 file key is a host-file boundary; on macOS
+  signing (#31): the default Ed25519 file key is a host-file boundary on every
+  platform (on Linux it is the only backend: 0600, owner-checked, created once
+  and never replaced). On macOS
   `IGPLAN_APPROVAL_KEYCHAIN=1` migrates it into a login-Keychain item whose ACL
   forces an OS confirmation on every read (afterwards the item stays
   authoritative: a missing item fails closed). Secure Enclave/Touch ID still
-  needs an Apple Developer provisioning profile, and Linux/Windows backends
-  remain open.
+  needs an Apple Developer provisioning profile, and Linux/Windows
+  user-presence backends remain open.
 - **Six consent actions** (`pnpm cli consent list`): `link_meta_account`,
   `start_tunnel`, `first_external_transfer`, `mount_source`,
   `change_os_permissions`, `create_recurring_cost`. The last three have no

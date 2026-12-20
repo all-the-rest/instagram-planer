@@ -1,15 +1,16 @@
-# Local due-job scheduler (macOS launchd)
+# Local due-job scheduler (launchd, systemd, cron)
 
 **Status:** Done — operator guide for the shipped #21 scheduler (runner,
-lock/lease guards, missed-run handling, DST warnings, CLI, launchd template);
-real Meta proof remains consent-gated.
+lock/lease guards, missed-run handling, DST warnings, CLI) and the #69 Linux
+templates (systemd user timer, cron); real Meta proof remains consent-gated.
 
-The single reliable trigger is a macOS `launchd` LaunchAgent that calls
-`igplan run-due --once` every 60 seconds. There is **no hidden second
-scheduler**: do not also run `igplan run-due` in a loop, from a terminal, or
-from another automation. The preview server and browser may be closed; the
-runner uses the private database directly. If the Mac is off or asleep the job
-simply is not triggered during that time.
+The single reliable trigger is exactly one of a macOS `launchd` LaunchAgent, a
+systemd user timer or a cron entry, each calling `igplan run-due --once` every
+60 seconds. Install only one of them. There is **no hidden second scheduler**:
+do not also run `igplan run-due` in a loop, from a terminal, or from another
+automation. The preview server and browser may be closed; the runner uses the
+private database directly. If the host is off or asleep the job simply is not
+triggered during that time.
 
 ## What one pass does
 
@@ -40,22 +41,21 @@ waiting; those exist only inside the publish pipeline for a run that is due.
 
 ## Source revalidation before publish (#33)
 
-With `--volume-root <r>` the runner re-checks every
-draft image against its mounted source volume, path containment and stored
-content hash before any graph call or tunnel session (`run-due` passes the
-same hook to jobs and publish targets). A red, unknown, mismatched or ejected
-source fails the unit with a `source_revalidation_blocked` message; a green,
-unchanged draft publishes normally. The classification plugin and volume root
-stay in the CLI process and never reach the agent. Without the flag the
-behaviour is unchanged.
+With `--volume-root <r>` the runner re-checks every draft image against its
+mounted source volume, path containment and stored content hash before any
+graph call or tunnel session (`run-due` passes the same hook to jobs and
+publish targets). A red, unknown, mismatched or ejected source fails the unit
+with a `source_revalidation_blocked` message; a green, unchanged draft publishes
+normally. The classification plugin and volume root stay in the CLI process and
+never reach the agent. Without the flag the behaviour is unchanged.
 
-The installed LaunchAgent passes no volume root, so the operator has to add it
-to the plist for automatic revalidation. One `--volume-root` is checked for
-every image: a draft that mixes images from several volumes is blocked
-(fail closed), so revalidate such drafts per volume or leave the check off
-deliberately.
+The installed trigger passes no volume root by default, so the operator has to
+add `--volume-root` to the plist, the systemd `ExecStart=` or the cron line for
+automatic revalidation. One `--volume-root` is checked for every image: a draft
+that mixes images from several volumes is blocked (fail closed), so revalidate
+such drafts per volume or leave the check off deliberately.
 
-## Install (operator Mac)
+## Install on macOS (launchd)
 
 1. Copy `ops/launchd/com.all-the-rest.instagram-planer.scheduler.plist` to
    `~/Library/LaunchAgents/com.all-the-rest.instagram-planer.scheduler.plist`.
@@ -87,25 +87,101 @@ or login starts the interval; a missed `StartInterval` while asleep is fired
 **once** on wake — the tolerance decides whether that is a publish or a
 `missed` mark.
 
+## Install on Linux (systemd user timer)
+
+The VPS runs the same `igplan run-due --once` from a systemd *user* unit. The
+templates live in `ops/systemd/`; the app imports no systemd code, the units
+only call the CLI.
+
+1. Checkout, `pnpm install`, `pnpm check`. Use the absolute Node path
+   (`command -v node`) in the unit: a user service does not load your shell
+   profile (nvm, asdf).
+2. Create `~/.config/instagram-planer/scheduler.env` (mode 0600) from
+   `ops/systemd/scheduler.env.example`. It holds `IGPLAN_ACCOUNT_ID`,
+   `IGPLAN_IG_USER_ID`, `IGPLAN_META_ACCESS_TOKEN` and on non-macOS
+   `IGPLAN_TOKEN_KEY_FILE` (32-byte token key outside the data directory, see
+   the guide §6). The Meta token must never appear in a unit file or the
+   repository.
+3. Copy `ops/systemd/igplan-scheduler.service` and
+   `ops/systemd/igplan-scheduler.timer` to `~/.config/systemd/user/` and
+   replace every `ABS/PATH` placeholder (node, checkout, data directory). Add
+   `--volume-root` to `ExecStart=` if you want source revalidation.
+4. Enable the timer:
+
+   ```sh
+   systemctl --user daemon-reload
+   systemctl --user enable --now igplan-scheduler.timer
+   loginctl enable-linger "$USER"   # keep running without an open SSH login
+   ```
+
+   Without lingering the user manager (and the timer) stops when the last
+   session ends. If the command is refused, run it once as root:
+   `sudo loginctl enable-linger <user>`.
+
+5. Check:
+
+   ```sh
+   systemctl --user list-timers igplan-scheduler.timer
+   systemctl --user start igplan-scheduler.service   # one manual pass
+   journalctl --user -u igplan-scheduler.service -n 50 --no-pager
+   ```
+
+The service is `Type=oneshot` with `Restart=on-failure` (30 s), a bounded
+start limit and a 15-minute start timeout; the timer fires every minute and is
+`Persistent=true`, so after downtime one pass runs instead of replaying every
+missed minute (the tolerance decides publish vs `missed`).
+
+## Install on Linux (cron)
+
+Cron is the fallback when systemd user services are not available. Use exactly
+one trigger; never the timer and cron together.
+
+1. Create the same `scheduler.env` (0600).
+2. `crontab -e` and paste `ops/cron/igplan-scheduler.cron` after replacing every
+   path. It sources the env file with `set -a`, changes into the checkout and
+   appends to `<dataDir>/scheduler.log`.
+3. Check with `crontab -l` and `tail -f <dataDir>/scheduler.log`. Cron has no
+   `Restart=`: the next minute is the retry, and the scheduler lock keeps
+   overlapping passes from double-publishing.
+
 ## Unload / stop publishing
+
+Always stop the work first, then the trigger:
 
 ```sh
 igplan stop-all
+# macOS:
 launchctl bootout gui/$UID/com.all-the-rest.instagram-planer.scheduler
+# Linux systemd:
+systemctl --user disable --now igplan-scheduler.timer
+# Linux cron: crontab -e and remove the line
 ```
 
 `stop-all` parks all unsent jobs as terminal `stopped` and clears leases;
 delivery targets are parked too: unsent ones become `cancelled`, and a target
 that was already publishing becomes `needs_reconcile` (its external outcome is
 unknown and must be checked by a human). `needs_reconcile` targets are never
-touched again by stop-all. bootout removes the trigger. Order matters: stop
-the work first, then unload, so no interval that fires in between can pick it
-up. Both commands are local-only and never touch originals, approvals or
-already published posts.
+touched again by stop-all. The trigger removal comes second so no interval that
+fires in between can pick the work up. Both commands are local-only and never
+touch originals, approvals or already published posts.
+
+To remove the systemd install completely, after disabling it:
+
+```sh
+rm ~/.config/systemd/user/igplan-scheduler.service ~/.config/systemd/user/igplan-scheduler.timer
+rm ~/.config/instagram-planer/scheduler.env   # contains secrets
+systemctl --user daemon-reload
+```
 
 ## Logs and status
 
-- `scheduler.out.log` / `scheduler.err.log` at the paths from the plist.
+- macOS `launchd`: `scheduler.out.log` / `scheduler.err.log` at the paths from
+  the plist.
+- Linux systemd: the journal, `journalctl --user -u igplan-scheduler.service`
+  (persist it across reboots with `Storage=persistent` in `journald.conf` if
+  needed).
+- Linux cron: `<dataDir>/scheduler.log` from the crontab redirect; rotate or
+  truncate it yourself.
 - `igplan run-due --json` prints the full result (`ran`, `missed`, `skipped`,
   `targets` with its own `ran`/`missed`/`skipped`, `scheduleWarnings`,
   `startedAt`); without `--json` it prints compact lines. One pass runs due
@@ -140,12 +216,14 @@ job and target without warnings. Conversion metadata never enters public post fi
   and recreated. The per-unit lease (job or target) and publish-attempt CAS
   remain the real double-publish defence.
 - `killSwitch` in the scheduler API is a library/test hook only; it is **not**
-  wired to the CLI. Production stop is `igplan stop-all` followed by
-  `launchctl bootout` (see above).
-- `launchd` triggers once per minute; there is no sub-minute precision and a
-  sleeping/closed Mac can miss the window entirely (tolerance applies).
-- A LaunchAgent may not have an unlocked Keychain; token access failure must
-  surface as a clear reconnect/skip state, never as a success claim.
+  wired to the CLI. Production stop is `igplan stop-all` followed by removing
+  the trigger (see above).
+- Every trigger fires once per minute; there is no sub-minute precision and a
+  sleeping/off host can miss the window entirely (tolerance applies).
+- A macOS LaunchAgent may not have an unlocked Keychain; token access failure
+  must surface as a clear reconnect/skip state, never as a success claim. On
+  Linux the file approval key needs only filesystem access (owner and mode are
+  checked); the encrypted token store needs `IGPLAN_TOKEN_KEY_FILE`.
 - OpenCode automation is **not** configured by default. It may be used as the
-  trigger only where `launchd` is unavailable; if two triggers ever coexist,
-  disable one — a second scheduler is explicitly out of scope.
+  trigger only where none of the above is available; if two triggers ever
+  coexist, disable one — a second scheduler is explicitly out of scope.

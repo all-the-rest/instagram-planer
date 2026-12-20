@@ -23,6 +23,8 @@ export interface SignerOptions {
    * Afterwards the marker plus the item's presence keep the boundary active.
    */
   enableKeychain?: boolean;
+  /** Test seam; production uses process.platform. */
+  platform?: NodeJS.Platform;
 }
 
 /**
@@ -30,9 +32,11 @@ export interface SignerOptions {
  * Keychain is authoritative: a missing item fails closed instead of silently
  * generating a new file key. An item without a marker is ignored unless the
  * operator opted in, so a pre-seeded item is never adopted silently.
+ * Every other platform uses the owner-checked Ed25519 file key (#69); the
+ * Keychain opt-in is ignored there instead of pretending to be available.
  */
 export function loadApprovalSigner(config: AppConfig, options: SignerOptions = {}): ApprovalSigner {
-  if (process.platform === "darwin") {
+  if ((options.platform ?? process.platform) === "darwin") {
     const { exec, enableKeychain = false } = options;
     // Once marked, loadOrCreate is authoritative: it throws when the item
     // vanished rather than letting the factory fall back to a file key.
