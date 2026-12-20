@@ -17,6 +17,31 @@ All notable changes to this project are documented here. Format based on
   mutating request - allowed or refused - is appended to an `audit_events`
   table readable at `GET /api/v1/audit` and never editable through the app.
   Approval and publishing stay CLI-only on the Mac for every role.
+- **Decision inbox, visual archive and approval summary**: the web UI now
+  offers a shared, filterable decision list across all drafts (agent
+  suggestions with before/after and a caption effect preview; stale
+  suggestions are marked and never silently applied), archive series cards
+  with local previews and status filters, and a read-only release summary of
+  the exact version (account, ordered media with alt texts, text, people,
+  time, revision, targets). Drafts are created in the gallery form or from a
+  series card (#35); "remember series / copy IDs" remains as a clipboard.
+  Binding approval stays in the terminal (`igplan approve`).
+- **Light-table web UI**: the local UI is rebuilt around the draft as a
+  photography workspace – a visual draft gallery with cover thumbnails, a
+  large image stage with a contextual inspector (image, post, suggestions,
+  people), a carousel light table with drag-and-drop and keyboard reordering,
+  an explicit cover choice and undo, a review mode (post / image / profile)
+  that keeps story risk zones, and a next-step bar derived from open items;
+  binding approval stays in the terminal (`igplan approve`). The operations
+  panel moves into a collapsible header, and archive ideas now sit above the
+  toggleable coverage table (see `docs/proposals/ui-redesign-astra.md`).
+- **Instagram-like draft preview**: the phone mock now mirrors Instagram's feed
+  and story chrome (avatar ring, header, action icons, caption, story progress,
+  reply bar and a legibility scrim), the web UI is German throughout (archive
+  states, idea texts, roles, comment and suggestion metadata), long table values
+  wrap instead of clipping, draft captions truncate with an ellipsis, and an
+  externally changed draft auto-reloads while no field is focused (otherwise a
+  banner offers "Neu laden").
 
 - **Keychain-confirmed approval signer (#31)**: on macOS,
   `IGPLAN_APPROVAL_KEYCHAIN=1` migrates the Ed25519 approval key into a login
@@ -132,36 +157,12 @@ All notable changes to this project are documented here. Format based on
   the canonical approval payload binding and the target lifecycle/pipeline
   boundaries (`@anomaly/tear`, dev-only).
 
-### Changed
-
-- **Decision inbox, visual archive and approval summary**: the web UI now
-  offers a shared, filterable decision list across all drafts (agent
-  suggestions with before/after and a caption effect preview; stale
-  suggestions are marked and never silently applied), archive series cards
-  with local previews and status filters, and a read-only release summary of
-  the exact version (account, ordered media with alt texts, text, people,
-  time, revision, targets). Drafts are created in the gallery form or from a
-  series card (#35); "remember series / copy IDs" remains as a clipboard.
-  Binding approval stays in the terminal (`igplan approve`).
-- **Light-table web UI**: the local UI is rebuilt around the draft as a
-  photography workspace – a visual draft gallery with cover thumbnails, a
-  large image stage with a contextual inspector (image, post, suggestions,
-  people), a carousel light table with drag-and-drop and keyboard reordering,
-  an explicit cover choice and undo, a review mode (post / image / profile)
-  that keeps story risk zones, and a next-step bar derived from open items;
-  binding approval stays in the terminal (`igplan approve`). The operations
-  panel moves into a collapsible header, and archive ideas now sit above the
-  toggleable coverage table (see `docs/proposals/ui-redesign-astra.md`).
-- **Instagram-like draft preview**: the phone mock now mirrors Instagram's feed
-  and story chrome (avatar ring, header, action icons, caption, story progress,
-  reply bar and a legibility scrim), the web UI is German throughout (archive
-  states, idea texts, roles, comment and suggestion metadata), long table values
-  wrap instead of clipping, draft captions truncate with an ellipsis, and an
-  externally changed draft auto-reloads while no field is focused (otherwise a
-  banner offers "Neu laden").
-
 ### Fixed
 
+- **Hostile feed input parses linearly (#63)**: the website source scans
+  markup, tags and attributes with single-pass index scans instead of
+  backtracking regexes, so a public feed full of unclosed tags or `<` without
+  `>` can no longer block `igplan sources fetch` for minutes.
 - **Modal keyboard behaviour (#39)**: Escape closes the agent and approval
   sheets, Tab/Shift+Tab stay inside the open dialog, and focus returns to the
   trigger.

@@ -204,6 +204,19 @@ test("a first fetch proposes once; re-fetch is unchanged; an edit updates the sa
   repo.db.close();
 });
 
+test("media and links inside CDATA are still found", () => {
+  const feed = parseWebsiteFeed(`<rss><channel><item>
+    <title>CDATA-Medien</title>
+    <link>https://example.test/post/</link>
+    <description><![CDATA[<img src="https://example.test/bild.jpg">]]></description>
+    <enclosure url="https://example.test/audio.jpg"/>
+  </item></channel></rss>`);
+  assert.deepEqual(feed.posts[0]?.mediaUrls, [
+    "https://example.test/audio.jpg",
+    "https://example.test/bild.jpg",
+  ]);
+});
+
 test("a post without local media is stored as a snapshot with a warning, never as a media-less proposal", () => {
   const repo = new Repository(openDatabase(":memory:"));
   const feed = parseWebsiteFeed(ATOM);
@@ -269,4 +282,13 @@ test("hostile feed input stays linear", () => {
   parseWebsiteFeed(titles);
   const elapsedTitles = performance.now() - startedTitles;
   assert.ok(elapsedTitles < 5_000, `title parsing took ${Math.round(elapsedTitles)} ms`);
+
+  // Hostile text content and attribute soup: a `<` or `<link ` without a
+  // closing `>` must not make the markup/media scan rescan to the end.
+  const hostileText = `<rss><channel><item><title><![CDATA[${"<".repeat(120_000)}]]></title>` +
+    `<description>${"<link ".repeat(20_000)}${"<img src='".repeat(10_000)}</description></item></channel></rss>`;
+  const startedText = performance.now();
+  parseWebsiteFeed(hostileText);
+  const elapsedText = performance.now() - startedText;
+  assert.ok(elapsedText < 5_000, `text parsing took ${Math.round(elapsedText)} ms`);
 });
