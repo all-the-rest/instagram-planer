@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Linux operation (#69)**: on non-macOS hosts the approval signer now
+  automatically uses the Ed25519 file key instead of the macOS Keychain path.
+  The key is created once and atomically in `<dataDir>/keys/` (0700/0600),
+  never replaced, and a key file owned by another user or readable by group or
+  others is refused with a constant error instead of being chmodded; a missing
+  key with a recorded signer fails closed. `ops/systemd/` and `ops/cron/`
+  contain scheduler templates (systemd user service + timer, cron example)
+  with install, log and removal instructions in `docs/scheduler.md`.
 - **Persistent agent/MCP tokens (#66)**: opaque bearer tokens are stored in
   SQLite (migration V10, `agent_tokens`) as SHA-256 hashes only and managed in
   the terminal with `agent token create|list|rotate|revoke`; the plaintext is

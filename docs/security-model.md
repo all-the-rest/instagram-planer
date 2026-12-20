@@ -281,7 +281,12 @@ GitHub Issues.
   agent capability that can create an executable approval.
 - The terminal CLI signs a canonical payload (fixed key order, exact stored
   bytes) with an Ed25519 key under `<dataDir>/keys/` (directory 0700, private
-  PKCS8 PEM 0600, public SPKI PEM 0644). The publish pipeline re-verifies the
+  PKCS8 PEM 0600 and owned by the current user, public SPKI PEM 0644). A key
+  file with a foreign owner or group/world access is refused with a constant
+  error instead of being silently chmodded; the first write is atomic and never
+  replaces an existing key, and a missing key with a recorded signer fails
+  closed rather than minting a new identity. On non-macOS hosts this file key is
+  the default signer (#69). The publish pipeline re-verifies the
   signature and re-binds revision, caption, alt texts, confirmed people,
   format, sanitized media hashes/order, account, schedule (re-derived from the
   current draft) and policy versions **before** acquiring a lease or making any

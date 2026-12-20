@@ -48,7 +48,7 @@ archive, or a custom Instagram login for third-party clients.
 | Local Agent API + skill | Versioned HTTP API and CLI for OpenCode; field-level suggestions, comments, reads, and draft proposals (base content only, human-confirmed). | Restricted agent capability |
 | Publishing gate + approval verifier | Enforces policy decisions and checks that approval matches the exact revision, hashes, account, schedule; records the human approval. | Private host layer |
 | Publishing transport | Per-run isolated image server (job or target), OpenTunnel route, Meta container/publish calls, reconciliation. | Private host layer; image listener is public-facing but content-limited |
-| Scheduler | Runs due approved jobs and publish targets locally (macOS `launchd` first) with timezone/missed-run handling and one delivery authority per draft. | Private host layer |
+| Scheduler | Runs due approved jobs and publish targets locally (`launchd` on macOS, systemd user timer or cron on Linux) with timezone/missed-run handling and one delivery authority per draft. | Private host layer |
 
 ## 3. End-to-end flow
 

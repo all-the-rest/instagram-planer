@@ -127,8 +127,9 @@ they cannot become decorative. Deliberate updates are documented in
 - **Approval & signed record:** approval (*Freigabe*) is a private terminal
   action bound to the exact revision, media hashes, account and schedule; any
   change invalidates it. It is signed and reverified before any network call.
-- **Scheduler:** a single `launchd` trigger runs due jobs, warns about DST,
-  parks late runs as `missed`, and needs fresh consent to open a tunnel.
+- **Scheduler:** a single trigger (`launchd` on macOS, a systemd user timer
+  or cron on Linux) runs due jobs, warns about DST, parks late runs as
+  `missed`, and needs fresh consent to open a tunnel.
 - **Isolated image transport:** only during a due job, a separate minimal
   listener serves allowlisted JPEG bytes through a temporary OpenTunnel route;
   the control/agent API is never routed. `stop-all` parks unsent jobs.
