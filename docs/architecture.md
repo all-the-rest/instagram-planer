@@ -8,10 +8,12 @@ detailed acceptance criteria live in the issues.
 
 ## 1. Scope and boundaries
 
-The tool is a **local-first Instagram planner**. It helps a single operator (a
+The tool is a **local-first Instagram planner**. It helps an operator (a
 photographer or similar creator) decide what to post, prepare a draft with
 optional AI assistance, review it, approve it and publish it through the
-official Instagram API on a local schedule.
+official Instagram API on a local schedule. It is single-tenant: one archive,
+one account and one SQLite database on the operator's Mac. With the opt-in
+proxy mode it is multi-user, with per-request roles (viewer/editor/operator).
 
 **Generic core, explicit extensions.** The public repository contains:
 
@@ -378,14 +380,16 @@ public entry point for this callback.
   session. Human sessions are server-side, one per proxy identity, bound to
   that identity, `HttpOnly`/`SameSite=Strict`/`Secure` (over HTTPS), with a
   per-session CSRF token for cookie-authenticated mutations. Default behaviour
-  without the flags is unchanged. Roles are still flat
-  (#53); approval/publishing stay CLI-only on the Mac.
+  without the flags is unchanged. Roles are resolved per request from the
+  proxy groups and a group mapping (#53): viewer < editor < operator, unmapped
+  = viewer, with an append-only audit trail of mutations. Approval and
+  publishing stay CLI-only on the Mac for every role.
 - **MCP is a transport adapter, not a second API (#54):** `POST /mcp` speaks
   MCP Streamable HTTP with the same bearer capability tokens; `tools/list` is
   filtered by capabilities and every `tools/call` is forwarded to the loopback
   Agent API. Only read/comment/suggest tools exist - no approval, publish,
   scheduling, settings or source expansion.
-- **Upload is an operator ingest path (#52):** `POST /api/v1/assets/upload`
+- **Upload is an editor ingest path (#52):** `POST /api/v1/assets/upload`
   (serve with `--profile <export-profile>`) streams one JPEG into a private
   temporary file, then reuses the ingest pipeline (filename rules, profile
   gate, labels, sanitizing). It is session-only - no agent capability - and

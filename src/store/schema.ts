@@ -439,6 +439,24 @@ CREATE TABLE source_snapshots (
 CREATE INDEX source_snapshots_state_idx ON source_snapshots(source, state);
 `;
 
+const V8 = `
+CREATE TABLE audit_events (
+  id TEXT PRIMARY KEY,
+  at TEXT NOT NULL,
+  actor_kind TEXT NOT NULL CHECK (actor_kind IN ('human','agent','system')),
+  actor_subject TEXT NOT NULL,
+  actor_role TEXT,
+  action TEXT NOT NULL,
+  target_kind TEXT,
+  target_id TEXT,
+  outcome TEXT NOT NULL CHECK (outcome IN ('allowed','denied','failed')),
+  detail_json TEXT NOT NULL DEFAULT '{}',
+  request_id TEXT
+);
+CREATE INDEX audit_events_at_idx ON audit_events(at);
+CREATE INDEX audit_events_actor_idx ON audit_events(actor_subject, at);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
   {
@@ -457,4 +475,5 @@ export const MIGRATIONS: Migration[] = [
   },
   { version: 6, name: "draft_proposals", sql: V6 },
   { version: 7, name: "source_snapshots", sql: V7 },
+  { version: 8, name: "audit_events", sql: V8 },
 ];

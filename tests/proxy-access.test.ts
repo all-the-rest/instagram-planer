@@ -3,6 +3,7 @@ import { request } from "node:http";
 import type { IncomingMessage } from "node:http";
 import { test } from "node:test";
 import { resolveRequestAccess } from "../src/app/access.ts";
+import { parseRoleMap } from "../src/app/roles.ts";
 import { SessionStore } from "../src/app/sessions.ts";
 import { startAppServer } from "../src/app/server.ts";
 import { resolveConfig } from "../src/core/config.ts";
@@ -153,10 +154,19 @@ test("proxy mode: secure cookie, identity-bound session, CSRF enforced, default 
   const running = await startAppServer({
     config,
     repo,
-    access: { publicHosts: ["planer.example"], trustProxy: true },
+    access: {
+      publicHosts: ["planer.example"],
+      trustProxy: true,
+      roleMap: parseRoleMap("igplan-editors=editor"),
+    },
   });
   try {
-    const base = { host: "planer.example", "x-forwarded-host": "planer.example", "x-forwarded-proto": "https" };
+    const base = {
+      host: "planer.example",
+      "x-forwarded-host": "planer.example",
+      "x-forwarded-proto": "https",
+      "x-authentik-groups": "igplan-editors",
+    };
     const page = await raw(running.url, { headers: { ...base, "x-authentik-username": "alice" } });
     assert.equal(page.status, 200);
     const setCookie = String(page.headers["set-cookie"] ?? "");

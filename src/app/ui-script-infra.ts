@@ -196,7 +196,9 @@ export const INFRA = `
     }
     if (!state.operatorLoaded) { host.innerHTML = '<p class="muted">Konten werden geladen …</p>'; return; }
     const accounts = state.operator.accounts;
-    const oauthSection = renderOAuthSection(accounts);
+    // Account login/disconnect is operator-only (#53); the server enforces it,
+    // hiding the controls is defense in depth for the other roles.
+    const oauthSection = role === "operator" ? renderOAuthSection(accounts) : "";
     if (!accounts.length) {
       host.innerHTML = oauthSection +
         '<p class="muted small">Parameter und Tokenstatus: igplan accounts status.</p>';
@@ -218,7 +220,7 @@ export const INFRA = `
         ' · externe ID: ' + esc(account.externalAccountId) + ' · ID: ' + esc(account.id) + '</div>' +
         '<div class="cmd-row"><code>igplan accounts refresh ' + esc(account.id) + '</code>' +
         '<button class="btn small-btn" data-copy="igplan accounts refresh ' + esc(account.id) + '">' + COPY_ICON + 'Kopieren</button></div>' +
-        '<button class="btn small-btn" data-disconnect="' + esc(account.id) + '">Trennen …</button>' +
+        (role === "operator" ? '<button class="btn small-btn" data-disconnect="' + esc(account.id) + '">Trennen …</button>' : "") +
         '</div>';
       }).join("") +
       '<div class="cmd-row"><code>igplan accounts status</code>' +

@@ -7,6 +7,10 @@
 export const CORE = `
 (() => {
   const csrf = document.querySelector("meta[name=csrf-token]").content;
+  // Role of the acting person (#53). The server is authoritative; this only
+  // hides actions a viewer may not perform (defense in depth).
+  const role = document.body.dataset.role || "operator";
+  const canEdit = role !== "viewer";
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -77,6 +81,10 @@ export const CORE = `
   };
 
   async function api(path, options = {}) {
+    if (!canEdit && options.method && !["GET", "HEAD"].includes(String(options.method).toUpperCase())) {
+      setStatus("Diese Rolle darf nur lesen.", true);
+      throw new Error("role viewer is read-only");
+    }
     const response = await fetch(path, {
       credentials: "same-origin",
       ...options,

@@ -7,6 +7,17 @@ All notable changes to this project are documented here. Format based on
 
 ### Changed
 
+- **Roles, audit trail and per-person authority (#53)**: on the opt-in proxy
+  setup the human role is resolved on every request from the proxy groups and
+  an operator-maintained mapping (`IGPLAN_ROLE_MAP`, unmapped = viewer):
+  viewers read drafts, previews and the audit trail, editors also change
+  drafts, comments, people, archive links and uploads, and only operators
+  reach account OAuth/disconnect and archive sync. The role is never
+  stored in the session, so a group change applies on the next request. Every
+  mutating request - allowed or refused - is appended to an `audit_events`
+  table readable at `GET /api/v1/audit` and never editable through the app.
+  Approval and publishing stay CLI-only on the Mac for every role.
+
 - **Keychain-confirmed approval signer (#31)**: on macOS,
   `IGPLAN_APPROVAL_KEYCHAIN=1` migrates the Ed25519 approval key into a login
   Keychain item (namespaced per data directory) with an ACL that trusts no

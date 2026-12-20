@@ -152,6 +152,7 @@ On macOS, data lives in `~/Library/Application Support/instagram-planer/`
 ## Docs
 
 - [Operator guide](docs/guide.md) — setup, daily flow, troubleshooting, limits
+- [Deployment](docs/deployment.md) — rollout, roles, operations, go-live checklist
 - [Architecture](docs/architecture.md) — components, data flow, stages
 - [Security model](docs/security-model.md) — trust boundaries and invariants
 - [Acceptance matrix](docs/acceptance.md) — what is simulated vs real-tested

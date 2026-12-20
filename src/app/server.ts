@@ -101,7 +101,7 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
           // never inherits it: a fresh session is issued instead, and the
           // other identity's session is left untouched (no logout by probe).
           if (session === null || session.identity !== access.identity) {
-            session = sessions.create(access.identity, access.groups);
+            session = sessions.create(access.identity);
           }
         } else if (access.trustedProxy) {
           // A request that came through the proxy must assert an identity;
@@ -116,7 +116,7 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
         }
         // Only a request that passed the identity resolution counts as activity.
         sessions.touch(session.token);
-        const html = renderIndex({ csrfToken: session.csrf });
+        const html = renderIndex({ csrfToken: session.csrf, role: access.role ?? "viewer", identity: session.identity });
         res.writeHead(200, {
           "content-type": "text/html; charset=utf-8",
           "content-length": Buffer.byteLength(html),

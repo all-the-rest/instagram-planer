@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { roleForGroups, type Role } from "./roles.ts";
 
 /**
  * Request access for the opt-in reverse-proxy mode (#51).
@@ -17,8 +18,10 @@ export interface AccessOptions {
   trustProxy?: boolean;
   /** Forward-auth identity header (default: Authentik's username header). */
   identityHeader?: string;
-  /** Optional groups header, kept for the later role mapping (#53). */
+  /** Optional groups header, read per request for the role mapping (#53). */
   groupsHeader?: string;
+  /** Group-to-role mapping (#53); read at server start, empty = all viewers. */
+  roleMap?: ReadonlyMap<string, Role>;
 }
 
 export interface RequestAccess {
@@ -35,6 +38,12 @@ export interface RequestAccess {
   /** Proxy-asserted identity; null unless the proxy is trusted. */
   identity: string | null;
   groups: string[];
+  /**
+   * Human role resolved for this request (#53): the highest mapped group role,
+   * `operator` for the local single-operator mode, null when a proxied request
+   * asserts no identity. Never stored in the session.
+   */
+  role: Role | null;
   /** True when forwarded headers were honoured (loopback peer + opt-in). */
   trustedProxy: boolean;
 }
@@ -136,6 +145,17 @@ export function resolveRequestAccess(req: IncomingMessage, options: AccessOption
     || req.headers[identityHeader] !== undefined
   );
 
+  const groups = allValues(trust ? req.headers[groupsHeader] : undefined)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  // Resolved from THIS request's groups, never from groups captured in the
+  // session: a demoted subject loses the role on the next request. A request
+  // with no proxy headers is the local operator; a proxied one without an
+  // asserted identity has no role at all.
+  const role: Role | null = !sawProxyHeaders
+    ? "operator"
+    : identity === null ? null : roleForGroups(groups, options.roleMap ?? new Map());
+
   return {
     host,
     secure,
@@ -145,9 +165,8 @@ export function resolveRequestAccess(req: IncomingMessage, options: AccessOption
     // its Host header claims a loopback or allowlisted name.
     allowed: peerLoopback && hostAllowed,
     identity,
-    groups: allValues(trust ? req.headers[groupsHeader] : undefined)
-      .map((entry) => entry.trim())
-      .filter(Boolean),
+    groups,
+    role,
     trustedProxy: sawProxyHeaders,
   };
 }
