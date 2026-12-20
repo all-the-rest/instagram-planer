@@ -361,6 +361,16 @@ public entry point for this callback.
   file paths. The agent gets only draft/comment/suggestion rights; human-only
   actions (source expansion, approval, archive confirm/reject, settings) are
   separated server-side.
+- **Remote UI is an explicit opt-in (#51):** with `--public-host` (exact
+  allowlist) and `--trust-proxy`, a reverse proxy on the same machine (for
+  example Authentik forward auth) may reach the loopback listener. Forwarded
+  host/scheme/identity headers count only from a loopback peer and never
+  authenticate by themselves; a proxied request without an identity gets no
+  session. Human sessions are server-side, one per proxy identity, bound to
+  that identity, `HttpOnly`/`SameSite=Strict`/`Secure` (over HTTPS), with a
+  per-session CSRF token for cookie-authenticated mutations. Default behaviour
+  without the flags is unchanged. Roles are still flat
+  (#53); approval/publishing stay CLI-only on the Mac.
 - Approval must be a real human action outside agent-controlled browser/API:
   on macOS, the private confirmation window signs the canonical approval
   record (account, revision, hashes, schedule, policy state) using a

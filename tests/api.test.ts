@@ -307,7 +307,7 @@ test("index page embeds all assets: no external URLs, no templates left", async 
     assert.match(html, /Instagram-Planer/);
     assert.match(html, /Vorschau/);
     assert.match(html, /Risikobereiche/);
-    assert.match(html, /<meta name="session-token" content="test-session-token">/);
+    assert.match(html, /<meta name="csrf-token" content="[^"]+">/);
   });
 });
 
@@ -326,10 +326,23 @@ test("cookie session authenticates the browser preview path", async () => {
     assert.equal(preview.status, 200);
     assert.equal(preview.headers.get("content-type"), "image/jpeg");
 
+    // The page carries the per-session CSRF token; the cookie alone is not
+    // enough for a mutation.
+    const page = await fetch(`${url}/`, { headers: { cookie: `igplan_session=${TOKEN}` } });
+    const csrf = /<meta name="csrf-token" content="([^"]+)">/u.exec(await page.text())?.[1];
+    assert.ok(csrf);
+    const withoutCsrf = await fetch(`${url}/api/v1/drafts/${draftId}`, {
+      method: "PATCH",
+      headers: { cookie: `igplan_session=${TOKEN}`, "content-type": "application/json", "if-match": '"1"' },
+      body: JSON.stringify({ caption: "Ohne CSRF" }),
+    });
+    assert.equal(withoutCsrf.status, 403);
+
     const patched = await fetch(`${url}/api/v1/drafts/${draftId}`, {
       method: "PATCH",
       headers: {
         cookie: `igplan_session=${TOKEN}`,
+        "x-csrf-token": csrf,
         "content-type": "application/json",
         "if-match": '"1"',
       },

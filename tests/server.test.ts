@@ -57,7 +57,7 @@ test("foreign Host header is rejected", async () => {
 });
 
 test("the embedded ui script compiles", () => {
-  const html = renderIndex({ sessionToken: "s" });
+  const html = renderIndex({ csrfToken: "c" });
   const script = html.split("<script>")[1]?.split("</script>")[0];
   assert.ok(script !== undefined && script.length > 0, "inline script missing");
   // Compiles without executing: one syntax error breaks the whole UI, and no
