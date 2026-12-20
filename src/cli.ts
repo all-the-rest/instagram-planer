@@ -10,6 +10,7 @@ import { GRAPH_API_BASE } from "./core/meta.ts";
 import { DEFAULT_TIMEZONE, scheduleWarnings } from "./core/time.ts";
 import { startAppServer } from "./app/server.ts";
 import type { AgentToken } from "./app/routes.ts";
+import type { AccessOptions } from "./app/access.ts";
 import type { AccountOAuthSettings } from "./app/oauth-flow.ts";
 import { HttpGraphClient } from "./archive/meta-graph.ts";
 import { openDatabase } from "./store/db.ts";
@@ -130,6 +131,20 @@ Options
                          incompatible with --tunnel)
     --token-store memory
                         Test-only store; requires IGPLAN_ALLOW_MEMORY_TOKENS=1
+
+serve flags
+  --public-host <hosts>
+                        Comma-separated public hostnames accepted besides loopback
+                        (opt-in reverse-proxy mode; also IGPLAN_PUBLIC_HOSTS)
+  --trust-proxy         Honour X-Forwarded-Proto/Host and identity headers, but
+                        only from a loopback proxy (also IGPLAN_TRUST_PROXY=1)
+  --identity-header <name>
+                        Forward-auth identity header (default
+                        x-authentik-username; also IGPLAN_IDENTITY_HEADER)
+  --groups-header <name>
+                        Forward-auth groups header, reserved for the role
+                        mapping (#53); default x-authentik-groups
+                        (also IGPLAN_GROUPS_HEADER)
 
 serve environment (values are operator secrets, never logged)
   IGPLAN_AGENT_TOKEN       One bearer token with all six agent capabilities
@@ -288,6 +303,46 @@ function cliTokenStore(args: ParsedArgs): TokenStore {
   return createTokenStore("auto");
 }
 
+/** Opt-in reverse-proxy access (#51). No flag/env = the loopback-only default. */
+function proxyAccessFromArgs(args: ParsedArgs): AccessOptions | undefined {
+  const hostsRaw = optionalStringFlag(args, "public-host") ?? process.env["IGPLAN_PUBLIC_HOSTS"];
+  const trustEnv = process.env["IGPLAN_TRUST_PROXY"];
+  const trustProxy = args.flags.get("trust-proxy") === true || trustEnv === "1" || trustEnv === "true";
+  const identityHeader = optionalStringFlag(args, "identity-header") ?? process.env["IGPLAN_IDENTITY_HEADER"];
+  const groupsHeader = optionalStringFlag(args, "groups-header") ?? process.env["IGPLAN_GROUPS_HEADER"];
+  const publicHosts = (hostsRaw ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry !== "");
+  for (const host of publicHosts) {
+    if (/[\s/\\@?#]/u.test(host) || host.includes("://")) {
+      throw new AppError(ERROR_CODES.usage, `--public-host must be a hostname (optionally host:port): ${host}`);
+    }
+  }
+  for (const [flag, header] of [["--identity-header", identityHeader], ["--groups-header", groupsHeader]] as const) {
+    if (header === undefined) continue;
+    if (!/^[a-z0-9-]+$/iu.test(header)) {
+      throw new AppError(ERROR_CODES.usage, `${flag} must be a header name: ${header}`);
+    }
+    // Host selects the origin/allowlist; it must never double as identity.
+    if (["host", "x-forwarded-host", "x-forwarded-proto", "cookie", "origin"].includes(header.toLowerCase())) {
+      throw new AppError(ERROR_CODES.usage, `${flag} may not use the ${header} header`);
+    }
+  }
+  if (trustProxy && publicHosts.length === 0) {
+    throw new AppError(ERROR_CODES.usage, "--trust-proxy requires --public-host (the proxy's public hostname)");
+  }
+  if (publicHosts.length === 0 && !trustProxy && identityHeader === undefined && groupsHeader === undefined) {
+    return undefined;
+  }
+  return {
+    ...(publicHosts.length === 0 ? {} : { publicHosts }),
+    ...(trustProxy ? { trustProxy } : {}),
+    ...(identityHeader === undefined ? {} : { identityHeader }),
+    ...(groupsHeader === undefined ? {} : { groupsHeader }),
+  };
+}
+
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   const json = args.flags.get("json") === true;
@@ -305,16 +360,24 @@ async function main(argv: string[]): Promise<number> {
       const db = openDatabase(config.databasePath);
       const repo = new Repository(db);
       const oauth = oauthSettingsFromEnv();
+      const access = proxyAccessFromArgs(args);
       const running = await startAppServer({
         config,
         repo,
         agentTokens,
         tokenStore: createTokenStore("auto"),
         ...(oauth === undefined ? {} : { oauth }),
+        ...(access === undefined ? {} : { access }),
         ...(graph === undefined || igUserId === undefined ? {} : { graph, igUserId }),
         accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",
       });
       process.stdout.write(`Local review: ${running.url}\n`);
+      if (access?.publicHosts?.length) {
+        process.stdout.write(
+          `Reverse proxy: ${access.publicHosts.map((host) => `https://${host}`).join(", ")}` +
+          `${access.trustProxy ? " (trusted loopback proxy)" : " (no forwarded headers trusted)"}\n`,
+        );
+      }
       if (oauth === undefined) {
         process.stdout.write("UI-Login deaktiviert: IGPLAN_APP_ID/IGPLAN_APP_SECRET nicht gesetzt.\n");
       }

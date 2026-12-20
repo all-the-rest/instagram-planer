@@ -23,6 +23,7 @@ GitHub Issues.
 | --- | --- | --- | --- |
 | Private host ↔ agent/OpenCode | Local host services, policy plugin, private UI/approval verifier, Keychain | Agent session, shell, browser automation, subprocesses | Agent sees only opaque IDs, sanitized derivatives and released fields; human-only actions are enforced outside the agent capability. |
 | Control server ↔ public tunnel | Loopback control/preview API (never routed) | Internet / OpenTunnel | Only the separate per-job image listener and the one-shot OAuth callback (interactive connect only) are routed; no path, port or header turns a public request into a local/trusted one. |
+| Reverse proxy ↔ app (#51) | Loopback proxy on the same machine, exact Host allowlist | Internet clients, spoofed `Host`/`X-Forwarded-*` | Forwarded host/proto/identity count only from a loopback peer; they select context but are never authentication. |
 | Image listener ↔ host | Minimal child process holding only allowlisted in-memory JPEG bytes | Public URL holders, compromised tunnel path | No filesystem access, no secrets, no app logic, fixed method/ID allowlist, short enforced lifetime. |
 | Local app ↔ Meta API | Private host service with OAuth tokens | Public endpoints / untrusted API responses | Official endpoints only, validated responses, no tokens in URLs/logs/frontend/args, never trust a response without status/reconciliation. |
 | Eligibility plugin ↔ core | Trusted host plugin with versioned decision + reason | Agent, draft JSON, imported captions, image EXIF/text | Only decisions from the trusted checker count; agent-supplied `allowed=true` is ignored; classification is revalidated at every handoff. |
@@ -60,6 +61,41 @@ GitHub Issues.
   process-isolation section) with explicit Keychain/trust IPC denies; both
   the `$HOME` boundary and the Keychain IPC deny are verified with runtime
   canaries.
+
+### Someone reaching the UI through the reverse proxy (#51)
+
+- The proxy mode is opt-in (`--public-host`, `--trust-proxy`). Without it only
+  loopback `Host` names are accepted, exactly as before.
+- `Host` is matched against an exact allowlist and parsed as a bare authority
+  (`host[:port]` or `[v6][:port]`). Userinfo, paths, fragments, whitespace or a
+  malformed value are rejected with 421 - never normalized into a host.
+  `X-Forwarded-Host/Proto` and the identity header are read only when the TCP
+  peer is loopback; a request from any other address is rejected even with
+  perfect spoofed headers. The proxy must strip inbound `X-Forwarded-*` and
+  identity headers: an identity header with more than one value is treated as
+  no identity.
+- Forwarded values are context, not authentication: the app derives the
+  effective origin and the proxy-asserted identity, then binds a server-side
+  session to that identity. A request that came through the proxy without an
+  asserted identity gets no session at all - never the local operator session.
+  A cookie from one identity is never accepted for another, and a wrong
+  identity does not end the other session.
+- The session cookie is `HttpOnly`, `SameSite=Strict`, has a `Max-Age`, and is
+  `Secure` when the proxy terminates HTTPS (`X-Forwarded-Proto: https`; a
+  proxy that forgets it gets no `Secure` flag). Cookie-authenticated mutations
+  additionally need the per-session CSRF token from the page; the `Origin`
+  check stays. An explicit `x-session-token` header (non-browser client) is
+  not cookie-authenticated and keeps working without the CSRF token.
+- Sessions expire (12 h absolute, 30 min idle), live in memory and are bounded
+  (1000 total, 50 per identity; the least recently seen are evicted): a restart
+  logs everyone out. There is no session persistence yet.
+- Residual risks, documented rather than hidden: the proxy is trusted to
+  assert identities (its compromise is out of scope here); any local process
+  can spoof forwarded headers because the listener is loopback (local
+  processes are already inside the operator boundary); TLS ends at the proxy;
+  and until #53 there is no role separation, so every identity the proxy
+  admits has the same operator rights - except approval and publishing, which
+  have no HTTP route at all.
 
 ### A malicious or prompt-injected agent
 

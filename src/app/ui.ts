@@ -15,13 +15,13 @@ export const FAVICON_DATA_URI =
  * derivative images. German labels, English code. The client lives in the
  * ui-script-* fragments so this shell and each fragment stay readable.
  */
-export function renderIndex(options: { sessionToken: string }): string {
+export function renderIndex(options: { csrfToken: string }): string {
   return `<!doctype html>
 <html lang="de">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="session-token" content="${options.sessionToken}">
+<meta name="csrf-token" content="${options.csrfToken}">
 <link rel="icon" href="${FAVICON_DATA_URI}">
 <title>Instagram-Planer · Leuchttisch</title>
 <style>

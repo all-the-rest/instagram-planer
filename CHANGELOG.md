@@ -30,6 +30,19 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Opt-in reverse-proxy mode for the remote UI (#51)**: `igplan serve
+  --public-host <hosts> --trust-proxy` (or `IGPLAN_PUBLIC_HOSTS`/
+  `IGPLAN_TRUST_PROXY`) accepts an exact allowlist of public hostnames while
+  the listener stays on loopback. `X-Forwarded-Proto/Host` and the forward-auth
+  identity header (default `x-authentik-username`) are honoured only from a
+  loopback peer; spoofed headers from elsewhere are rejected. Human sessions
+  are now server-side and per identity (bound to the proxy identity, 12 h
+  absolute / 30 min idle, bounded in total and per identity), the cookie is
+  `HttpOnly`/`SameSite=Strict`/`Secure` over HTTPS, and cookie-authenticated
+  mutations need a per-session CSRF token in addition to the Origin check. A
+  proxied request without an asserted identity gets no session, and `Host` is
+  parsed as a bare authority. The default loopback-only behaviour is
+  unchanged.
 - **Account login and disconnect in the web UI (#36)**: `igplan serve` reads
   `IGPLAN_APP_ID`/`IGPLAN_APP_SECRET` (plus optional
   `IGPLAN_OAUTH_LOGIN_METHOD`, `IGPLAN_OAUTH_REDIRECT_URI`,

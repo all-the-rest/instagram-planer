@@ -141,6 +141,47 @@ private filenames, paths or tokens appear here.
    rights. Install the LaunchAgent per [scheduler.md](scheduler.md); it calls
    `run-due --once` every minute, with no tunnel while waiting.
 
+### Optional: remote UI through an SSO reverse proxy (#51)
+
+Default `serve` stays loopback-only. To use the UI from another device, put a
+reverse proxy with forward auth (for example Authentik) in front of it on the
+same machine:
+
+```sh
+pnpm cli serve --public-host planer.example --trust-proxy \
+  --identity-header x-authentik-username
+# or: IGPLAN_PUBLIC_HOSTS=planer.example IGPLAN_TRUST_PROXY=1 pnpm cli serve
+```
+
+- `--public-host` is an exact allowlist (comma-separated, optional port). Any
+  other `Host` is still rejected with 421, and a malformed `Host` (userinfo,
+  path, broken brackets) is rejected instead of being interpreted.
+- `--trust-proxy` makes the server honour `X-Forwarded-Proto/Host` and the
+  identity header, but only from a loopback peer. A request from anywhere else
+  is refused even if it spoofs those headers. The proxy must overwrite
+  (never append to) incoming `X-Forwarded-*` and identity headers; a
+  multi-valued identity header counts as no identity.
+- The proxy must forward to `127.0.0.1:<printed port>`, should set the
+  identity header only after a successful login, and should send
+  `X-Forwarded-Proto: https` when it terminates TLS - otherwise the cookie
+  gets no `Secure` flag. It must also send at least one forwarding header
+  (`X-Forwarded-Host/Proto/For`, `X-Real-IP`, `Forwarded` or the identity
+  header): a request that looks entirely local receives the local operator
+  session. `HttpOnly` and `SameSite=Strict` are always set.
+- A proxied request without an identity header is answered with 401; it never
+  falls back to the local operator session. Each identity gets its own
+  server-side session. A cookie from one identity is never accepted for
+  another, and cookie-authenticated mutations need the per-session CSRF token
+  the page carries (the UI sends it automatically).
+- The server keeps binding loopback; never expose its port directly.
+- For the account login from a phone, register a public HTTPS redirect URI
+  (`IGPLAN_OAUTH_REDIRECT_URI`) and let the proxy forward that callback path to
+  the Mac's loopback callback port (8090 by default). Otherwise the phone
+  redirects to its own localhost.
+- Roles are not separated yet (#53): every identity that the proxy lets in has
+  the same operator rights, except approval/publishing, which stay CLI-only on
+  the Mac.
+
 ## 3. Daily flow
 
 1. Start `pnpm start` when you want to review; install/keep the LaunchAgent for

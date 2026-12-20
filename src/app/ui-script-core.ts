@@ -6,7 +6,7 @@
  */
 export const CORE = `
 (() => {
-  const token = document.querySelector("meta[name=session-token]").content;
+  const csrf = document.querySelector("meta[name=csrf-token]").content;
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -79,7 +79,7 @@ export const CORE = `
     const response = await fetch(path, {
       credentials: "same-origin",
       ...options,
-      headers: { "content-type": "application/json", "x-session-token": token, ...(options.headers || {}) },
+      headers: { "content-type": "application/json", "x-csrf-token": csrf, ...(options.headers || {}) },
     });
     const text = await response.text();
     let data = null;

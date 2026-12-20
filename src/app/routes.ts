@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -18,6 +18,8 @@ import type { GraphClient } from "../archive/meta-graph.ts";
 import { disconnectAccount } from "../accounts/service.ts";
 import type { TokenStore } from "../accounts/token-store.ts";
 import { OAUTH_DISABLED_MESSAGE, type AccountOAuthFlow } from "./oauth-flow.ts";
+import { type SessionStore } from "./sessions.ts";
+import type { RequestAccess } from "./access.ts";
 
 /**
  * Local API with two separate clients:
@@ -39,7 +41,10 @@ export interface AgentToken {
 export interface ApiContext {
   repo: Repository;
   config: AppConfig;
-  sessionToken: string;
+  /** Per-user server-side sessions (#51). */
+  sessions: SessionStore;
+  /** Effective host/scheme/identity for this request. */
+  access: RequestAccess;
   /** Capability tokens handed out by the operator (see docs/architecture.md). */
   agentTokens?: Map<string, AgentToken>;
   /** Meta Graph access for archive sync (only when credentials exist). */
@@ -170,16 +175,38 @@ function authenticate(ctx: RequestContext, route: Route): ActorKind {
 
   const cookies = parseCookies(ctx.req.headers.cookie);
   const headerToken = ctx.req.headers["x-session-token"];
-  const token = cookies["igplan_session"] ?? (typeof headerToken === "string" ? headerToken : "");
-  if (!safeEqual(token, ctx.api.sessionToken)) {
+  const cookieToken = cookies["igplan_session"] ?? "";
+  const token = typeof headerToken === "string" ? headerToken : cookieToken;
+  const session = ctx.api.sessions.get(token, { touch: false });
+  if (session === null) {
     throw new AppError(ERROR_CODES.unauthorized, "missing local session");
   }
+  // A request through the proxy must assert the identity the session was bound
+  // to. Without an identity header a stolen cookie is not accepted, and the
+  // idle timer only moves after that check (a wrong-identity probe is no
+  // activity and never keeps the victim's session alive).
+  if (ctx.api.access.trustedProxy
+    && (ctx.api.access.identity === null || session.identity !== ctx.api.access.identity)) {
+    throw new AppError(ERROR_CODES.unauthorized, "session belongs to another identity");
+  }
+  ctx.api.sessions.touch(token);
   const method = ctx.req.method ?? "GET";
   if (method !== "GET" && method !== "HEAD") {
     const origin = ctx.req.headers.origin;
-    const expected = `http://${ctx.req.headers.host ?? ""}`;
+    const expected = ctx.api.access.origin;
     if (origin !== undefined && origin !== expected) {
       throw new AppError(ERROR_CODES.policy, "cross-origin request rejected");
+    }
+    // The session cookie alone is not enough for a mutation. A caller that
+    // authenticates with the explicit x-session-token header is not a browser
+    // and cannot be driven cross-site (custom header, no cookie), so it keeps
+    // working without a CSRF token; cookie-authenticated requests must prove
+    // they can read the per-session token.
+    if (typeof headerToken !== "string") {
+      const csrf = ctx.req.headers["x-csrf-token"];
+      if (typeof csrf !== "string" || !safeEqual(csrf, session.csrf)) {
+        throw new AppError(ERROR_CODES.policy, "missing or invalid CSRF token");
+      }
     }
   }
   return "human";
@@ -924,9 +951,4 @@ export async function handleApiRequest(req: IncomingMessage, res: ServerResponse
     return true;
   }
   return false;
-}
-
-/** One session token per server start; the page receives it, the cookie carries it. */
-export function newSessionToken(): string {
-  return randomBytes(32).toString("base64url");
 }

@@ -6,7 +6,9 @@ import type { Repository } from "../store/repository.ts";
 import type { TokenStore } from "../accounts/token-store.ts";
 import { renderIndex } from "./ui.ts";
 import { AccountOAuthFlow, type AccountOAuthSettings } from "./oauth-flow.ts";
-import { handleApiRequest, newSessionToken, type AgentToken } from "./routes.ts";
+import { handleApiRequest, type AgentToken } from "./routes.ts";
+import { isLoopbackHost as accessIsLoopbackHost, resolveRequestAccess, type AccessOptions, type RequestAccess } from "./access.ts";
+import { SESSION_LIMITS, SessionStore, cookieValue } from "./sessions.ts";
 
 export interface AppServerOptions {
   config: AppConfig;
@@ -27,6 +29,10 @@ export interface AppServerOptions {
   tokenStore?: TokenStore;
   /** OAuth app credentials and redirect settings from the serve environment. */
   oauth?: AccountOAuthSettings;
+  /** Opt-in reverse-proxy mode (#51); absent = loopback-only as before. */
+  access?: AccessOptions;
+  /** Test seam; otherwise one store per server. */
+  sessions?: SessionStore;
 }
 
 export interface RunningAppServer {
@@ -38,7 +44,7 @@ export interface RunningAppServer {
 interface Route {
   method: "GET" | "POST";
   path: string;
-  handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
+  handler: (req: IncomingMessage, res: ServerResponse, access: RequestAccess) => void | Promise<void>;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -58,7 +64,18 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
  * added with the agent API).
  */
 export function createAppServer(options: AppServerOptions): RunningAppServer {
-  const sessionToken = options.sessionToken ?? newSessionToken();
+  const sessions = options.sessions ?? new SessionStore();
+  // Local single-operator fallback: the former process-wide token, now one
+  // session among many. It expires and can be evicted like any other session,
+  // so it is recreated on demand instead of handing out a dead token forever.
+  let localSession = options.sessionToken ? sessions.register(options.sessionToken) : sessions.create(null);
+  const currentLocalSession = () => {
+    const existing = sessions.get(localSession.token);
+    if (existing !== null) return existing;
+    localSession = options.sessionToken ? sessions.register(options.sessionToken) : sessions.create(null);
+    return localSession;
+  };
+  const accessOptions = options.access ?? {};
   // One background login flow per server; without oauth settings it only
   // answers "disabled" (the UI shows the terminal fallback).
   const accountOAuth = options.repo !== undefined && options.tokenStore !== undefined
@@ -72,13 +89,35 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
     {
       method: "GET",
       path: "/",
-      handler: (_req, res) => {
-        const html = renderIndex({ sessionToken });
+      handler: (req, res, access) => {
+        const existing = sessions.get(cookieValue(req.headers.cookie, "igplan_session"), { touch: false });
+        let session = existing;
+        if (access.identity !== null) {
+          // A session is bound to one proxy identity. A different identity
+          // never inherits it: a fresh session is issued instead, and the
+          // other identity's session is left untouched (no logout by probe).
+          if (session === null || session.identity !== access.identity) {
+            session = sessions.create(access.identity, access.groups);
+          }
+        } else if (access.trustedProxy) {
+          // A request that came through the proxy must assert an identity;
+          // it never falls back to the local operator session.
+          session = null;
+        } else if (session === null && access.hostAllowed && accessIsLoopbackHost(access.host)) {
+          session = currentLocalSession();
+        }
+        if (session === null) {
+          sendJson(res, 401, { error: { code: "unauthorized", message: "proxy identity required" } });
+          return;
+        }
+        // Only a request that passed the identity resolution counts as activity.
+        sessions.touch(session.token);
+        const html = renderIndex({ csrfToken: session.csrf });
         res.writeHead(200, {
           "content-type": "text/html; charset=utf-8",
           "content-length": Buffer.byteLength(html),
           "cache-control": "no-store",
-          "set-cookie": `igplan_session=${sessionToken}; HttpOnly; SameSite=Strict; Path=/`,
+          "set-cookie": `igplan_session=${session.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.floor(SESSION_LIMITS.absoluteMs / 1000)}${access.secure ? "; Secure" : ""}`,
         });
         res.end(html);
       },
@@ -104,17 +143,26 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
   ];
 
   const server = createServer((req, res) => {
-    const hostHeader = req.headers.host ?? "";
-    if (!isLoopbackHost(hostHeader)) {
+    const access = resolveRequestAccess(req, accessOptions);
+    if (!access.allowed) {
       sendJson(res, 421, { error: { code: "validation", message: "unexpected host" } });
       return;
     }
-    const url = new URL(req.url ?? "/", `http://${hostHeader}`);
+    let url: URL;
+    try {
+      // The Host is validated above, but never let a malformed authority crash
+      // the handler (or hang the request) with a thrown Invalid URL.
+      url = new URL(req.url ?? "/", access.origin);
+    } catch {
+      sendJson(res, 400, { error: { code: "validation", message: "malformed request target" } });
+      return;
+    }
     if (url.pathname.startsWith("/api/v1/") && options.repo) {
       void handleApiRequest(req, res, url, {
         repo: options.repo,
         config: options.config,
-        sessionToken,
+        sessions,
+        access,
         ...(options.agentTokens === undefined ? {} : { agentTokens: options.agentTokens }),
         ...(options.graph === undefined ? {} : { graph: options.graph }),
         ...(options.igUserId === undefined ? {} : { igUserId: options.igUserId }),
@@ -131,7 +179,7 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
       sendJson(res, 404, { error: { code: "not_found", message: "no such route" } });
       return;
     }
-    Promise.resolve(route.handler(req, res)).catch(() => {
+    Promise.resolve(route.handler(req, res, access)).catch(() => {
       if (!res.headersSent) sendJson(res, 500, { error: { code: "internal", message: "internal error" } });
       else res.destroy();
     });
@@ -149,11 +197,6 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
       });
     },
   };
-}
-
-function isLoopbackHost(hostHeader: string): boolean {
-  const name = hostHeader.replace(/:\d+$/, "").toLowerCase();
-  return name === "127.0.0.1" || name === "localhost" || name === "[::1]";
 }
 
 /** Start listening on an OS-assigned port by default. */
