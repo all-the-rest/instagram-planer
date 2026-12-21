@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
-import { wrapChildCommand } from "./sandbox.ts";
+import { wrapChildCommand, type ChildSandboxOptions } from "./sandbox.ts";
 import {
   newOpaqueImageId,
   startImageServer,
@@ -81,16 +81,24 @@ export interface ImageChild {
 }
 
 /**
- * Spawn the isolated child with a scrubbed environment: only PATH is passed.
- * No Meta/agent tokens, home directory or app state reaches the child. On
- * macOS a sandbox-exec profile is applied (see sandbox.ts); the $HOME and
- * Keychain runtime canaries are verified on macOS 27 (#3, #30).
+ * Spawn the isolated child. The parent passes only PATH to spawn(); on Linux
+ * bubblewrap additionally clears the child's environment (`--clearenv`) and
+ * pins `PWD=/`, so no Meta/agent token, home directory or app state reaches
+ * the child. On macOS a sandbox-exec profile is applied, on Linux bubblewrap
+ * when installed (see sandbox.ts); the $HOME and Keychain runtime canaries are
+ * verified on macOS 27 (#3, #30). A missing Linux sandbox is reported on
+ * stderr, never silently.
  */
-export async function spawnImageChild(input: ImageChildInput, timeoutMs = READY_TIMEOUT_MS): Promise<ImageChild> {
+export async function spawnImageChild(
+  input: ImageChildInput,
+  timeoutMs = READY_TIMEOUT_MS,
+  sandbox: ChildSandboxOptions = {},
+): Promise<ImageChild> {
   const entry = fileURLToPath(new URL("./image-child.ts", import.meta.url));
   const env: NodeJS.ProcessEnv = {};
   if (process.env["PATH"] !== undefined) env.PATH = process.env["PATH"];
-  const wrapped = wrapChildCommand(process.execPath, [entry]);
+  const wrapped = wrapChildCommand(process.execPath, [entry], process.platform, undefined, process.env, sandbox);
+  if (wrapped.warning !== undefined) process.stderr.write(`image-child sandbox: ${wrapped.warning}\n`);
   const child: ChildProcessWithoutNullStreams = spawn(wrapped.command, wrapped.args, {
     env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -216,6 +224,11 @@ export interface StartImageJobSessionOptions {
   inProcess?: boolean;
   /** Injectable clock for deadline tests. */
   now?: () => Date;
+  /**
+   * Private app data directory. The Linux child sandbox masks it when it is
+   * not already behind a standard host mask; the image child never needs it.
+   */
+  dataDir?: string;
 }
 
 export interface ImageJobSession {
@@ -265,7 +278,7 @@ export async function startImageJobSession(
     };
     if (options.maxRequests !== undefined) input.maxRequests = options.maxRequests;
     if (options.maxBytes !== undefined) input.maxBytes = options.maxBytes;
-    child = await spawnImageChild(input);
+    child = await spawnImageChild(input, undefined, { dataDir: options.dataDir });
   }
   const port = server?.port ?? (child as ImageChild).port;
 

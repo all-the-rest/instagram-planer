@@ -416,6 +416,7 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
         provider: deps.tunnelProvider,
         inProcess: deps.sessionOptions?.inProcess ?? true,
         ttlMs: SESSION_TTL_MS,
+        dataDir: deps.config.dataDir,
       });
       await session.preflight();
     } catch (error) {

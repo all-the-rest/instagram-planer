@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. Persistent agent/MCP tokens with revocation, throttling and per-call audit (#66) ship as well. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
+**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. Persistent agent/MCP tokens with revocation, throttling and per-call audit (#66) ship as well. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); the Linux image-child sandbox is best-effort bubblewrap with an explicit warning when bwrap is missing (#69, no runtime proof in this repository); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -476,6 +476,7 @@ named issue for the stage that can prove it.
 | I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); Keychain/trust mach services explicitly denied and runtime-proven by the keychain canary (#30, App Sandbox rejected) |
 | I17 | The human role is resolved per request from the proxy groups, never stored in the session; a demoted subject loses access on the next request, a viewer cannot mutate, and an editor cannot reach operator-only routes. Mutations are audited append-only without secrets. | `tests/roles-audit.test.ts` (demotion, viewer 403, editor 403 on OAuth, audit contents/redaction); `tests/proxy-access.test.ts` |
 | I18 | MCP accepts only bearer credentials (never a cookie/UI session); stored tokens are hash-only; revocation/expiry apply on the next request; throttling/lockout are bounded; `tools/call` is audited without arguments or content. | `tests/mcp-tokens.test.ts`, `tests/agent-tokens.test.ts`, `tests/mcp.test.ts` |
+| I19 | On Linux with bwrap the image child receives no host environment beyond `PWD=/` (bwrap `--clearenv`), no `IGPLAN_*` or canary values, no writable host path, a mask over every existing standard host path with only the node/entry directories rebound read-only, and an explicit mask over the private data directory. | `tests/sandbox.test.ts` (constructed arguments), `tests/transport.test.ts` (stderr warning, spawned environment) |
 
 ### Acceptance A-D coverage (reviewed 2026-12-17)
 
@@ -552,6 +553,92 @@ On Linux CI we can only test the application-level boundary.
   a dedicated low-privilege user plus launchd job (option 2) would need an
   admin-created account and remains future work. The user-presence key for
   approvals is #31.
+
+## Linux process isolation (bubblewrap, best effort)
+
+On Linux the image child is wrapped with [bubblewrap](https://github.com/containers/bubblewrap)
+when `bwrap` is available - `IGPLAN_BWRAP` or the first executable `bwrap` on
+`PATH`; there is no npm dependency. The pure builder is
+`buildBubblewrapCommand` in `src/transport/sandbox.ts`:
+
+- New mount, PID, IPC and UTS namespaces, a minimal `/dev`, a fresh `/proc`,
+  a read-only bind of `/` and a tmpfs on `/tmp`. There is no writable host
+  path: `/tmp` is a private tmpfs, never the host's.
+- Empty tmpfs masks are mounted over the read-only root bind: `/run` (also
+  covers `/var/run` via its usual symlink), `/home`, `/root`, `/mnt`,
+  `/media` and `/srv` - every one that exists on the host. A mask is never
+  dropped because the child lives below it. When the node binary, the entry
+  module or the entry's sibling `core` source directory lies below a mask,
+  only those directories are bound back read-only *after* the mask (bwrap
+  applies mounts in order), never the mask root itself: a checkout below
+  `/home` keeps the rest of the operator home empty. `/run` hides the
+  D-Bus/systemd sockets; `/home` and `/root` hide operator homes (SSH keys,
+  browser profiles, `keys/`, token stores, master keys).
+- The private data directory (`--data-dir`: database, `media/`, `keys/`,
+  token store) is masked explicitly when it is not already below one of the
+  standard masks - for example `/data` in the shipped Docker deployment. The
+  image child never needs it. The mask is applied after the read-only root
+  bind and before the node/entry rebinds.
+- Omitted or partial masks are never silent: `buildBubblewrapCommand`
+  returns them in `WrappedCommand.warning` with path and reason, and
+  `spawnImageChild` prints that on stderr.
+- No capabilities (`--cap-drop ALL`), `--die-with-parent`, `--new-session`,
+  a cleared environment (`--clearenv`) and only `PWD=/` set explicitly: no
+  `HOME`, no `NODE_OPTIONS`, no Meta/agent token and no `IGPLAN_*` state. The
+  parent already passes only `PATH` to `spawn`; bwrap keeps a `PWD` value of
+  its own, so it is pinned to `/` instead of leaking the host directory.
+- `--` terminates bwrap's own options before the child command, so a command
+  or argument starting with `-` is never parsed as a bwrap flag.
+- The network namespace is deliberately **not** unshared. The child serves the
+  tunnel's upstream on `127.0.0.1:<port>` and the parent dials that port; in a
+  private network namespace the child has its own (unconfigured) loopback and
+  is unreachable from the parent, so image jobs would fail. The builder can
+  emit `--unshare-net` for children without that loopback handoff, but the
+  image child does not use it. Residual risk: a compromised child can open
+  outbound connections as the operator user, and it shares loopback with the
+  parent and the reverse proxy.
+
+Honest limits:
+
+- `--ro-bind / /` still exposes every host path outside the masks read-only.
+  A compromised child can read world-readable files under `/etc`, `/var`,
+  `/opt`, `/usr` and the project checkout. The private data directory is
+  masked explicitly even when it lies outside the standard masks (`/data` in
+  Docker), but other deployment-specific secrets outside the masks remain
+  readable: the mask list is a fixed policy, not a general secret scanner.
+  `/proc` is fresh and `/dev` minimal, so process and device state are not
+  exposed.
+- The masks do not narrow the read-only root, and the network namespace stays
+  shared: a compromised child can still read what remains visible and connect
+  out as the operator. Because it shares loopback with the parent, a request
+  it sends to the control server looks like the reverse proxy's loopback peer
+  when `--trust-proxy` is enabled - the child can forge `X-Forwarded-Host`/
+  `Proto` and the proxy identity/group headers and thereby claim any
+  proxy-asserted subject, including an operator role mapped from groups. The
+  cleared environment blocks passing tokens via the environment; it does not
+  stop reading a file that remains reachable or impersonating the proxy over
+  loopback.
+- bwrap needs unprivileged user namespaces (or a setuid bwrap). The shipped
+  Docker container runs non-root with `cap_drop: ALL`,
+  `no-new-privileges:true` and a read-only root; Docker's default seccomp
+  profile blocks the user-namespace `clone`, so bwrap inside that container
+  needs extra privileges (for example a relaxed seccomp/AppArmor profile) and
+  is not installed in the image.
+- Without `bwrap` the child runs exactly as before, unsandboxed, and
+  `spawnImageChild` prints a warning on stderr naming the reason
+  (`IGPLAN_CHILD_SANDBOX=off` is the deliberate, silent opt-out). Fail-closed
+  was rejected as the default because the shipped Linux/Docker setup does not
+  install bwrap, so every image job would fail; the warning keeps the gap
+  visible. If bwrap exists but cannot start (blocked namespaces), the image
+  job fails loudly instead of silently falling back. A configured
+  `IGPLAN_BWRAP` whose basename is not `bwrap` is still used but reported in
+  the same warning.
+- The Linux sandbox is best-effort and has no runtime proof in this
+  repository: the darwin canary cannot execute it and CI has no bwrap. Unit
+  tests cover the constructed arguments (mask-before-rebind order, data mask,
+  no writable bind, `--` terminator, `PWD`), the warnings for omitted/partial
+  masks, the selection and the warning (`tests/sandbox.test.ts`,
+  `tests/transport.test.ts`).
 
 ## Acceptance gate
 
