@@ -1,0 +1,58 @@
+# Production compose for the deploy-agent on the VPS (OIDC auto-deploy).
+#
+# Self-contained merge of docker-compose.yml and the former host-side
+# docker-compose.override.yml in /srv/instagram-planer/app/ops/docker:
+#  - the unix-socket trust boundary (#86) for the Caddy proxy,
+#  - the host run directory shared with the proxy stack,
+#  - everything else exactly as in docker-compose.yml.
+#
+# The deploy-agent writes this file to /opt/stacks/igplan/compose.yaml and
+# runs `docker compose -p igplan -f compose.yaml pull && up -d --wait`.
+# The host .env (secrets, host paths, ports) stays operator-managed.
+
+name: instagram-planer
+
+services:
+  igplan:
+    image: ghcr.io/all-the-rest/instagram-planer:${IGPLAN_IMAGE_TAG:-latest}
+    container_name: igplan
+    restart: unless-stopped
+    network_mode: host
+    init: true
+    env_file:
+      - .env
+    environment:
+      # Mounted read-only below. env_file also exports the host-path
+      # variables (IGPLAN_*_HOST) into the container, but the app only uses
+      # this in-container path.
+      IGPLAN_TOKEN_KEY_FILE: /run/secrets/token.key
+      # Unix-socket trust boundary (#86): serve and the OAuth callback
+      # listen on sockets in the directory shared with the proxy.
+      IGPLAN_UNIX_SOCKET: /run/igplan/igplan.sock
+      IGPLAN_OAUTH_CALLBACK_SOCKET: /run/igplan/oauth-callback.sock
+    volumes:
+      - ${IGPLAN_DATA_DIR_HOST:-/srv/instagram-planer/data}:/data
+      - ${IGPLAN_TOKEN_KEY_HOST:-/srv/instagram-planer/secrets/token.key}:/run/secrets/token.key:ro
+      # Host run directory of the proxy stack (the same directory Caddy
+      # sees as /etc/caddy/run). Override with IGPLAN_RUN_DIR_HOST if the
+      # proxy volumes are named differently.
+      - ${IGPLAN_RUN_DIR_HOST:-/var/lib/docker/volumes/proxy-stack_caddy_file/_data/run}:/run/igplan
+    # Fixed non-root identity; the host directories must be owned by it.
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 30s
+    # Runaway protection: one Node process with SQLite needs far less.
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 2.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
