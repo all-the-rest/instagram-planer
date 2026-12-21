@@ -36,7 +36,7 @@ import type { GraphClient } from "../archive/meta-graph.ts";
 import type { PublishLimits } from "../export/offline.ts";
 import { PUBLISH_JOB_STATES } from "../store/repository.ts";
 import type { Draft, DraftFormat, DraftImage, PublishJob, PublishJobState, Repository } from "../store/repository.ts";
-import { startImageJobSession, type ImageJobSession } from "../transport/image-session.ts";
+import { assertTestOnlySessionOverrides, startImageJobSession, type ImageJobSession } from "../transport/image-session.ts";
 import type { TunnelProvider } from "../transport/tunnel.ts";
 import {
   BusinessFailure,
@@ -79,9 +79,9 @@ export interface PublishDeps {
   tunnelProvider: TunnelProvider;
   igUserId: string;
   accountId: string;
-  /** Test-only opt-in: `inProcess: true` keeps the listener in this process (never in production). */
+  /** Test-only override (node test runner only): `inProcess: true` keeps the listener in this process. */
   sessionOptions?: { inProcess?: boolean } | undefined;
-  /** Test seam; defaults to the sandboxed child via startImageJobSession. */
+  /** Test-only seam (node test runner only); defaults to the image child via startImageJobSession. */
   startSession?: typeof startImageJobSession | undefined;
   now?: (() => Date) | undefined;
   sleep?: ((ms: number) => Promise<void>) | undefined;
@@ -235,6 +235,7 @@ async function reconcileChildren(
  * `status_unknown` throws a conflict until reconciled.
  */
 export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<PublishJob> {
+  assertTestOnlySessionOverrides(deps);
   const repo = deps.repo;
   let job = repo.getJob(jobId);
 

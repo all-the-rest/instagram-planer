@@ -255,6 +255,25 @@ test("in-process session: public urls, preflight, stop is idempotent and frees t
   }
 });
 
+test("inProcess is refused outside the node test runner", async () => {
+  const previous = process.env["NODE_TEST_CONTEXT"];
+  delete process.env["NODE_TEST_CONTEXT"];
+  try {
+    await assert.rejects(
+      () => startImageJobSession({
+        images: [imageA],
+        provider: new SimulatedTunnelProvider(),
+        inProcess: true,
+      }),
+      (error: unknown) => error instanceof AppError && error.code === "validation" &&
+        /inProcess is test-only/.test(error.message),
+    );
+  } finally {
+    if (previous === undefined) delete process.env["NODE_TEST_CONTEXT"];
+    else process.env["NODE_TEST_CONTEXT"] = previous;
+  }
+});
+
 test("preflight uses a harmless resource and rejects a tampered public url", async () => {
   const decoy = await startImageServer(new Map([[newOpaqueImageId(), imageA]]));
   const tampered: TunnelProvider = {

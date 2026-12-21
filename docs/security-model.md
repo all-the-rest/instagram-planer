@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — `serve` can listen on a Unix socket instead of TCP for a proxy in a bridge network (#86, socket permissions are the boundary), and the interactive OAuth callback can bind its own Unix socket (#88); transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. Persistent agent/MCP tokens with revocation, throttling and per-call audit (#66) ship as well. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); the Linux image-child sandbox is best-effort bubblewrap with an explicit warning when bwrap is missing (#69, no runtime proof in this repository); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
+**Status:** Partly implemented — `serve` can listen on a Unix socket instead of TCP for a proxy in a bridge network (#86, socket permissions are the boundary), and the interactive OAuth callback can bind its own Unix socket (#88); transport (#18) ships a per-job image listener (OS-isolated only where a platform sandbox is available), simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. Persistent agent/MCP tokens with revocation, throttling and per-call audit (#66) ship as well. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); on Linux it is best-effort bubblewrap - without bwrap the child runs unsandboxed and says so on stderr (#69, no runtime proof in this repository); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -24,14 +24,18 @@ GitHub Issues.
 | Private host ↔ agent/OpenCode | Local host services, policy plugin, private UI/approval verifier, Keychain | Agent session, shell, browser automation, subprocesses | Agent sees only opaque IDs, sanitized derivatives and released fields; human-only actions are enforced outside the agent capability. |
 | Control server ↔ public tunnel | Loopback control/preview API (never routed) | Internet / OpenTunnel | Only the separate per-job image listener and the one-shot OAuth callback (interactive connect only) are routed; no path, port or header turns a public request into a local/trusted one. |
 | Reverse proxy ↔ app (#51) | Loopback or Unix-socket proxy on the same machine, exact Host allowlist | Internet clients, spoofed `Host`/`X-Forwarded-*` | Forwarded host/proto/identity count only from a local peer (loopback TCP or Unix socket); they select context but are never authentication. |
-| Image listener ↔ host | Minimal child process holding only allowlisted in-memory JPEG bytes | Public URL holders, compromised tunnel path | No filesystem access, no secrets, no app logic, fixed method/ID allowlist, short enforced lifetime. |
+| Image listener ↔ host | Minimal child process holding only allowlisted in-memory JPEG bytes | Public URL holders, compromised tunnel path | No secrets or app logic, fixed method/ID allowlist, short enforced lifetime; filesystem confinement comes only from the OS sandbox where available - on Linux without bwrap the child runs as the operator user, unsandboxed (best effort, see below). |
 | Local app ↔ Meta API | Private host service with OAuth tokens | Public endpoints / untrusted API responses | Official endpoints only, validated responses, no tokens in URLs/logs/frontend/args, never trust a response without status/reconciliation. |
 | Eligibility plugin ↔ core | Trusted host plugin with versioned decision + reason | Agent, draft JSON, imported captions, image EXIF/text | Only decisions from the trusted checker count; agent-supplied `allowed=true` is ignored; classification is revalidated at every handoff. |
 
-The publish job and target pipelines always start the isolated image child; no
-production caller sets `sessionOptions`. `sessionOptions.inProcess: true` is an
-explicit test-only opt-in that keeps the listener in the parent process, never a
-deployment mode (#85).
+The publish job and target pipelines always request the image child; no
+production caller sets `sessionOptions`, and the test-only overrides are
+refused unless the node test runner context is present (`NODE_TEST_CONTEXT`) -
+a tripwire against accidental misuse, not a trust boundary. OS isolation is
+best effort: `sandbox-exec` on macOS, bubblewrap on Linux only when installed -
+without `bwrap` the child runs unsandboxed with a stderr warning (#69, #85).
+`sessionOptions.inProcess: true` keeps the listener in the parent process for
+tests, never as a deployment mode.
 
 ## Attacker stories and mitigations
 
