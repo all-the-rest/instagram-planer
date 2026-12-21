@@ -10,8 +10,9 @@ import { AppError } from "../src/core/errors.ts";
 import { runPublishTarget, type TargetPublishDeps } from "../src/publish/target-pipeline.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository, type DraftFormat, type PublishTargetPlatform } from "../src/store/repository.ts";
+import type { StartImageJobSessionOptions } from "../src/transport/image-session.ts";
 import { SimulatedTunnelProvider, type TunnelProvider } from "../src/transport/tunnel.ts";
-import { grantRights } from "./harness/fixtures.ts";
+import { fakeImageSession, grantRights } from "./harness/fixtures.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
 interface Call {
@@ -145,6 +146,8 @@ function deps(f: Fixture, graph: FakeGraph, overrides: Partial<TargetPublishDeps
     config: f.config,
     graphFor: () => graph,
     tunnelProvider: new SimulatedTunnelProvider(),
+    // Fast tests opt in explicitly; production (no sessionOptions) uses the child.
+    sessionOptions: { inProcess: true },
     now: () => new Date("2026-01-10T12:00:00Z"),
     sleep: async () => {},
     pollIntervalMs: 1,
@@ -155,6 +158,27 @@ function deps(f: Fixture, graph: FakeGraph, overrides: Partial<TargetPublishDeps
 }
 
 // ------------------------------------------------------------- Instagram
+
+test("without a session opt-in the target pipeline starts the isolated child", async () => {
+  const f = fixture();
+  try {
+    const graph = new FakeGraph();
+    const target = createTarget(f);
+    const seen: StartImageJobSessionOptions[] = [];
+    const done = await runPublishTarget(target.id, deps(f, graph, {
+      sessionOptions: undefined,
+      startSession: async (options) => {
+        seen.push(options);
+        return fakeImageSession(options);
+      },
+    }));
+    assert.equal(done.state, "published");
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.inProcess, false, "production default must use the sandboxed child");
+  } finally {
+    f.close();
+  }
+});
 
 test("instagram feed target publishes once and records the media id", async () => {
   const f = fixture();

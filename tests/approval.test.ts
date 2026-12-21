@@ -149,6 +149,7 @@ function deps(f: Fixture, graph: GraphClient): PublishDeps {
     config: f.config,
     graph,
     tunnelProvider: new SimulatedTunnelProvider(),
+    sessionOptions: { inProcess: true },
     igUserId: "ig-1",
     accountId: "acc",
     now: () => new Date("2026-01-10T12:00:00Z"),

@@ -28,6 +28,11 @@ GitHub Issues.
 | Local app ↔ Meta API | Private host service with OAuth tokens | Public endpoints / untrusted API responses | Official endpoints only, validated responses, no tokens in URLs/logs/frontend/args, never trust a response without status/reconciliation. |
 | Eligibility plugin ↔ core | Trusted host plugin with versioned decision + reason | Agent, draft JSON, imported captions, image EXIF/text | Only decisions from the trusted checker count; agent-supplied `allowed=true` is ignored; classification is revalidated at every handoff. |
 
+The publish job and target pipelines always start the isolated image child; no
+production caller sets `sessionOptions`. `sessionOptions.inProcess: true` is an
+explicit test-only opt-in that keeps the listener in the parent process, never a
+deployment mode (#85).
+
 ## Attacker stories and mitigations
 
 ### Someone who obtains an image URL from the tunnel
