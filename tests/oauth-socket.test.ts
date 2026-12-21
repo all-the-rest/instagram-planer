@@ -40,19 +40,43 @@ function socketRequest(
   });
 }
 
-/** Reject instead of hanging when a close never ends an open resource. */
-async function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolveTimeout, rejectTimeout) => {
-        timer = setTimeout(() => rejectTimeout(new Error(message)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
+/** One connect attempt; the probe is always destroyed. Result: errno code, "connected" or "timeout". */
+function tryConnect(socketPath: string): Promise<string> {
+  return new Promise((resolveProbe) => {
+    const probe = connect(socketPath);
+    let settled = false;
+    const finish = (result: string): void => {
+      if (settled) return;
+      settled = true;
+      probe.destroy();
+      resolveProbe(result);
+    };
+    probe.once("connect", () => finish("connected"));
+    probe.once("error", (error: NodeJS.ErrnoException) => finish(error.code ?? "error"));
+    probe.setTimeout(1_000, () => finish("timeout"));
+  });
+}
+
+/**
+ * A closed listener refuses new connections. The listening handle may close a
+ * tick after abort, so retry briefly; each attempt has its own timeout and the
+ * wait has a deadline - this never hangs and always destroys its probes.
+ */
+async function waitForRefusal(socketPath: string): Promise<string> {
+  const deadline = Date.now() + 2_000;
+  for (;;) {
+    const result = await tryConnect(socketPath);
+    if (result !== "connected" || Date.now() >= deadline) return result;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 25));
   }
+}
+
+function connectSocket(socketPath: string): Promise<Socket> {
+  return new Promise((resolveConnect, rejectConnect) => {
+    const socket = connect(socketPath);
+    socket.once("connect", () => resolveConnect(socket));
+    socket.once("error", rejectConnect);
+  });
 }
 
 test("the OAuth callback answers over a Unix socket (0660) and removes it on close", async () => {
@@ -178,32 +202,40 @@ test("close removes only the socket it bound, never a replacement file", async (
   }
 });
 
-test("abort closes the OAuth listener and restores a foreign file at a long path", async () => {
+test("abort closes the OAuth listener: a new connection is refused", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-oauth-close-"));
+  const socketPath = join(dir, "oauth.sock");
+  const controller = new AbortController();
+  let held: Socket | undefined;
+  try {
+    await startLoopbackCallback({ socketPath, state: "signal-state", timeoutMs: 2_000, signal: controller.signal });
+    // An idle client like a browser's keep-alive connection. It is not the
+    // proof: server.close() ends it only on some platforms (Linux differs),
+    // so the test must not wait for it - but it must not leak either.
+    held = await connectSocket(socketPath);
+    controller.abort();
+    const refusal = await waitForRefusal(socketPath);
+    assert.ok(
+      refusal === "ECONNREFUSED" || refusal === "ENOENT",
+      `the closed listener must refuse a new connection, got ${refusal}`,
+    );
+  } finally {
+    held?.destroy();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("close restores a foreign file at a long path", async () => {
   const { base, dir } = longSocketDir("igplan-oauth-long");
   const socketPath = join(dir, "oauth.sock");
   const controller = new AbortController();
   try {
-    await startLoopbackCallback({
-      socketPath,
-      state: "signal-state",
-      timeoutMs: 2_000,
-      signal: controller.signal,
-    });
-    // Hold an idle connection: server.close() ends it, which proves the
-    // listener really shut down - not merely that no exception was thrown.
-    const held = await new Promise<Socket>((resolveConnect, rejectConnect) => {
-      const socket = connect(socketPath);
-      socket.once("connect", () => resolveConnect(socket));
-      socket.once("error", rejectConnect);
-    });
-    const ended = new Promise<void>((resolveEnded) => held.once("close", () => resolveEnded()));
-    // The aside name only needs PATH_MAX on the close path: even next to the
-    // long directory the foreign file is moved aside and restored.
+    await startLoopbackCallback({ socketPath, state: "signal-state", timeoutMs: 2_000, signal: controller.signal });
+    // The aside name only needs PATH_MAX on the close path - it is never
+    // passed to connect() - so the rename works next to the long directory.
     unlinkSync(socketPath);
     writeFileSync(socketPath, "operator data");
     controller.abort();
-    await withTimeout(ended, 2_000, "the held connection stayed open");
-    held.destroy();
     assert.equal(readFileSync(socketPath, "utf8"), "operator data", "the foreign file is restored");
   } finally {
     rmSync(base, { recursive: true, force: true });

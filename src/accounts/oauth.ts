@@ -389,6 +389,11 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
         : undefined;
       try {
         server.close();
+        // close() does not end idle keep-alive connections on every platform
+        // (observed on Linux); such a client would keep the process alive
+        // after abort/timeout/finish. Only idle ones: a running response must
+        // still finish (closeAllConnections would cut it off).
+        server.closeIdleConnections?.();
       } finally {
         restoreSocketPath?.();
       }
