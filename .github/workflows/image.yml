@@ -32,6 +32,9 @@ permissions:
 
 env:
   IMAGE: ghcr.io/all-the-rest/instagram-planer
+  # The commit this run builds. In a workflow_run, github.sha is the current
+  # default-branch tip, not the commit CI tested.
+  BUILD_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
   image:
@@ -47,9 +50,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # In a workflow_run, github.sha is the current default-branch tip,
-          # not the commit CI tested.
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.ref }}
+          # Always the exact commit that is tagged below, never a branch tip.
+          ref: ${{ env.BUILD_SHA }}
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
@@ -59,23 +61,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # context: git takes ref/sha from the checkout instead of the event, so
-      # the sha tag, revision and version labels name the built commit.
-      # latest only from the CI-gated main run; sha-<full sha> always; semver
-      # for v* tags (v1.2.3 -> 1.2.3 and v1.2.3). flavor latest=false keeps
-      # metadata-action from adding latest to version tags automatically.
+      # Tags and labels come from the event and BUILD_SHA, not from the git
+      # checkout: it is detached and shallow, and metadata-action's
+      # `context: git` failed there ("Cannot find detached HEAD ref").
+      # sha-<full sha> always; semver from the event ref for v* tags (works
+      # detached); latest only from the CI-gated main run. sha is listed first
+      # so the version label is the sha on main, while semver's higher priority
+      # wins on release tags. flavor latest=false keeps metadata-action from
+      # adding latest to version tags automatically.
       - uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         id: meta
         with:
-          context: git
           images: ${{ env.IMAGE }}
           flavor: |
             latest=false
           tags: |
-            type=raw,value=latest,enable=${{ github.event_name == 'workflow_run' }}
-            type=sha,format=long
+            type=raw,value=sha-${{ env.BUILD_SHA }}
             type=semver,pattern={{version}}
             type=semver,pattern=v{{version}}
+            type=raw,value=latest,enable=${{ github.event_name == 'workflow_run' }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.BUILD_SHA }}
 
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
