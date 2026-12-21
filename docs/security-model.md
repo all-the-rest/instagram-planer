@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. Persistent agent/MCP tokens with revocation, throttling and per-call audit (#66) ship as well. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); the Linux image-child sandbox is best-effort bubblewrap with an explicit warning when bwrap is missing (#69, no runtime proof in this repository); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
+**Status:** Partly implemented — `serve` can listen on a Unix socket instead of TCP for a proxy in a bridge network (#86, socket permissions are the boundary); transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. Persistent agent/MCP tokens with revocation, throttling and per-call audit (#66) ship as well. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); the Linux image-child sandbox is best-effort bubblewrap with an explicit warning when bwrap is missing (#69, no runtime proof in this repository); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -23,7 +23,7 @@ GitHub Issues.
 | --- | --- | --- | --- |
 | Private host ↔ agent/OpenCode | Local host services, policy plugin, private UI/approval verifier, Keychain | Agent session, shell, browser automation, subprocesses | Agent sees only opaque IDs, sanitized derivatives and released fields; human-only actions are enforced outside the agent capability. |
 | Control server ↔ public tunnel | Loopback control/preview API (never routed) | Internet / OpenTunnel | Only the separate per-job image listener and the one-shot OAuth callback (interactive connect only) are routed; no path, port or header turns a public request into a local/trusted one. |
-| Reverse proxy ↔ app (#51) | Loopback proxy on the same machine, exact Host allowlist | Internet clients, spoofed `Host`/`X-Forwarded-*` | Forwarded host/proto/identity count only from a loopback peer; they select context but are never authentication. |
+| Reverse proxy ↔ app (#51) | Loopback or Unix-socket proxy on the same machine, exact Host allowlist | Internet clients, spoofed `Host`/`X-Forwarded-*` | Forwarded host/proto/identity count only from a local peer (loopback TCP or Unix socket); they select context but are never authentication. |
 | Image listener ↔ host | Minimal child process holding only allowlisted in-memory JPEG bytes | Public URL holders, compromised tunnel path | No filesystem access, no secrets, no app logic, fixed method/ID allowlist, short enforced lifetime. |
 | Local app ↔ Meta API | Private host service with OAuth tokens | Public endpoints / untrusted API responses | Official endpoints only, validated responses, no tokens in URLs/logs/frontend/args, never trust a response without status/reconciliation. |
 | Eligibility plugin ↔ core | Trusted host plugin with versioned decision + reason | Agent, draft JSON, imported captions, image EXIF/text | Only decisions from the trusted checker count; agent-supplied `allowed=true` is ignored; classification is revalidated at every handoff. |
@@ -69,9 +69,10 @@ GitHub Issues.
 - `Host` is matched against an exact allowlist and parsed as a bare authority
   (`host[:port]` or `[v6][:port]`). Userinfo, paths, fragments, whitespace or a
   malformed value are rejected with 421 - never normalized into a host.
-  `X-Forwarded-Host/Proto` and the identity header are read only when the TCP
-  peer is loopback; a request from any other address is rejected even with
-  perfect spoofed headers. The proxy must strip inbound `X-Forwarded-*` and
+  `X-Forwarded-Host/Proto` and the identity header are read only when the
+  peer is local - loopback TCP or a Unix socket (#86); a request from any
+  other address is rejected even with perfect spoofed headers. The proxy must
+  strip inbound `X-Forwarded-*` and
   identity headers: an identity header with more than one value is treated as
   no identity.
 - Forwarded values are context, not authentication: the app derives the
@@ -89,11 +90,27 @@ GitHub Issues.
 - Sessions expire (12 h absolute, 30 min idle), live in memory and are bounded
   (1000 total, 50 per identity; the least recently seen are evicted): a restart
   logs everyone out. There is no session persistence yet.
+- **Unix socket instead of TCP (#86):** with `serve --unix-socket <path>` (or
+  `IGPLAN_UNIX_SOCKET`) the listener is a Unix-domain socket. Such a peer has
+  no IP address and is treated as host-local, exactly like a loopback peer:
+  `--trust-proxy` is still required before any forwarded or identity header is
+  honoured, and the Host allowlist still applies. The boundary is the socket
+  file: **any process that can open it is inside** - the mode is `0660`
+  (owner/group only, created under umask `0077`), so the proxy user must share
+  the serving group, and the parent directory must be traversable for it.
+  Keep the directory at `0755` (or `0750` with a shared group), never
+  group-/world-writable: write access to the directory would let a process
+  replace the socket. There is no per-request authentication on the socket
+  itself; file permissions plus the proxy's forward auth are the control. On
+  start a stale socket (no listener) is replaced via an atomic rename after a
+  failed bind, while a live socket or a non-socket file is never deleted -
+  serve refuses to start. MCP `tools/call` forwards back through the same
+  socket, so the inner Agent API request stays local too.
 - Residual risks, documented rather than hidden: the proxy is trusted to
   assert identities (its compromise is out of scope here); any local process
-  can spoof forwarded headers because the listener is loopback (local
-  processes are already inside the operator boundary); TLS ends at the proxy.
-  Approval and publishing have no HTTP route at all.
+  can spoof forwarded headers because the listener is loopback or a local
+  socket (local processes are already inside the operator boundary); TLS ends
+  at the proxy. Approval and publishing have no HTTP route at all.
 
 ### Roles and audit trail (#53)
 
@@ -126,9 +143,10 @@ GitHub Issues.
 
 - `POST /mcp` is a transport adapter over the Agent API: it authenticates the
   same bearer capability token, filters `tools/list` by that token's
-  capabilities, and forwards each tool call to the loopback Agent API with the
-  same token. It adds no permission of its own and has no approval, publish,
-  scheduling, settings or source-expansion tool.
+  capabilities, and forwards each tool call with that token to the local Agent
+  API (the loopback port, or the same Unix socket the request arrived on). It
+  adds no permission of its own and has no approval, publish, scheduling,
+  settings or source-expansion tool.
 - **Token sources:** persistent opaque tokens in `agent_tokens` (migration
   V10) and the environment map `IGPLAN_AGENT_TOKEN[S]` (resolved first, kept
   for compatibility). A stored token is 32 random bytes behind a fixed prefix;
@@ -465,7 +483,7 @@ named issue for the stage that can prove it.
 | I5 | Yellow needs a human confirmation bound to draft revision and every yellow asset version. | `tests/policy.test.ts`, `tests/approval.test.ts`, `tests/publish.test.ts` |
 | I6 | A yellow post carries no person tags, handles or collaborators; conflicts stop instead of renaming. | `tests/policy.test.ts` |
 | I7 | The control/preview/agent API is never routed through OpenTunnel; only a separate per-job image listener and the one-shot OAuth callback (interactive connect, fixed path, exact Host allowlist, constant-time state) are. | #18 (transport tests), `tests/accounts.test.ts` |
-| I8 | `Host`, forwarding headers and loopback peer are never trusted as authentication. | `tests/server.test.ts` (Host check); #18 |
+| I8 | `Host`, forwarding headers and local peer are never trusted as authentication. | `tests/server.test.ts` (Host check), `tests/unix-socket.test.ts` (socket peer, trust only with `--trust-proxy`); #18 |
 | I9 | The image listener serves only registered opaque IDs, GET/HEAD, approved JPEG bytes, and dies with the job. | #18, `tests/approval.test.ts` (stop-all closes sessions) |
 | I10 | Tokens/secrets never appear in frontend, process arguments, chat, logs or Git. | #9 (OAuth tests + secret scan) |
 | I11 | The agent cannot create an executable approval; approval is bound to the exact revision/hashes/account/schedule. | `tests/approval.test.ts`, `tests/publish.test.ts` |

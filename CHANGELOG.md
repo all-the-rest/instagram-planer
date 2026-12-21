@@ -7,6 +7,16 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Unix socket for `serve` (#86)**: `serve --unix-socket <path>` (or
+  `IGPLAN_UNIX_SOCKET`) listens on a Unix-domain socket instead of TCP, for a
+  proxy such as Caddy in a bridge network that cannot reach host loopback. The
+  socket is created under umask `0077` with mode `0660`, so the proxy must
+  share the serving group; a stale socket from a crash is replaced, while a
+  live socket or a foreign non-socket file is never deleted (serve refuses to
+  start). A Unix-socket peer counts as host-local in the access model, exactly
+  like loopback - forwarded and identity headers still require `--trust-proxy`
+  and the Host allowlist. When a socket is configured, `--port`/`IGPLAN_PORT`
+  are ignored with a notice, and the Docker healthcheck probes the socket.
 - **Linux image-child sandbox (#69)**: on Linux the image child now runs under
   bubblewrap (`bwrap`, from `IGPLAN_BWRAP` or `PATH`) with new mount/PID/IPC/
   UTS namespaces, a read-only root, a tmpfs `/tmp`, a minimal `/dev`, no
@@ -237,6 +247,13 @@ All notable changes to this project are documented here. Format based on
 
 ### Fixed
 
+- **Empty environment values count as unset (#86)**: `IGPLAN_APP_ID`/
+  `IGPLAN_APP_SECRET` (and other optional serve values) treat an empty string
+  like an unset variable, so `IGPLAN_APP_ID=`/`IGPLAN_APP_SECRET=` from the
+  Docker env template no longer block startup. One real value and one empty
+  still fail as a half configuration (both-or-neither). The template
+  `ops/docker/.env.docker.example` comments out the optional Meta/login
+  variables instead of setting them empty and explains why.
 - **Token-store review follow-ups (#72)**: the encrypted file store refuses a
   master key that belongs to another user or is readable by group/others
   (constant error, never a path), and detects a key or directory that resolves

@@ -10,8 +10,10 @@
 # Build from the repository root:
 #   docker build -t instagram-planer:local .
 #
-# Run through ops/docker/docker-compose.yml. serve always binds 127.0.0.1;
-# reach the container over host networking (see docs/deployment.md).
+# Run through ops/docker/docker-compose.yml. serve binds 127.0.0.1 by default;
+# reach the container over host networking (see docs/deployment.md). With
+# IGPLAN_UNIX_SOCKET it listens on a Unix socket instead (for a proxy in a
+# bridge network) and the TCP port below is ignored.
 
 FROM node:24-bookworm-slim AS builder
 WORKDIR /app
@@ -53,13 +55,15 @@ USER 10001:10001
 # binds 127.0.0.1:8090 for its callback and would otherwise hit EADDRINUSE.
 EXPOSE 8091
 
-# /api/health answers on loopback without a session. In host-network mode this
-# is the same loopback the proxy and the operator reach. The port must be a
-# fixed positive number: with an OS-assigned port (unset/empty) or 0 this
-# process cannot know where serve listens, so the check fails instead of
-# probing the wrong port.
+# /api/health answers on loopback or the Unix socket without a session. In
+# host-network mode the TCP check is the same loopback the proxy and the
+# operator reach. The port must be a fixed positive number: with an
+# OS-assigned port (unset/empty) or 0 this process cannot know where serve
+# listens, so the check fails instead of probing the wrong port. When
+# IGPLAN_UNIX_SOCKET is set the check probes the socket (fetch cannot) and
+# ignores the port, exactly like serve.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-  CMD node -e "const p=Number(process.env.IGPLAN_PORT); if(!Number.isInteger(p)||p<=0||p>65535) process.exit(1); fetch('http://127.0.0.1:'+p+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node -e "const s=process.env.IGPLAN_UNIX_SOCKET; if(s){const r=require('node:http').request({socketPath:s,path:'/api/health',headers:{host:'127.0.0.1'}},res=>{res.resume();process.exit(res.statusCode===200?0:1)}); r.on('error',()=>process.exit(1)); r.end()} else {const p=Number(process.env.IGPLAN_PORT); if(!Number.isInteger(p)||p<=0||p>65535) process.exit(1); fetch('http://127.0.0.1:'+p+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))}"
 
 ENTRYPOINT ["node", "src/cli.ts"]
 # /data is the bind mount from ops/docker/docker-compose.yml.
