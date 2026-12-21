@@ -18,6 +18,21 @@ async function cli(args: string[], env: Record<string, string> = {}): Promise<{ 
   }
 }
 
+async function stopServe(child: ReturnType<typeof spawn>): Promise<void> {
+  child.kill("SIGTERM");
+  await new Promise<void>((resolveExit) => {
+    if (child.exitCode !== null) {
+      resolveExit();
+      return;
+    }
+    const timer = setTimeout(resolveExit, 5_000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolveExit();
+    });
+  });
+}
+
 async function startServe(args: string[], env: Record<string, string>): Promise<{ url: string; stop: () => Promise<void> }> {
   const child = spawn(process.execPath, ["src/cli.ts", "serve", ...args], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -49,22 +64,85 @@ async function startServe(args: string[], env: Record<string, string>): Promise<
     child.kill("SIGTERM");
     throw error;
   }
-  const stop = async (): Promise<void> => {
-    child.kill("SIGTERM");
-    await new Promise<void>((resolveExit) => {
-      if (child.exitCode !== null) {
-        resolveExit();
-        return;
-      }
-      const timer = setTimeout(resolveExit, 5_000);
-      child.once("exit", () => {
+  return { url, stop: () => stopServe(child) };
+}
+
+/** Start serve and collect stdout until `until` matches (for startup notices). */
+async function serveUntil(
+  args: string[],
+  env: Record<string, string>,
+  until: RegExp,
+): Promise<{ stdout: string; stop: () => Promise<void> }> {
+  const child = spawn(process.execPath, ["src/cli.ts", "serve", ...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, ...env },
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString();
+  });
+  let stdout = "";
+  try {
+    await new Promise<void>((resolveOut, reject) => {
+      const timer = setTimeout(() => reject(new Error(`serve did not print ${until}: ${stderr}`)), 10_000);
+      child.stdout.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString();
+        if (until.test(stdout)) {
+          clearTimeout(timer);
+          resolveOut();
+        }
+      });
+      child.once("exit", (code) => {
         clearTimeout(timer);
-        resolveExit();
+        reject(new Error(`serve exited early (${code}): ${stderr}`));
       });
     });
-  };
-  return { url, stop };
+  } catch (error) {
+    child.kill("SIGTERM");
+    throw error;
+  }
+  return { stdout, stop: () => stopServe(child) };
 }
+
+test("serve wires the OAuth callback socket and derives the public redirect", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-serve-oauth-socket-"));
+  const callbackSocket = join(dir, "oauth.sock");
+  try {
+    const served = await serveUntil(
+      [
+        "--data-dir", join(dir, "data-a"),
+        "--unix-socket", join(dir, "serve-a.sock"),
+        "--public-host", "planner.reisinger.pictures",
+      ],
+      {
+        IGPLAN_APP_ID: "123456",
+        IGPLAN_APP_SECRET: "test-secret",
+        IGPLAN_OAUTH_CALLBACK_SOCKET: callbackSocket,
+      },
+      /OAuth callback socket:/u,
+    );
+    try {
+      // One exact public host becomes the HTTPS redirect the callback accepts.
+      assert.ok(served.stdout.includes(
+        `OAuth callback socket: ${callbackSocket} (redirect: https://planner.reisinger.pictures/callback)`,
+      ), served.stdout);
+    } finally {
+      await served.stop();
+    }
+
+    // Several public hosts are ambiguous: fail closed instead of picking one.
+    const ambiguous = await cli(["serve", "--data-dir", join(dir, "data-b"),
+      "--unix-socket", join(dir, "serve-b.sock"), "--public-host", "a.example,b.example"], {
+      IGPLAN_APP_ID: "123456",
+      IGPLAN_APP_SECRET: "test-secret",
+      IGPLAN_OAUTH_CALLBACK_SOCKET: callbackSocket,
+    });
+    assert.equal(ambiguous.code, 2);
+    assert.match(ambiguous.stderr, /several public hosts requires IGPLAN_OAUTH_REDIRECT_URI/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("serve treats empty IGPLAN_APP_ID/SECRET as unset, but keeps the both-or-neither rule", async () => {
   const dir = mkdtempSync(join(tmpdir(), "igplan-serve-oauth-env-"));

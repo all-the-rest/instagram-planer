@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { request, type IncomingMessage } from "node:http";
 import { connect, createServer as createNetServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -218,6 +218,24 @@ test("a non-socket file at the socket path is never deleted", async () => {
       () => startAppServer({ config: resolveConfig({ dataDir: join(dir, "data"), create: true }), unixSocket: socketPath }),
       /not a socket/u,
     );
+    assert.equal(readFileSync(socketPath, "utf8"), "operator data");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("serve close keeps a foreign file that replaced its socket", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-unix-replaced-"));
+  const socketPath = join(dir, "igplan.sock");
+  try {
+    const running = await startAppServer({
+      config: resolveConfig({ dataDir: join(dir, "data"), create: true }),
+      unixSocket: socketPath,
+    });
+    // libuv unlinks the bound path on close; the foreign file must survive.
+    unlinkSync(socketPath);
+    writeFileSync(socketPath, "operator data");
+    await running.close();
     assert.equal(readFileSync(socketPath, "utf8"), "operator data");
   } finally {
     rmSync(dir, { recursive: true, force: true });

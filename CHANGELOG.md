@@ -7,6 +7,17 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **OAuth callback over a Unix socket (#88)**: the interactive Meta login
+  callback (`startLoopbackCallback`) can listen on a Unix-domain socket instead
+  of TCP `127.0.0.1:8090` - via `IGPLAN_OAUTH_CALLBACK_SOCKET` for `serve` or
+  `accounts connect --callback-socket <path>`. The socket follows the serve
+  rules (umask `0077`, mode `0660`, only a verified-dead stale socket is
+  replaced, close removes only the bound inode), so a Caddy in a bridge
+  network can forward `/callback` to it. The redirect URI stays the registered
+  public HTTPS URI; with one `IGPLAN_PUBLIC_HOSTS` entry and no explicit
+  `IGPLAN_OAUTH_REDIRECT_URI`, serve derives `https://<host>/callback`, and the
+  callback Host allowlist stays exactly that redirect host. `--callback-socket`
+  requires `--redirect-uri` and is incompatible with `--tunnel`.
 - **Unix socket for `serve` (#86)**: `serve --unix-socket <path>` (or
   `IGPLAN_UNIX_SOCKET`) listens on a Unix-domain socket instead of TCP, for a
   proxy such as Caddy in a bridge network that cannot reach host loopback. The
