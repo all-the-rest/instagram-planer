@@ -10,7 +10,7 @@ import { GRAPH_API_BASE } from "./core/meta.ts";
 import { DEFAULT_TIMEZONE, scheduleWarnings } from "./core/time.ts";
 import { startAppServer, UNIX_SOCKET_MODE } from "./app/server.ts";
 import type { AgentToken } from "./app/routes.ts";
-import type { AccessOptions } from "./app/access.ts";
+import { normalizeHost, type AccessOptions } from "./app/access.ts";
 import { parseRoleMap } from "./app/roles.ts";
 import type { AccountOAuthSettings } from "./app/oauth-flow.ts";
 import { HttpGraphClient } from "./archive/meta-graph.ts";
@@ -168,7 +168,8 @@ Options
                          (requires the start_tunnel consent; port 8090)
     --redirect-uri <url> Exact redirect URI already registered at Meta
                          (HTTPS unless loopback; starts no tunnel;
-                         incompatible with --tunnel)
+                         incompatible with --tunnel; also
+                         IGPLAN_OAUTH_REDIRECT_URI)
     --callback-socket <path>
                          Listen for the OAuth callback on a Unix socket instead
                          of loopback TCP (requires --redirect-uri; also
@@ -182,6 +183,10 @@ serve flags
                         (also IGPLAN_UNIX_SOCKET); the socket is 0660 and
                         the proxy must share the serving group. --port/
                         IGPLAN_PORT are then ignored (not an error)
+  --callback-socket <path>
+                        OAuth callback on a Unix socket instead of TCP 8090
+                        (also IGPLAN_OAUTH_CALLBACK_SOCKET; a redirect URI
+                        is still required or derived from --public-host)
   --port <n>           Fixed loopback port 1-65535 (default: OS-assigned;
                         also IGPLAN_PORT). serve never binds a non-loopback
                         address, so this is the port a container or proxy
@@ -437,14 +442,18 @@ function agentTokensFromEnv(): Map<string, AgentToken> {
  * serve environment and only passed along as a value; it is never printed.
  * Missing app id/secret keeps the UI login disabled instead of failing.
  *
- * With IGPLAN_OAUTH_CALLBACK_SOCKET (#88) the callback listens on a Unix
- * socket instead of TCP 8090. The browser still needs a public HTTPS redirect:
- * IGPLAN_OAUTH_REDIRECT_URI wins, otherwise exactly one configured public host
- * gives https://<host>/callback; several or none are a usage error. The
- * callback Host allowlist is derived from that one redirect host - never from
- * the whole public host list.
+ * The `--callback-socket` flag (or IGPLAN_OAUTH_CALLBACK_SOCKET, #88) makes the
+ * callback listen on a Unix socket instead of TCP 8090. The browser still
+ * needs a public HTTPS redirect: IGPLAN_OAUTH_REDIRECT_URI wins, otherwise
+ * exactly one configured public host gives https://<host>/callback; several or
+ * none are a usage error. The public host is normalized exactly like the
+ * access layer normalizes the incoming Host. The callback Host allowlist is
+ * derived from that one redirect host - never from the whole public host list.
  */
-function oauthSettingsFromEnv(publicHosts: readonly string[] = []): AccountOAuthSettings | undefined {
+function oauthSettingsFromEnv(
+  publicHosts: readonly string[] = [],
+  callbackSocketFlag?: string,
+): AccountOAuthSettings | undefined {
   // Empty values count as unset (#86): a template line `IGPLAN_APP_ID=` must
   // not turn into "half configured". One real value and one empty still fails
   // - the pair stays both-or-neither.
@@ -472,7 +481,9 @@ function oauthSettingsFromEnv(publicHosts: readonly string[] = []): AccountOAuth
   const igUserId = loginMethod === "unified_login"
     ? parseIgUserId(envValue("IGPLAN_IG_USER_ID"))
     : undefined;
-  const callbackSocket = envValue("IGPLAN_OAUTH_CALLBACK_SOCKET");
+  const callbackSocket = callbackSocketFlag ?? envValue("IGPLAN_OAUTH_CALLBACK_SOCKET");
+  // Name the source that actually configured the socket in usage errors.
+  const callbackSocketSource = callbackSocketFlag !== undefined ? "--callback-socket" : "IGPLAN_OAUTH_CALLBACK_SOCKET";
   const redirectRaw = process.env["IGPLAN_OAUTH_REDIRECT_URI"];
   let redirectUri = redirectRaw === undefined || redirectRaw === ""
     ? undefined
@@ -481,8 +492,13 @@ function oauthSettingsFromEnv(publicHosts: readonly string[] = []): AccountOAuth
     // The browser cannot open a socket: keep a real HTTP(S) redirect. One
     // exact public host is unambiguous; several (or none) would silently pick
     // or guess one.
-    const single = publicHosts.length === 1 ? publicHosts[0] : undefined;
-    if (single !== undefined) {
+    const rawSingle = publicHosts.length === 1 ? publicHosts[0] : undefined;
+    // The same normalization as the access layer (lowercase, no root dot, no
+    // userinfo/path): the derived URI's host is the callback's exact Host
+    // allowlist, so "planner.example." must become "planner.example" - the
+    // browser sends the normalized form and would otherwise get a 421.
+    const single = rawSingle === undefined ? undefined : normalizeHost(rawSingle);
+    if (single !== undefined && single !== "") {
       // A loopback public host (local proxy) must stay plain HTTP: the
       // callback listener has no TLS, and connectAccount rejects https
       // loopback redirects.
@@ -490,10 +506,10 @@ function oauthSettingsFromEnv(publicHosts: readonly string[] = []): AccountOAuth
       redirectUri = assertRedirectUri(`${scheme}://${single}/callback`, true).toString();
     } else if (publicHosts.length > 1) {
       throw new AppError(ERROR_CODES.usage,
-        "IGPLAN_OAUTH_CALLBACK_SOCKET with several public hosts requires IGPLAN_OAUTH_REDIRECT_URI");
+        `${callbackSocketSource} with several public hosts requires IGPLAN_OAUTH_REDIRECT_URI`);
     } else {
       throw new AppError(ERROR_CODES.usage,
-        "IGPLAN_OAUTH_CALLBACK_SOCKET requires IGPLAN_OAUTH_REDIRECT_URI or IGPLAN_PUBLIC_HOSTS");
+        `${callbackSocketSource} requires IGPLAN_OAUTH_REDIRECT_URI or IGPLAN_PUBLIC_HOSTS`);
     }
   }
   return {
@@ -618,7 +634,11 @@ async function main(argv: string[]): Promise<number> {
       const access = proxyAccessFromArgs(args);
       // The public host(s) are already known here: with a callback socket and
       // no explicit redirect, exactly one of them becomes the HTTPS redirect.
-      const oauth = oauthSettingsFromEnv(access?.publicHosts ?? []);
+      // --callback-socket mirrors IGPLAN_OAUTH_CALLBACK_SOCKET (flag wins).
+      const oauth = oauthSettingsFromEnv(
+        access?.publicHosts ?? [],
+        optionalStringFlag(args, "callback-socket"),
+      );
       // An empty environment value means "not set", like IGPLAN_TOKEN_KEY_FILE;
       // otherwise a shell default of "" would turn into a usage error.
       const uploadMaxEnv = process.env["IGPLAN_UPLOAD_MAX_BYTES"];
@@ -1106,7 +1126,7 @@ async function main(argv: string[]): Promise<number> {
           // loopback callback cannot be registered. Either the operator gives
           // the exact registered URI, or we expose the loopback callback over a
           // stable OpenTunnel route and print the URL to register.
-          const explicitRedirect = optionalStringFlag(args, "redirect-uri");
+          const explicitRedirect = optionalStringFlag(args, "redirect-uri") ?? envValue("IGPLAN_OAUTH_REDIRECT_URI");
           const useTunnel = args.flags.get("tunnel") === true;
           if (explicitRedirect !== undefined && useTunnel) {
             throw new AppError(ERROR_CODES.usage, "--redirect-uri and --tunnel are mutually exclusive");

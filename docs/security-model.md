@@ -106,7 +106,14 @@ deployment mode (#85).
   Keep the directory at `0755` (or `0750` with a shared group), never
   group-/world-writable: write access to the directory would let a process
   replace the socket. There is no per-request authentication on the socket
-  itself; file permissions plus the proxy's forward auth are the control. On
+  itself; file permissions plus the proxy's forward auth are the control. The
+  mode is set with `chmod(2)` by path - a socket inode cannot be opened for a
+  no-follow `fchmod` - and the path is verified (socket, dev/ino) before and
+  after, so the directory rule above is what bounds the remaining swap window.
+  The temporary `0077` umask is process-global: it covers the whole
+  asynchronous bind (the UI login binds during normal request handling) and is
+  serialized between binds, so unrelated files created by this process during
+  that window get the stricter mode - fail-safe, never looser. On
   start a stale socket (no listener) is replaced via an atomic rename after a
   failed bind, while a live socket or a non-socket file is never deleted -
   serve refuses to start. MCP `tools/call` forwards back through the same
@@ -117,7 +124,8 @@ deployment mode (#85).
   rules as the serve socket: umask `0077`, mode `0660`, a stale socket is
   replaced only when proven dead, a live socket or non-socket file is refused,
   and close removes only the bound inode (a foreign file that replaced the
-  path is restored, never deleted). The socket is the boundary: any process
+  path is restored when possible; if the path cannot be preserved the listener
+  close still wins and libuv unlinks it). The socket is the boundary: any process
   that can open it is host-local. The browser/phone never opens it - Meta
   redirects to the registered public HTTPS URI and the proxy forwards
   `/callback`. The callback keeps its exact-path check, its Host allowlist
@@ -184,7 +192,13 @@ deployment mode (#85).
   minutes block that address for 5 minutes. The source check runs before the
   credential lookup, so a blocked source receives the same `429` for valid and
   invalid tokens. The source is the TCP peer (normalized, never a forwarded
-  header). Both maps evict their oldest entry, so a flood cannot grow memory.
+  header). Over a Unix socket there is no peer address, so every socket client
+  shares the `unknown` source bucket: one client with invalid credentials can
+  lock out all socket clients for the block window. That over-throttling is
+  deliberate - the transport exposes no per-client identity and the source
+  check must stay before the credential lookup; authenticated clients are
+  still separated by the per-token limit. Both maps evict their oldest entry,
+  so a flood cannot grow memory.
   A restart clears the counters - this is abuse control, not authorization.
 - **Audit:** every `tools/call` appends exactly one `audit_events` row
   (allowed/denied/failed) with the acting token id, tool name, required

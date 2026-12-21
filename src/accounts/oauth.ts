@@ -12,7 +12,7 @@ import { isIP, type AddressInfo } from "node:net";
 import {
   bindUnixSocket,
   errorMessage,
-  preserveUnixSocketPath,
+  preserveUnixSocketPathBestEffort,
   secureUnixSocket,
   type UnixSocketIdentity,
 } from "../app/unix-socket.ts";
@@ -380,10 +380,12 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
     }
     if (server.listening) {
       // Only the socket this process bound is removed; a foreign file that
-      // replaced the path is restored after libuv unlinked it (same dev/ino
-      // rule as serve).
+      // replaced the path is restored after libuv unlinked it when possible
+      // (same dev/ino rule as serve). Best effort: this also runs from finish/
+      // timer/abort handlers, where a throw would become an uncaught
+      // exception; if preservation fails the listener close still wins.
       const restoreSocketPath = socketPath !== undefined && socketIdentity !== undefined
-        ? preserveUnixSocketPath(socketPath, socketIdentity)
+        ? preserveUnixSocketPathBestEffort(socketPath, socketIdentity)
         : undefined;
       try {
         server.close();
@@ -408,13 +410,25 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
       // bindUnixSocket can fail after the listener started (a vanished path);
       // never leave it running without its socket.
       if (server.listening) server.close();
-      throw error;
+      // The UI shows AppError messages as-is. Without this wrapper it showed
+      // the generic "details in the server log" although nothing was logged.
+      // The cause is a local fs/net error (path, EADDRINUSE, EACCES) - never a
+      // token or authorization code.
+      throw new AppError(
+        ERROR_CODES.unavailable,
+        `OAuth callback socket ${socketPath} could not be bound: ${errorMessage(error)}. ` +
+        "Check that the directory exists and is writable for the server user, and that no other process listens on it.",
+      );
     }
     try {
       secureUnixSocket(socketPath, socketIdentity);
     } catch (error) {
       close();
-      throw new Error(`cannot set Unix socket mode: ${errorMessage(error)}`);
+      // secureUnixSocket reports an actionable AppError: keep it so the UI
+      // shows the reason instead of a generic failure.
+      throw error instanceof AppError
+        ? error
+        : new AppError(ERROR_CODES.unavailable, `cannot set Unix socket mode: ${errorMessage(error)}`);
     }
   }
   const redirectUri = socketPath === undefined

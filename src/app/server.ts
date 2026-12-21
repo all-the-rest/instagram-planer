@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { bindUnixSocket, errorMessage, preserveUnixSocketPath, secureUnixSocket } from "./unix-socket.ts";
+import { bindUnixSocket, errorMessage, preserveUnixSocketPathBestEffort, secureUnixSocket } from "./unix-socket.ts";
+import { AppError } from "../core/errors.ts";
 import type { AppConfig } from "../core/config.ts";
 import type { GraphClient } from "../archive/meta-graph.ts";
 import type { Repository } from "../store/repository.ts";
@@ -310,9 +311,11 @@ export async function startAppServer(options: AppServerOptions): Promise<Running
   // error path must close the listener AND remove the socket we just created.
   const listenClose = running.close;
   running.close = async () => {
-    // A foreign file that replaced the socket path must survive the close:
-    // libuv unlinks the bound path regardless of its current inode.
-    const restoreSocketPath = preserveUnixSocketPath(unixSocket, created);
+    // A foreign file that replaced the socket path should survive the close:
+    // libuv unlinks the bound path regardless of its current inode. Best
+    // effort - a failed rename/lstat must never keep the listener open, and
+    // then the close wins and libuv unlinks the path.
+    const restoreSocketPath = preserveUnixSocketPathBestEffort(unixSocket, created);
     try {
       await listenClose();
     } finally {
@@ -325,6 +328,8 @@ export async function startAppServer(options: AppServerOptions): Promise<Running
     // Never keep serving with the temporary umask mode when the operator asked
     // for the documented group-accessible socket.
     await running.close();
+    // secureUnixSocket throws an actionable AppError; keep it for the CLI.
+    if (error instanceof AppError) throw error;
     throw new Error(`cannot set Unix socket mode: ${errorMessage(error)}`);
   }
   running.url = `unix:${unixSocket}`;
