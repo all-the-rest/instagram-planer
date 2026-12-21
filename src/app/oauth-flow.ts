@@ -35,6 +35,11 @@ export interface AccountOAuthSettings {
   loginMethod: LoginMethod;
   /** Facebook Login for Business configuration (unified_login only). */
   configId?: string;
+  /**
+   * Explicit Meta IG user id for the identity lookup (#90): a Unified Login
+   * user token can read it even when no assigned account is listed.
+   */
+  igUserId?: string;
   /** Exact redirect URI registered at Meta (loopback or HTTPS tunnel). */
   redirectUri?: string;
   /** Fixed callback port; defaults to the redirect URI's port or 8090. */
@@ -212,7 +217,10 @@ export class AccountOAuthFlow {
     // advertise 8090 for a public redirect).
     const port = settings.callbackSocket === undefined ? callbackPortFor(settings) : undefined;
     const deps: OAuthDeps = {
-      fetchIdentity: createGraphIdentityFetcher({ loginMethod: settings.loginMethod }),
+      fetchIdentity: createGraphIdentityFetcher({
+        loginMethod: settings.loginMethod,
+        ...(settings.igUserId === undefined ? {} : { igUserId: settings.igUserId }),
+      }),
       ...extra,
       ...(port === undefined ? {} : { port }),
       ...(settings.callbackSocket === undefined ? {} : { socketPath: settings.callbackSocket }),

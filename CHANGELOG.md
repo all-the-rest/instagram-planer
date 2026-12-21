@@ -258,6 +258,15 @@ All notable changes to this project are documented here. Format based on
 
 ### Fixed
 
+- **Unified Login identity for user tokens (#90)**: `accounts connect` no
+  longer insists on exactly one assigned Instagram account. `--ig-user-id
+  <id>` (default `IGPLAN_IG_USER_ID`, the flag wins; digits only) reads the
+  identity directly from `/{id}?fields=id,username` with the token in the
+  Authorization header, rejects a returned id that differs from the requested
+  one and a missing username, and records `accountType: null`. Without it the
+  assigned-accounts lookup keeps its exactly-one rule but names the count
+  (0/multiple) and points at the new option. serve's UI login passes
+  `IGPLAN_IG_USER_ID` through the same path.
 - **Empty environment values count as unset (#86)**: `IGPLAN_APP_ID`/
   `IGPLAN_APP_SECRET` (and other optional serve values) treat an empty string
   like an unset variable, so `IGPLAN_APP_ID=`/`IGPLAN_APP_SECRET=` from the

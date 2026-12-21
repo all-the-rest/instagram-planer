@@ -166,6 +166,14 @@ socket: Meta redirects to the registered public HTTPS URI and Caddy forwards
 - `IGPLAN_OAUTH_CALLBACK_SOCKET=/run/igplan/oauth-callback.sock` (same shared
   directory as the serve socket; the CLI equivalent for a one-off connect is
   `accounts connect --callback-socket <path> --redirect-uri <url>`).
+- `IGPLAN_IG_USER_ID=<numeric id>` when the Unified Login user token sees no
+  assigned Instagram account (`/me/assigned_instagram_accounts` stays empty
+  even though `/{id}` is readable): the identity lookup then reads exactly
+  that id (`/{id}?fields=id,username`, token in the Authorization header).
+  The same value is the default for `accounts connect --ig-user-id <id>` and
+  remains the Graph target for sync and jobs. If even `/{id}` is not readable,
+  the Instagram account or its Page is not shared with the app in the Meta
+  dashboard - fix that asset access first.
 - The callback socket is created the same way as the serve socket: umask
   `0077`, mode `0660`, only a verified-dead stale socket is replaced; a live
   socket or non-socket file stops the start. Caddy needs the same shared group
@@ -311,7 +319,8 @@ the Mac installation untouched until the VPS is verified.
    - **Token key** (`IGPLAN_TOKEN_KEY_FILE` empty: the default Keychain token
      store). There is no key file and no Keychain export, so skip the `cp`.
      The encrypted token files in the backup stay unreadable on the VPS;
-     reconnect the account there (`accounts connect`).
+     reconnect the account there (`accounts connect`, with `--ig-user-id`
+     when Unified Login lists no assigned account).
    - **Approval key** (`keys/approval.keychain` exists: opt-in
      `IGPLAN_APPROVAL_KEYCHAIN=1`). The private key lives only in the login
      Keychain, never in the backup. On the VPS the file signer sees the

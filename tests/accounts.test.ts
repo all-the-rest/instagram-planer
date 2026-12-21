@@ -225,11 +225,64 @@ test("unified identity comes from exactly one assigned Instagram account", async
   assert.equal(identity.accountType, null);
   assert.match(urls[0] ?? "", /\/v21\.0\/me\/assigned_instagram_accounts\?fields=id(%2C|,)username/u);
 
-  const none = createGraphIdentityFetcher({
+  const forData = (data: unknown[]) => createGraphIdentityFetcher({
     loginMethod: "unified_login",
-    fetchFn: async () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+    fetchFn: async () => new Response(JSON.stringify({ data }), { status: 200 }),
   });
-  await assert.rejects(none("synthetic-token"), /exactly one assigned Instagram account/u);
+  for (const [data, count] of [
+    [[], 0],
+    [[{ id: "178414", username: "a" }, { id: "178415", username: "b" }], 2],
+  ] as const) {
+    await assert.rejects(
+      forData([...data])("synthetic-token"),
+      new RegExp(`exactly one assigned Instagram account, got ${count}.*--ig-user-id.*IGPLAN_IG_USER_ID`, "u"),
+    );
+  }
+});
+
+test("an explicit IG user id is read directly and must match exactly", async () => {
+  const calls: RequestInit[] = [];
+  const urls: string[] = [];
+  const fetcher = createGraphIdentityFetcher({
+    loginMethod: "unified_login",
+    igUserId: "17841405677319202",
+    baseUrl: "https://graph.example/v21.0",
+    fetchFn: async (input, init) => {
+      urls.push(input instanceof URL ? input.toString() : String(input));
+      calls.push(init ?? {});
+      return new Response(JSON.stringify({ id: "17841405677319202", username: "reisinger.pictures" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  const identity = await fetcher("synthetic-token");
+  assert.deepEqual(identity, {
+    externalAccountId: "17841405677319202",
+    username: "reisinger.pictures",
+    accountType: null,
+  });
+  const url = new URL(urls[0] ?? "");
+  assert.equal(url.pathname, "/v21.0/17841405677319202");
+  assert.equal(url.searchParams.get("fields"), "id,username");
+  // The token stays in the Authorization header, never in the URL.
+  assert.equal(urls[0]?.includes("synthetic-token"), false);
+  assert.equal(new Headers(calls[0]?.headers).get("authorization"), "Bearer synthetic-token");
+
+  const withResponse = (body: unknown) => createGraphIdentityFetcher({
+    loginMethod: "unified_login",
+    igUserId: "17841405677319202",
+    fetchFn: async () => new Response(JSON.stringify(body), { status: 200 }),
+  });
+  await assert.rejects(withResponse({ id: "999", username: "someone" })("synthetic-token"),
+    /returned id does not match the requested IG user id/u);
+  await assert.rejects(withResponse({ id: "17841405677319202", username: "" })("synthetic-token"),
+    /missing username for IG user id/u);
+  // The id is a path segment: only digits are accepted, never a path or host.
+  assert.throws(() => createGraphIdentityFetcher({ loginMethod: "unified_login", igUserId: "../me" }),
+    /numeric Meta IG user id/u);
+  assert.throws(() => createGraphIdentityFetcher({ loginMethod: "unified_login", igUserId: "" }),
+    /numeric Meta IG user id/u);
 });
 
 test("connect passes the config id to the authorize URL", async () => {
@@ -1414,6 +1467,47 @@ test("CLI accounts connect fails closed on malformed or conflicting redirect fla
     const zero = await cli([...base, "--tunnel", "--port", "0"], env);
     assert.equal(zero.code, 2, zero.stderr);
     assert.match(zero.stderr, /fixed --port/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CLI accounts connect takes --ig-user-id over the IGPLAN_IG_USER_ID default", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-accounts-ig-user-"));
+  const env = { ...process.env, IGPLAN_ALLOW_MEMORY_TOKENS: "1", IGPLAN_TEST_SECRET: "test-secret" };
+  const base = [
+    "accounts", "connect", "--data-dir", join(dir, "data"), "--token-store", "memory",
+    "--app-id", "app-1", "--app-secret-env", "IGPLAN_TEST_SECRET", "--yes",
+  ];
+  try {
+    // Env default: the value is validated even without the flag.
+    const fromEnv = await cli(base, { ...env, IGPLAN_IG_USER_ID: "not-a-number" });
+    assert.equal(fromEnv.code, 2, fromEnv.stderr);
+    assert.match(fromEnv.stderr, /IGPLAN_IG_USER_ID must be a numeric Meta IG user id/u);
+
+    // A valid env default is accepted without the flag.
+    const envDefault = await cli([...base, "--redirect-uri", "not-a-url"],
+      { ...env, IGPLAN_IG_USER_ID: "17841405677319202" });
+    assert.equal(envDefault.code, 3, envDefault.stderr);
+    assert.match(envDefault.stderr, /redirectUri must be an absolute http\(s\) URL/u);
+
+    // The flag wins over the env value: the invalid env is never read.
+    const flagWins = await cli(
+      [...base, "--ig-user-id", "17841405677319202", "--redirect-uri", "not-a-url"],
+      { ...env, IGPLAN_IG_USER_ID: "not-a-number" },
+    );
+    assert.equal(flagWins.code, 3, flagWins.stderr);
+    assert.match(flagWins.stderr, /redirectUri must be an absolute http\(s\) URL/u);
+
+    // A malformed flag is refused even with a valid env default.
+    const badFlag = await cli([...base, "--ig-user-id", "abc"],
+      { ...env, IGPLAN_IG_USER_ID: "17841405677319202" });
+    assert.equal(badFlag.code, 2, badFlag.stderr);
+    assert.match(badFlag.stderr, /IGPLAN_IG_USER_ID must be a numeric Meta IG user id/u);
+
+    const bareFlag = await cli([...base, "--ig-user-id"], env);
+    assert.equal(bareFlag.code, 2, bareFlag.stderr);
+    assert.match(bareFlag.stderr, /--ig-user-id requires a value/u);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

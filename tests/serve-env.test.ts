@@ -144,6 +144,33 @@ test("serve wires the OAuth callback socket and derives the public redirect", as
   }
 });
 
+test("serve validates IGPLAN_IG_USER_ID for the UI login and passes it through", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-serve-ig-user-"));
+  try {
+    const invalid = await cli(["serve", "--data-dir", join(dir, "data-a")], {
+      IGPLAN_APP_ID: "123456",
+      IGPLAN_APP_SECRET: "test-secret",
+      IGPLAN_IG_USER_ID: "not-a-number",
+    });
+    assert.equal(invalid.code, 2);
+    assert.match(invalid.stderr, /IGPLAN_IG_USER_ID must be a numeric Meta IG user id/u);
+
+    // A numeric id is accepted (the login flow uses it for the identity lookup).
+    const served = await startServe(["--data-dir", join(dir, "data-b")], {
+      IGPLAN_APP_ID: "123456",
+      IGPLAN_APP_SECRET: "test-secret",
+      IGPLAN_IG_USER_ID: "17841405677319202",
+    });
+    try {
+      assert.equal((await fetch(`${served.url}/api/health`)).status, 200);
+    } finally {
+      await served.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("serve treats empty IGPLAN_APP_ID/SECRET as unset, but keeps the both-or-neither rule", async () => {
   const dir = mkdtempSync(join(tmpdir(), "igplan-serve-oauth-env-"));
   try {

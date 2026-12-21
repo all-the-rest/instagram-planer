@@ -81,22 +81,38 @@ export interface Identity {
 /**
  * Identity lookup through the Graph API with the token in the Authorization
  * header (never in a URL). Injectable in tests; no network in account tests.
+ *
+ * An explicit `igUserId` is read directly (`/{id}?fields=id,username`): a
+ * Unified Login user token can read that account even when
+ * `me/assigned_instagram_accounts` returns nothing (#90). Without it the
+ * discovery path applies.
  */
 export function createGraphIdentityFetcher(options: {
   loginMethod: LoginMethod;
+  /** Explicit Meta IG user id; digits only. */
+  igUserId?: string;
   baseUrl?: string;
   fetchFn?: typeof fetch;
 }): (accessToken: string) => Promise<Identity> {
   const baseUrl = options.baseUrl ?? GRAPH_API_BASE;
   const fetchFn = options.fetchFn ?? fetch;
+  const requestedId = options.igUserId;
+  // The id becomes a URL path segment: digits only, so it can never add a
+  // path, query or another host (the CLI validates the same way).
+  if (requestedId !== undefined && !/^[0-9]+$/u.test(requestedId)) {
+    throw new AppError(ERROR_CODES.validation, "igUserId must be a numeric Meta IG user id");
+  }
   return async (accessToken: string): Promise<Identity> => {
     const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
-    // Unified Login issues a system-user token: /me is the system user, the
+    // Unified Login without an explicit id: /me is the user/system user, the
     // Instagram accounts it can act for are listed as assigned accounts.
     const unified = options.loginMethod === "unified_login";
     // Relative to the base path so a version segment (/v25.0) is preserved.
-    const url = new URL(unified ? "me/assigned_instagram_accounts" : "me", base);
-    url.searchParams.set("fields", unified ? "id,username" : "user_id,username,account_type");
+    const url = new URL(requestedId ?? (unified ? "me/assigned_instagram_accounts" : "me"), base);
+    url.searchParams.set(
+      "fields",
+      requestedId !== undefined || unified ? "id,username" : "user_id,username,account_type",
+    );
     let response: Response;
     try {
       response = await fetchFn(url, {
@@ -118,11 +134,30 @@ export function createGraphIdentityFetcher(options: {
     if (body === null || typeof body !== "object" || Array.isArray(body)) {
       throw new AppError(ERROR_CODES.unavailable, "identity lookup failed: no JSON object");
     }
+    if (requestedId !== undefined) {
+      const record = body as Record<string, unknown>;
+      const id = record["id"];
+      const username = record["username"];
+      // The URL already names the account: never accept a different one.
+      if (typeof id !== "string" || id !== requestedId) {
+        throw new AppError(ERROR_CODES.unavailable,
+          `identity lookup failed: returned id does not match the requested IG user id ${requestedId}`);
+      }
+      if (typeof username !== "string" || username === "") {
+        throw new AppError(ERROR_CODES.unavailable,
+          `identity lookup failed: missing username for IG user id ${requestedId}`);
+      }
+      return { externalAccountId: id, username, accountType: null };
+    }
     if (unified) {
       const data = (body as Record<string, unknown>)["data"];
-      if (!Array.isArray(data) || data.length !== 1) {
+      if (!Array.isArray(data)) {
+        throw new AppError(ERROR_CODES.unavailable, "identity lookup failed: missing assigned accounts list");
+      }
+      if (data.length !== 1) {
         throw new AppError(ERROR_CODES.unavailable,
-          "identity lookup failed: expected exactly one assigned Instagram account");
+          `identity lookup failed: expected exactly one assigned Instagram account, got ${data.length}; ` +
+          "pass --ig-user-id <id> or set IGPLAN_IG_USER_ID to choose one explicitly");
       }
       const entry = data[0];
       if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {

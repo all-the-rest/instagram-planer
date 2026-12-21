@@ -156,6 +156,8 @@ Options
                         Read the app secret from this environment variable; never from argv
     --config-id <id>    Facebook Login for Business configuration id
                         (unified_login only; replaces the scope list)
+    --ig-user-id <id>   Explicit Meta IG user id for the OAuth identity lookup
+                        (digits only; also IGPLAN_IG_USER_ID, the flag wins)
     --no-browser        Print the authorize URL and wait on the loopback callback
     --port <n>           Fixed loopback callback port (default: OS-assigned;
                          8090 for --tunnel or a public --redirect-uri;
@@ -225,7 +227,9 @@ serve environment (values are operator secrets, never logged)
                            redirect URI stays the public HTTPS URL
   IGPLAN_OAUTH_CONFIG_ID   Facebook Login for Business configuration id
                            (unified_login only)
-  IGPLAN_IG_USER_ID        Meta IG user id; enable sync with the next variable
+  IGPLAN_IG_USER_ID        Meta IG user id (digits only): explicit account for
+                           the OAuth identity lookup and the Graph target for
+                           sync/jobs (the latter also needs the next variable)
   IGPLAN_META_ACCESS_TOKEN Meta Graph access token (jobs also need
                            IGPLAN_IG_USER_ID; Page targets do not)
   IGPLAN_ACCOUNT_ID        Account id for sync (default "default")
@@ -314,6 +318,23 @@ function optionalStringFlag(args: ParsedArgs, name: string): string | undefined 
 function envValue(name: string): string | undefined {
   const value = process.env[name];
   return value === undefined || value === "" ? undefined : value;
+}
+
+/**
+ * Explicit Meta IG user id, digits only. It becomes a Graph URL path segment,
+ * so anything else (a path, query or host) is refused instead of normalized.
+ */
+function parseIgUserId(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  if (!/^[0-9]+$/u.test(raw)) {
+    throw new AppError(ERROR_CODES.usage, "--ig-user-id/IGPLAN_IG_USER_ID must be a numeric Meta IG user id");
+  }
+  return raw;
+}
+
+/** `--ig-user-id` wins over the `IGPLAN_IG_USER_ID` default. */
+function igUserIdOption(args: ParsedArgs): string | undefined {
+  return parseIgUserId(optionalStringFlag(args, "ig-user-id") ?? envValue("IGPLAN_IG_USER_ID"));
 }
 
 /**
@@ -438,6 +459,9 @@ function oauthSettingsFromEnv(publicHosts: readonly string[] = []): AccountOAuth
     throw new AppError(ERROR_CODES.usage,
       "IGPLAN_OAUTH_CONFIG_ID is only supported with IGPLAN_OAUTH_LOGIN_METHOD=unified_login");
   }
+  // Explicit account for the identity lookup (#90): a Unified Login user token
+  // often sees no assigned account, but can read the IG user id directly.
+  const igUserId = parseIgUserId(envValue("IGPLAN_IG_USER_ID"));
   const callbackSocket = envValue("IGPLAN_OAUTH_CALLBACK_SOCKET");
   const redirectRaw = process.env["IGPLAN_OAUTH_REDIRECT_URI"];
   let redirectUri = redirectRaw === undefined || redirectRaw === ""
@@ -467,6 +491,7 @@ function oauthSettingsFromEnv(publicHosts: readonly string[] = []): AccountOAuth
     appSecret,
     loginMethod,
     ...(configId === undefined || configId === "" ? {} : { configId }),
+    ...(igUserId === undefined ? {} : { igUserId }),
     ...(redirectUri === undefined ? {} : { redirectUri }),
     ...(callbackSocket === undefined ? {} : { callbackSocket }),
   };
@@ -1046,6 +1071,7 @@ async function main(argv: string[]): Promise<number> {
             throw new AppError(ERROR_CODES.usage,
               "--config-id is only supported with --login-method unified_login");
           }
+          const igUserId = igUserIdOption(args);
           const browserOpened = args.flags.get("no-browser") !== true;
           // Meta enforces HTTPS redirect URIs for newer apps, so a plain
           // loopback callback cannot be registered. Either the operator gives
@@ -1134,7 +1160,10 @@ async function main(argv: string[]): Promise<number> {
               loginMethod,
               ...(configId === undefined ? {} : { configId }),
               oauthDeps: {
-                fetchIdentity: createGraphIdentityFetcher({ loginMethod }),
+                fetchIdentity: createGraphIdentityFetcher({
+                  loginMethod,
+                  ...(igUserId === undefined ? {} : { igUserId }),
+                }),
                 ...(callbackPort === undefined ? {} : { port: callbackPort }),
                 ...(callbackSocket === undefined ? {} : { socketPath: callbackSocket }),
                 ...(explicitRedirect === undefined ? {} : { redirectUri: explicitRedirect }),
