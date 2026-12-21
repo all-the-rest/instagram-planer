@@ -11,6 +11,8 @@ import { INFRA } from "./ui-script-infra.ts";
 import { VIEWS } from "./ui-script-views.ts";
 import { DRAFTS } from "./ui-script-drafts.ts";
 import { PROPOSALS } from "./ui-script-proposals.ts";
+import { PROFILE } from "./ui-script-profile.ts";
+import { PROFILE_GRID } from "./ui-script-profile-grid.ts";
 import { EVENTS } from "./ui-script-events.ts";
 
-export const CLIENT_SCRIPT = [CORE, RENDER, DECISIONS, ARCHIVE, INFRA, VIEWS, DRAFTS, PROPOSALS, EVENTS].join("\n");
+export const CLIENT_SCRIPT = [CORE, RENDER, DECISIONS, ARCHIVE, INFRA, VIEWS, DRAFTS, PROPOSALS, PROFILE, PROFILE_GRID, EVENTS].join("\n");

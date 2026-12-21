@@ -74,6 +74,7 @@ export class FakeMetaGraph implements GraphClient {
   private readonly postFailures = new Map<string, () => Error>();
   private readonly tokenFailures = new Map<TokenOperation, () => Error>();
   private readonly details = new Map<string, Record<string, unknown>>();
+  private readonly nodeRoutes = new Map<string, Record<string, unknown>>();
   private readonly children = new Map<string, string[]>();
 
   private statusCodes: string[] = [];
@@ -87,6 +88,16 @@ export class FakeMetaGraph implements GraphClient {
 
   onGet(path: string, handler: GetHandler): this {
     this.getRoutes.set(path, handler);
+    return this;
+  }
+
+  /**
+   * A single-node answer: Meta returns a flat object for `GET /{id}`.
+   * Registered separately from `onGet` so a test cannot accidentally hide the
+   * list-vs-node shape difference behind the `{ data: [...] }` wrapper.
+   */
+  onNode(path: string, record: Record<string, unknown>): this {
+    this.nodeRoutes.set(path, record);
     return this;
   }
 
@@ -199,7 +210,6 @@ export class FakeMetaGraph implements GraphClient {
       const failure = this.tokenFailure("permissions");
       if (failure) throw failure;
     }
-
     const handler = this.getRoutes.get(path);
     if (handler) {
       const result = await handler({ method: "get", path, params, form: {} });
@@ -224,6 +234,20 @@ export class FakeMetaGraph implements GraphClient {
     const detail = this.details.get(path);
     if (detail !== undefined) return { data: [detail] };
     return { data: [] };
+  }
+
+  /**
+   * Node reads answer a flat object, exactly like Meta's `GET /{id}`. Only
+   * routes registered with `onNode` (or `setDetails`) exist; anything else is
+   * an unexpected read and fails loudly instead of returning an empty list.
+   */
+  async getNode(path: string, params: Record<string, string> = {}): Promise<Record<string, unknown>> {
+    this.calls.push({ method: "get", path, params, form: {} });
+    const injected = this.getFailures.get(path);
+    if (injected) throw injected();
+    const node = this.nodeRoutes.get(path) ?? this.details.get(path);
+    if (node === undefined) throw new Error(`unexpected node read: ${path}`);
+    return { ...node };
   }
 
   async post(path: string, form: Record<string, string>): Promise<Record<string, unknown>> {

@@ -142,6 +142,9 @@ class NoCallGraph implements GraphClient {
   async get(_path: string, _params?: Record<string, string>): Promise<GraphPage> {
     return this.fail();
   }
+  async getNode(_path: string): Promise<Record<string, unknown>> {
+    return this.fail();
+  }
   async post(_path: string, _form: Record<string, string>): Promise<Record<string, unknown>> {
     return this.fail();
   }

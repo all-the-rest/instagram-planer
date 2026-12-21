@@ -23,6 +23,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export interface GraphClient {
   get(path: string, params?: Record<string, string>): Promise<GraphPage>;
   /**
+   * Single-node read (`GET /{id}`). Meta answers a node with a flat JSON
+   * object, not the `{ data: [...] }` list envelope, so this must not go
+   * through `get()`.
+   */
+  getNode(path: string, params?: Record<string, string>): Promise<Record<string, unknown>>;
+  /**
    * Form-encoded POST. Callers supply only the path and API form fields; the
    * access token stays in the Authorization header and is never placed in a
    * URL, query string or form field.
@@ -60,6 +66,21 @@ export class HttpGraphClient implements GraphClient {
   }
 
   async get(path: string, params: Record<string, string> = {}): Promise<GraphPage> {
+    const body = await this.fetchJson(path, params);
+    if (!isRecord(body) || !Array.isArray(body["data"])) {
+      throw new AppError(ERROR_CODES.unavailable, "graph response without data array");
+    }
+    return body as unknown as GraphPage;
+  }
+
+  async getNode(path: string, params: Record<string, string> = {}): Promise<Record<string, unknown>> {
+    const body = await this.fetchJson(path, params);
+    if (!isRecord(body)) throw new AppError(ERROR_CODES.unavailable, "graph response without JSON object");
+    return body;
+  }
+
+  /** One authenticated JSON read; the token never leaves the header. */
+  private async fetchJson(path: string, params: Record<string, string>): Promise<unknown> {
     const url = this.urlFor(path);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
     let response: Response;
@@ -75,9 +96,11 @@ export class HttpGraphClient implements GraphClient {
     if (!response.ok) {
       throw new AppError(ERROR_CODES.unavailable, `graph request failed: HTTP ${response.status}`);
     }
-    const body = (await response.json()) as GraphPage;
-    if (!Array.isArray(body.data)) throw new AppError(ERROR_CODES.unavailable, "graph response without data array");
-    return body;
+    try {
+      return await response.json();
+    } catch {
+      throw new AppError(ERROR_CODES.unavailable, "graph response was not JSON");
+    }
   }
 
   async post(path: string, form: Record<string, string>): Promise<Record<string, unknown>> {

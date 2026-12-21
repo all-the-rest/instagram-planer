@@ -620,9 +620,10 @@ test("ambiguous local schedule time is rejected instead of picking a candidate",
 test("account avatar route exposes only the public url, caches it and degrades on failure", async () => {
   const calls: { path: string; params: Record<string, string> }[] = [];
   const graph: GraphClient = {
-    async get(path, params = {}) {
+    async get() { throw new Error("unexpected list read"); },
+    async getNode(path, params = {}) {
       calls.push({ path, params });
-      return { data: [{ profile_picture_url: "https://cdn.example/ig/pic.jpg", username: "studio" }] };
+      return { profile_picture_url: "https://cdn.example/ig/pic.jpg", username: "studio" };
     },
     async post() { throw new Error("unexpected post"); },
   };
@@ -639,7 +640,8 @@ test("account avatar route exposes only the public url, caches it and degrades o
   }, { graph, igUserId: "ig-avatar-ok", accountId: "acc" });
 
   const failing: GraphClient = {
-    async get() { throw new Error("token expired"); },
+    async get() { throw new Error("unexpected list read"); },
+    async getNode() { throw new Error("token expired"); },
     async post() { throw new Error("unexpected post"); },
   };
   await withServer(async ({ url, repo }) => {

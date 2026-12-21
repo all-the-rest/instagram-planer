@@ -96,7 +96,7 @@ export const EVENTS = `
     state.zoom = 100;
     state.fitFor = null;
     if (state.view !== "drafts") switchView("drafts");
-    $("#hero").classList.add("hidden");
+    $("#hero").classList.add("hidden"); hideProfileSection();
     $("#gallery-section").classList.add("hidden-way");
     $("#draft-editor").classList.remove("hidden");
     await loadOperator();
@@ -115,7 +115,7 @@ export const EVENTS = `
     state.sheetOpen = false;
     $("#approval-sheet").classList.add("hidden");
     $("#draft-editor").classList.add("hidden");
-    $("#gallery-section").classList.remove("hidden-way");
+    $("#gallery-section").classList.remove("hidden-way"); showProfileSection();
     renderGallery();
     renderActionBar();
     renderAccountChip();
@@ -220,8 +220,8 @@ export const EVENTS = `
     openSheet();
   }
 
-  async function loadOperator() {
-    if (state.operatorLoaded) return;
+  async function loadOperator(force) {
+    if (state.operatorLoaded && !force) return;
     try {
       state.operator = await api("/api/v1/operator");
       const recovered = state.operatorError;

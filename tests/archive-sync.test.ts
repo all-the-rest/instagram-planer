@@ -69,6 +69,9 @@ function fakeGraph(options: FakeOptions = {}): GraphClient {
       if (path === "/ig-1/stories") return stories;
       throw new Error(`unexpected path ${path}`);
     },
+    async getNode(path) {
+      throw new Error(`unexpected node read ${path}`);
+    },
     async post() {
       // Read-only archive sync never posts; publishing has its own fake graph.
       throw new Error("unexpected post");
@@ -171,6 +174,15 @@ test("http graph client sends the token as header, never in the URL, and never l
     assert.equal(error.message.includes("graph.example"), false);
     return true;
   });
+});
+
+test("http graph client reads a node as a flat object, never through the list envelope", async () => {
+  const flat = { id: "123", media_url: "https://cdn.example/x.jpg" };
+  const fetchFn = (async () => new Response(JSON.stringify(flat), { status: 200 })) as typeof fetch;
+  const client = new HttpGraphClient("https://graph.example/v1/", "secret-token", fetchFn);
+  assert.deepEqual(await client.getNode("/123", { fields: "media_url" }), flat);
+  // The list read keeps its strict `{ data: [...] }` contract.
+  await assert.rejects(client.get("/123"), /without data array/u);
 });
 
 test("http graph client posts form fields with the token in the header only", async () => {

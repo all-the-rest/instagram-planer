@@ -74,6 +74,7 @@ export const RENDER = `
         '</span></button>';
     }).join("");
     $("#gallery-count").textContent = state.drafts.length + (state.drafts.length === 1 ? " Entwurf" : " Entwürfe");
+    renderProfile();
   }
 
   function renderConflict() {

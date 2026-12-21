@@ -14,7 +14,9 @@ import { computeCoverage, type CoverageDefinition } from "../archive/coverage.ts
 import { generateIdeas, ideaArticlesFromArchive, loadIdeaDecisions } from "../archive/ideas.ts";
 import { runMatching } from "../archive/matching.ts";
 import { syncInstagram } from "../archive/sync.ts";
+import { cachedMedia } from "../archive/media-cache.ts";
 import type { GraphClient } from "../archive/meta-graph.ts";
+import { loadBestTimes, unavailableBestTimes } from "./insights.ts";
 import { disconnectAccount } from "../accounts/service.ts";
 import type { TokenStore } from "../accounts/token-store.ts";
 import {
@@ -889,6 +891,48 @@ const routes: Route[] = [
       sendJson(res, 200, summary);
     },
   },
+  {
+    // On-demand thumbnail of one already published archive media item. The
+    // bytes are fetched from Instagram's CDN once and cached under the private
+    // data directory (#102); the browser only ever sees this local route.
+    method: "GET",
+    pattern: /^\/api\/v1\/archive\/media\/([^/]+)\/thumbnail$/,
+    handler: async ({ res, api, url }) => {
+      const mediaId = url.pathname.split("/")[5] as string;
+      if (!api.repo.getMedia(mediaId)) throw new AppError(ERROR_CODES.notFound, "media not found");
+      if (!api.graph) throw new AppError(ERROR_CODES.unavailable, "no Meta Graph credentials configured");
+      const cached = await cachedMedia({ config: api.config, graph: api.graph }, mediaId);
+      if (cached === null) throw new AppError(ERROR_CODES.notFound, "thumbnail not available");
+      let bytes: Buffer;
+      try {
+        bytes = readFileSync(cached.path);
+      } catch {
+        // The cache file may have been evicted between resolve and read.
+        throw new AppError(ERROR_CODES.notFound, "thumbnail not available");
+      }
+      res.writeHead(200, {
+        "content-type": cached.contentType,
+        "content-length": bytes.length,
+        "cache-control": "private, max-age=3600",
+        "x-content-type-options": "nosniff",
+      });
+      res.end(bytes);
+    },
+  },
+  {
+    // Best posting hours from online_followers (#102, phase C). Read-only and
+    // honest: without a Graph connection or the permission the answer is
+    // available:false with a reason code, never invented times.
+    method: "GET",
+    pattern: /^\/api\/v1\/insights\/best-times$/,
+    handler: async ({ res, api }) => {
+      if (!api.graph || !api.igUserId) {
+        sendJson(res, 200, unavailableBestTimes("not_configured"));
+        return;
+      }
+      sendJson(res, 200, await loadBestTimes({ graph: api.graph, igUserId: api.igUserId }));
+    },
+  },
 
   // ------------------------------------------------------- draft proposals
   // Agent-prepared base content (#55). A proposal is not a draft: the agent
@@ -1075,14 +1119,14 @@ const routes: Route[] = [
       }
       let avatarUrl: string | null = null;
       try {
-        const page = await api.graph.get("/" + encodeURIComponent(externalId), {
+        // A node read answers a flat object, not the { data: [...] } envelope.
+        const node = await api.graph.getNode("/" + encodeURIComponent(externalId), {
           fields: "profile_picture_url,picture,username",
         });
-        const first = page.data[0] ?? {};
         // Instagram exposes profile_picture_url; a Page exposes picture,
         // sometimes nested as { data: { url } }.
-        const picture = first["picture"];
-        const raw = first["profile_picture_url"] ??
+        const picture = node["picture"];
+        const raw = node["profile_picture_url"] ??
           (typeof picture === "string" ? picture : (picture as { data?: { url?: unknown } } | undefined)?.data?.url);
         // Only a plain https URL reaches the page; never a token or a data blob.
         if (typeof raw === "string" && /^https:\/\//i.test(raw)) avatarUrl = raw;

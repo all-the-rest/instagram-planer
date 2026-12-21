@@ -23,6 +23,10 @@ class FakeGraph implements GraphClient {
     return { data: [{}] };
   }
 
+  async getNode(path: string): Promise<Record<string, unknown>> {
+    throw new Error(`unexpected node read: ${path}`);
+  }
+
   async post(path: string): Promise<Record<string, unknown>> {
     this.calls.push({ method: "post", path });
     return {};
