@@ -60,7 +60,14 @@ const run = promisify(execFile);
 
 async function cli(args: string[], env: NodeJS.ProcessEnv = process.env): Promise<{ code: number; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await run(process.execPath, ["src/cli.ts", ...args], { env });
+    // Hermetic: an operator-exported IGPLAN_OAUTH_REDIRECT_URI must not become
+    // the --redirect-uri default under test. Callers that set it explicitly (a
+    // different value) still win; an inherited value is dropped.
+    const merged = { ...env };
+    if (merged.IGPLAN_OAUTH_REDIRECT_URI === process.env.IGPLAN_OAUTH_REDIRECT_URI) {
+      merged.IGPLAN_OAUTH_REDIRECT_URI = "";
+    }
+    const { stdout, stderr } = await run(process.execPath, ["src/cli.ts", ...args], { env: merged });
     return { code: 0, stdout, stderr };
   } catch (error) {
     const e = error as { code?: number; stdout?: string; stderr?: string };
@@ -1459,6 +1466,23 @@ test("CLI accounts connect fails closed on malformed or conflicting redirect fla
     const both = await cli([...base, "--redirect-uri", "https://tunnel.example.org/callback", "--tunnel"], env);
     assert.equal(both.code, 2, both.stderr);
     assert.match(both.stderr, /mutually exclusive/u);
+
+    // IGPLAN_OAUTH_REDIRECT_URI is the default for --redirect-uri: the same
+    // conflict applies without the flag.
+    const envRedirect = await cli([...base, "--tunnel"], {
+      ...env,
+      IGPLAN_OAUTH_REDIRECT_URI: "https://tunnel.example.org/callback",
+    });
+    assert.equal(envRedirect.code, 2, envRedirect.stderr);
+    assert.match(envRedirect.stderr, /mutually exclusive/u);
+
+    // The flag wins over the environment default.
+    const flagWins = await cli(
+      [...base, "--redirect-uri", "http://127.0.0.1:45678/callback", "--port", "8090"],
+      { ...env, IGPLAN_OAUTH_REDIRECT_URI: "not-a-url" },
+    );
+    assert.equal(flagWins.code, 2, flagWins.stderr);
+    assert.match(flagWins.stderr, /does not match the redirect URI port/u);
 
     const mismatch = await cli([...base, "--redirect-uri", "http://127.0.0.1:45678/callback", "--port", "8090"], env);
     assert.equal(mismatch.code, 2, mismatch.stderr);

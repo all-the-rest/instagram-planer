@@ -12,6 +12,7 @@ import { chmodSync, lstatSync, renameSync, unlinkSync } from "node:fs";
 import type { Server } from "node:http";
 import { connect } from "node:net";
 import { basename, dirname, join } from "node:path";
+import { AppError, ERROR_CODES } from "../core/errors.ts";
 
 /** Mode of the created Unix socket: owner + group only, never others. */
 export const UNIX_SOCKET_MODE = 0o660;
@@ -74,16 +75,31 @@ function listenUnix(server: Server, path: string): Promise<void> {
 }
 
 /**
- * Temporary name next to the socket for the atomic rename. It must stay
- * within the platform's Unix-socket path limit (104 bytes on macOS, 108 on
- * Linux), which the original socket path already satisfies - so the name is
- * built from the same directory with a bounded stem instead of appending.
+ * Usable sockaddr_un budget for a socket path (macOS allows 104 bytes, Linux
+ * 108; 100 keeps it portable). Only paths handed to bind()/connect() must stay
+ * under it.
  */
-function stalePathFor(path: string): string {
+const SOCKET_ADDRESS_BUDGET = 100;
+
+/** PATH_MAX for plain path calls (rename/lstat) - not a sockaddr_un. */
+const PATH_MAX_BUDGET = process.platform === "darwin" ? 1024 : 4096;
+
+/** NAME_MAX of common filesystems: one path component is at most this long. */
+const NAME_MAX_BUDGET = 255;
+
+/**
+ * Temporary name next to the socket for the atomic rename. `pathBudget` is the
+ * maximum length of the result: the stale-probe path must remain a valid
+ * sockaddr_un because it is passed to connect() (the kernel rejects longer
+ * socket paths), while the close-path preservation only renames and restores,
+ * so PATH_MAX is its only limit. The directory is never shortened - the stem
+ * is truncated instead.
+ */
+function stalePathFor(path: string, pathBudget: number): string {
   const dir = dirname(path);
   const suffix = `.stale-${process.pid.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-  const room = 100 - dir.length - 1 - suffix.length;
-  if (room < 1) throw new Error(`cannot move the stale socket aside, path too long: ${path}`);
+  const room = Math.min(pathBudget - dir.length - 1 - suffix.length, NAME_MAX_BUDGET - suffix.length);
+  if (room < 1) throw new Error(`cannot move the socket aside, path too long: ${path}`);
   return join(dir, `${basename(path).slice(0, room)}${suffix}`);
 }
 
@@ -114,7 +130,9 @@ async function clearStaleUnixSocket(path: string): Promise<void> {
   if (await unixSocketIsLive(path)) {
     throw new Error(`Unix socket is already in use: ${path}`);
   }
-  const aside = stalePathFor(path);
+  // The moved socket is probed with connect() below, so the aside path must
+  // still fit into sockaddr_un (a plain rename would allow PATH_MAX).
+  const aside = stalePathFor(path, SOCKET_ADDRESS_BUDGET);
   renameSync(path, aside);
   // The random name cannot be bound by anyone else, so checks on it are
   // race-free. Restore the file whenever it turns out not to be the dead
@@ -140,6 +158,13 @@ async function clearStaleUnixSocket(path: string): Promise<void> {
  * windows are serialized: with two concurrent binds one would otherwise
  * restore the old umask while the other is still binding, leaving its socket
  * briefly world-accessible.
+ *
+ * The window cannot be narrowed to the bind(2) call itself: umask is per
+ * process, not per thread, and the bind happens inside the asynchronous
+ * listen. It therefore also covers unrelated file creation that runs in this
+ * process while a bind is pending (the UI login binds during normal request
+ * handling). That is fail-safe - such files get the stricter 0077 mode, never
+ * a looser one - and only lasts for the bind. See docs/security-model.md.
  */
 let umaskQueue: Promise<void> = Promise.resolve();
 async function withSocketUmask<T>(run: () => Promise<T>): Promise<T> {
@@ -200,20 +225,54 @@ export async function bindUnixSocket(server: Server, path: string): Promise<Unix
   return { dev: stats.dev, ino: stats.ino };
 }
 
+/** Setup failure after the bind: sanitized, actionable, never a secret. */
+function socketSetupError(path: string, detail: string): AppError {
+  return new AppError(
+    ERROR_CODES.unavailable,
+    `cannot secure Unix socket ${path}: ${detail}; check the socket directory (owner-writable, not group/world-writable)`,
+  );
+}
+
 /**
  * Set the documented 0660 mode and verify the path still names the socket that
  * was bound. lstat, never stat: a directory writer must not be able to swap
  * the socket for a symlink and make us chmod its target (e.g. a token key).
+ * Failures are AppErrors: the UI shows their message instead of the generic
+ * "details in the server log" (nothing is logged there).
  */
 export function secureUnixSocket(path: string, identity: UnixSocketIdentity): void {
-  const before = lstatSync(path);
-  if (!before.isSocket()) throw new Error(`socket path is no longer a socket: ${path}`);
-  chmodSync(path, UNIX_SOCKET_MODE);
-  // chmod(2) follows symlinks; verify the path still names the inode we bound
-  // so a swap during chmod is detected instead of silently served.
-  const after = lstatSync(path);
+  let before: ReturnType<typeof lstatSync>;
+  try {
+    before = lstatSync(path);
+  } catch (error) {
+    throw socketSetupError(path, errorMessage(error));
+  }
+  if (!before.isSocket()) throw socketSetupError(path, "the path is no longer a socket");
+  // Verify the inode BEFORE touching the mode: a swapped-in socket (or a
+  // symlink, which lstat reports as such) must never be chmodded.
+  if (before.dev !== identity.dev || before.ino !== identity.ino) {
+    throw socketSetupError(path, "the path changed before setting its mode");
+  }
+  // chmod(2) follows symlinks and is the only portable way to change a
+  // socket's mode: a socket inode cannot be opened (EOPNOTSUPP on macOS,
+  // ENXIO on Linux), so there is no O_NOFOLLOW descriptor to fchmod, and Node
+  // exposes no public descriptor of the listener (fchmod on its internal fd is
+  // EINVAL on macOS). The non-writable parent directory
+  // (docs/security-model.md) is what bounds the remaining window; the
+  // post-check detects a swap during the chmod instead of silently serving it.
+  try {
+    chmodSync(path, UNIX_SOCKET_MODE);
+  } catch (error) {
+    throw socketSetupError(path, errorMessage(error));
+  }
+  let after: ReturnType<typeof lstatSync>;
+  try {
+    after = lstatSync(path);
+  } catch (error) {
+    throw socketSetupError(path, errorMessage(error));
+  }
   if (!after.isSocket() || after.dev !== identity.dev || after.ino !== identity.ino) {
-    throw new Error(`socket path changed while setting its mode: ${path}`);
+    throw socketSetupError(path, "the path changed while setting its mode");
   }
 }
 
@@ -224,6 +283,11 @@ export function secureUnixSocket(path: string, identity: UnixSocketIdentity): vo
  * is removed here when it is our own socket, or moved aside when it is foreign.
  * Returns the restore step; call it after `server.close()` (libuv unlinks
  * synchronously inside close).
+ *
+ * This is best effort: if lstat/rename fails the error is thrown (callers on a
+ * close path use preserveUnixSocketPathBestEffort) and the listener close still
+ * wins - libuv then unlinks the foreign path. The aside name only has to fit
+ * PATH_MAX: unlike the stale-probe path it is never passed to connect().
  */
 export function preserveUnixSocketPath(path: string, identity: UnixSocketIdentity): () => void {
   let aside: string | undefined;
@@ -232,7 +296,7 @@ export function preserveUnixSocketPath(path: string, identity: UnixSocketIdentit
     if (current.isSocket() && current.dev === identity.dev && current.ino === identity.ino) {
       unlinkSync(path);
     } else {
-      aside = stalePathFor(path);
+      aside = stalePathFor(path, PATH_MAX_BUDGET);
       renameSync(path, aside);
     }
   } catch (error) {
@@ -247,4 +311,23 @@ export function preserveUnixSocketPath(path: string, identity: UnixSocketIdentit
       // random name instead of deleting it.
     }
   };
+}
+
+/**
+ * Close-path wrapper around preserveUnixSocketPath: preserving the path is
+ * best effort and must never keep the listener open or escape a finish/timer/
+ * abort handler. The socket path is not a secret, so the reason goes to
+ * stderr instead of vanishing. If preservation fails, the listener still
+ * closes and libuv unlinks the path - the close wins over the foreign file.
+ */
+export function preserveUnixSocketPathBestEffort(
+  path: string,
+  identity: UnixSocketIdentity,
+): () => void {
+  try {
+    return preserveUnixSocketPath(path, identity);
+  } catch (error) {
+    process.stderr.write(`warning: cannot preserve Unix socket path ${path}: ${errorMessage(error)}\n`);
+    return () => undefined;
+  }
 }

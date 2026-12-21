@@ -1,6 +1,17 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { request, type IncomingMessage } from "node:http";
 import { connect, createServer as createNetServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,9 +19,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { resolveRequestAccess } from "../src/app/access.ts";
 import { startAppServer } from "../src/app/server.ts";
+import { secureUnixSocket } from "../src/app/unix-socket.ts";
 import { resolveConfig } from "../src/core/config.ts";
+import { AppError } from "../src/core/errors.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
+import { longSocketDir } from "./helpers/socket-dir.ts";
 
 function socketRequest(
   socketPath: string,
@@ -237,6 +251,103 @@ test("serve close keeps a foreign file that replaced its socket", async () => {
     writeFileSync(socketPath, "operator data");
     await running.close();
     assert.equal(readFileSync(socketPath, "utf8"), "operator data");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("serve close preserves a foreign file even when the aside name exceeds the socket limit", async () => {
+  const { base, dir } = longSocketDir("igplan-unix-long");
+  const socketPath = join(dir, "igplan.sock");
+  try {
+    const running = await startAppServer({
+      config: resolveConfig({ dataDir: join(base, "data"), create: true }),
+      unixSocket: socketPath,
+    });
+    // The socket path itself must fit sockaddr_un, but the aside name only
+    // needs PATH_MAX: the close path never connects to it.
+    unlinkSync(socketPath);
+    writeFileSync(socketPath, "operator data");
+    await running.close();
+    assert.equal(readFileSync(socketPath, "utf8"), "operator data", "the foreign file survives");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("serve close still closes the listener when the socket path cannot be preserved", async (t) => {
+  if (process.getuid?.() === 0) {
+    t.skip("root can rename inside a read-only directory");
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "igplan-unix-nowrite-"));
+  const socketPath = join(dir, "igplan.sock");
+  try {
+    const running = await startAppServer({
+      config: resolveConfig({ dataDir: join(dir, "data"), create: true }),
+      unixSocket: socketPath,
+    });
+    unlinkSync(socketPath);
+    writeFileSync(socketPath, "operator data");
+    // A read-only directory makes the aside rename fail; close must still win.
+    chmodSync(dir, 0o555);
+    const warnings: string[] = [];
+    const originalWrite = process.stderr.write;
+    process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+      warnings.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      // Must resolve: closing the listener may never depend on preserving the path.
+      await running.close();
+    } finally {
+      process.stderr.write = originalWrite;
+      chmodSync(dir, 0o755);
+    }
+    assert.match(warnings.join(""), /cannot preserve Unix socket path/u);
+    assert.equal(running.server.listening, false, "the listener is closed despite the failed preservation");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("secureUnixSocket refuses a replaced socket and never chmods it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-unix-secure-"));
+  const socketPath = join(dir, "igplan.sock");
+  const bound = createNetServer();
+  const foreign = createNetServer();
+  try {
+    await new Promise<void>((resolveListen) => bound.listen(socketPath, resolveListen));
+    const stats = lstatSync(socketPath);
+    const identity = { dev: stats.dev, ino: stats.ino };
+    // Replace the bound socket with a different one (same-uid attacker in a
+    // writable directory): the identity is checked before any chmod.
+    unlinkSync(socketPath);
+    await new Promise<void>((resolveListen) => foreign.listen(socketPath, resolveListen));
+    const foreignMode = lstatSync(socketPath).mode & 0o777;
+    // AppError: the UI shows its message instead of the generic failure text.
+    assert.throws(
+      () => secureUnixSocket(socketPath, identity),
+      (error: unknown) => error instanceof AppError && /changed before setting its mode/u.test(error.message),
+    );
+    assert.equal(lstatSync(socketPath).mode & 0o777, foreignMode, "a foreign socket is never chmodded");
+  } finally {
+    await new Promise<void>((resolveClose) => bound.close(() => resolveClose()));
+    await new Promise<void>((resolveClose) => foreign.close(() => resolveClose()));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("secureUnixSocket never chmods a symlink target", () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-unix-symlink-"));
+  const socketPath = join(dir, "igplan.sock");
+  const target = join(dir, "target.txt");
+  try {
+    writeFileSync(target, "operator data");
+    chmodSync(target, 0o644);
+    symlinkSync(target, socketPath);
+    assert.throws(() => secureUnixSocket(socketPath, { dev: 0, ino: 0 }), /no longer a socket/u);
+    assert.equal(statSync(target).mode & 0o777, 0o644, "the symlink target keeps its mode");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

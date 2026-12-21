@@ -10,7 +10,11 @@ const run = promisify(execFile);
 
 async function cli(args: string[], env: Record<string, string> = {}): Promise<{ code: number; stderr: string }> {
   try {
-    const { stderr } = await run(process.execPath, ["src/cli.ts", ...args], { env: { ...process.env, ...env } });
+    // Hermetic: an operator-exported IGPLAN_OAUTH_REDIRECT_URI must not change
+    // the default under test (a caller can still set it explicitly).
+    const { stderr } = await run(process.execPath, ["src/cli.ts", ...args], {
+      env: { ...process.env, IGPLAN_OAUTH_REDIRECT_URI: "", ...env },
+    });
     return { code: 0, stderr };
   } catch (error) {
     const e = error as { code?: number; stderr?: string };
@@ -36,7 +40,7 @@ async function stopServe(child: ReturnType<typeof spawn>): Promise<void> {
 async function startServe(args: string[], env: Record<string, string>): Promise<{ url: string; stop: () => Promise<void> }> {
   const child = spawn(process.execPath, ["src/cli.ts", "serve", ...args], {
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, ...env },
+    env: { ...process.env, IGPLAN_OAUTH_REDIRECT_URI: "", ...env },
   });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {
@@ -75,7 +79,7 @@ async function serveUntil(
 ): Promise<{ stdout: string; stop: () => Promise<void> }> {
   const child = spawn(process.execPath, ["src/cli.ts", "serve", ...args], {
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, ...env },
+    env: { ...process.env, IGPLAN_OAUTH_REDIRECT_URI: "", ...env },
   });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {
@@ -138,7 +142,51 @@ test("serve wires the OAuth callback socket and derives the public redirect", as
       IGPLAN_OAUTH_CALLBACK_SOCKET: callbackSocket,
     });
     assert.equal(ambiguous.code, 2);
-    assert.match(ambiguous.stderr, /several public hosts requires IGPLAN_OAUTH_REDIRECT_URI/u);
+    assert.match(ambiguous.stderr, /IGPLAN_OAUTH_CALLBACK_SOCKET with several public hosts requires IGPLAN_OAUTH_REDIRECT_URI/u);
+
+    // The flag names itself in the message, not the environment variable.
+    const ambiguousFlag = await cli(["serve", "--data-dir", join(dir, "data-c"),
+      "--unix-socket", join(dir, "serve-c.sock"), "--public-host", "a.example,b.example",
+      "--callback-socket", callbackSocket], {
+      IGPLAN_APP_ID: "123456",
+      IGPLAN_APP_SECRET: "test-secret",
+    });
+    assert.equal(ambiguousFlag.code, 2);
+    assert.match(ambiguousFlag.stderr, /--callback-socket with several public hosts requires IGPLAN_OAUTH_REDIRECT_URI/u);
+    assert.equal(ambiguousFlag.stderr.includes("IGPLAN_OAUTH_CALLBACK_SOCKET"), false, ambiguousFlag.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("serve normalizes the public host for the derived redirect and --callback-socket wins over the env", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-serve-oauth-normalize-"));
+  const flagSocket = join(dir, "oauth-flag.sock");
+  try {
+    const served = await serveUntil(
+      [
+        "--data-dir", join(dir, "data"),
+        "--unix-socket", join(dir, "serve.sock"),
+        // Trailing root dot and mixed case: the access layer normalizes the
+        // Host to "planner.example", so the derived redirect must match.
+        "--public-host", "Planner.Example.",
+        "--callback-socket", flagSocket,
+      ],
+      {
+        IGPLAN_APP_ID: "123456",
+        IGPLAN_APP_SECRET: "test-secret",
+        // The flag wins over the environment value.
+        IGPLAN_OAUTH_CALLBACK_SOCKET: join(dir, "oauth-env.sock"),
+      },
+      /OAuth callback socket:/u,
+    );
+    try {
+      assert.ok(served.stdout.includes(
+        `OAuth callback socket: ${flagSocket} (redirect: https://planner.example/callback)`,
+      ), served.stdout);
+    } finally {
+      await served.stop();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

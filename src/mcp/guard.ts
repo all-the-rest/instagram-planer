@@ -49,7 +49,9 @@ function retryAfter(untilMs: number, nowMs: number): number {
  * Normalize the peer address to the form used as map key. `::ffff:127.0.0.1`
  * and `127.0.0.1` are the same source; a missing address is its own bucket.
  * Forwarded headers are deliberately never consulted here - a client value
- * must not select or reset a lockout bucket.
+ * must not select or reset a lockout bucket. A Unix-socket peer has no
+ * address, so all socket clients share the `unknown` bucket: deliberate
+ * over-throttling, documented in docs/security-model.md.
  */
 export function normalizeSourceAddress(address: string | undefined): string {
   if (address === undefined || address === "") return "unknown";

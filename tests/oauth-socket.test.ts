@@ -10,7 +10,7 @@ import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
-import { connect, createServer as createNetServer } from "node:net";
+import { connect, createServer as createNetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,6 +19,7 @@ import { startLoopbackCallback, type LoopbackCallback } from "../src/accounts/oa
 import { MemoryTokenStore } from "../src/accounts/token-store.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
+import { longSocketDir } from "./helpers/socket-dir.ts";
 
 function socketRequest(
   socketPath: string,
@@ -36,6 +37,45 @@ function socketRequest(
     });
     req.on("error", rejectRequest);
     req.end();
+  });
+}
+
+/** One connect attempt; the probe is always destroyed. Result: errno code, "connected" or "timeout". */
+function tryConnect(socketPath: string): Promise<string> {
+  return new Promise((resolveProbe) => {
+    const probe = connect(socketPath);
+    let settled = false;
+    const finish = (result: string): void => {
+      if (settled) return;
+      settled = true;
+      probe.destroy();
+      resolveProbe(result);
+    };
+    probe.once("connect", () => finish("connected"));
+    probe.once("error", (error: NodeJS.ErrnoException) => finish(error.code ?? "error"));
+    probe.setTimeout(1_000, () => finish("timeout"));
+  });
+}
+
+/**
+ * A closed listener refuses new connections. The listening handle may close a
+ * tick after abort, so retry briefly; each attempt has its own timeout and the
+ * wait has a deadline - this never hangs and always destroys its probes.
+ */
+async function waitForRefusal(socketPath: string): Promise<string> {
+  const deadline = Date.now() + 2_000;
+  for (;;) {
+    const result = await tryConnect(socketPath);
+    if (result !== "connected" || Date.now() >= deadline) return result;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+  }
+}
+
+function connectSocket(socketPath: string): Promise<Socket> {
+  return new Promise((resolveConnect, rejectConnect) => {
+    const socket = connect(socketPath);
+    socket.once("connect", () => resolveConnect(socket));
+    socket.once("error", rejectConnect);
   });
 }
 
@@ -159,6 +199,46 @@ test("close removes only the socket it bound, never a replacement file", async (
     assert.equal(readFileSync(socketPath, "utf8"), "operator data", "a foreign file is kept");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("abort closes the OAuth listener: a new connection is refused", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-oauth-close-"));
+  const socketPath = join(dir, "oauth.sock");
+  const controller = new AbortController();
+  let held: Socket | undefined;
+  try {
+    await startLoopbackCallback({ socketPath, state: "signal-state", timeoutMs: 2_000, signal: controller.signal });
+    // An idle client like a browser's keep-alive connection. It is not the
+    // proof: server.close() ends it only on some platforms (Linux differs),
+    // so the test must not wait for it - but it must not leak either.
+    held = await connectSocket(socketPath);
+    controller.abort();
+    const refusal = await waitForRefusal(socketPath);
+    assert.ok(
+      refusal === "ECONNREFUSED" || refusal === "ENOENT",
+      `the closed listener must refuse a new connection, got ${refusal}`,
+    );
+  } finally {
+    held?.destroy();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("close restores a foreign file at a long path", async () => {
+  const { base, dir } = longSocketDir("igplan-oauth-long");
+  const socketPath = join(dir, "oauth.sock");
+  const controller = new AbortController();
+  try {
+    await startLoopbackCallback({ socketPath, state: "signal-state", timeoutMs: 2_000, signal: controller.signal });
+    // The aside name only needs PATH_MAX on the close path - it is never
+    // passed to connect() - so the rename works next to the long directory.
+    unlinkSync(socketPath);
+    writeFileSync(socketPath, "operator data");
+    controller.abort();
+    assert.equal(readFileSync(socketPath, "utf8"), "operator data", "the foreign file is restored");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });
 
