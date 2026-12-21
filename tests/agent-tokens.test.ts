@@ -6,12 +6,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  AGENT_CAPABILITIES,
   AgentTokenStore,
   hashAgentToken,
+  LastUsedThrottle,
   resolveAgentToken,
 } from "../src/agent/tokens.ts";
 import { McpGuard, normalizeSourceAddress } from "../src/mcp/guard.ts";
+import { MCP_TOOLS } from "../src/mcp/tools.ts";
+import { agentRouteCapabilities } from "../src/app/routes.ts";
+import { AppError } from "../src/core/errors.ts";
 import { openDatabase } from "../src/store/db.ts";
+
+function assertAppError(run: () => unknown, code: string, message: RegExp): void {
+  assert.throws(run, (error: unknown) =>
+    error instanceof AppError && error.code === code && message.test(error.message));
+}
 
 function memoryStore(now?: () => Date): { store: AgentTokenStore; close: () => void } {
   const db = openDatabase(":memory:");
@@ -56,7 +66,7 @@ test("revoke is immediate and idempotent; rotate replaces the hash", () => {
     assert.equal(store.revoke(record.id), true);
     assert.equal(store.revoke(record.id), true, "revoking twice is not an error");
     assert.equal(store.findByToken(rotated.token), null);
-    assert.throws(() => store.rotate(record.id), /revoked/u, "a revoked token cannot be rotated back to life");
+    assertAppError(() => store.rotate(record.id), "conflict", /revoked/u);
     assert.equal(store.rotate("agt_missing"), null);
     assert.equal(store.revoke("agt_missing"), false);
   } finally {
@@ -68,15 +78,29 @@ test("expiry is a hard deadline against the store clock", () => {
   let clock = new Date("2026-06-01T00:00:00.000Z");
   const { store, close } = memoryStore(() => clock);
   try {
-    const { token } = store.create({ name: "short", capabilities: ["draft:read"], expiresInDays: 1 });
+    const { record, token } = store.create({ name: "short", capabilities: ["draft:read"], expiresInDays: 1 });
     assert.notEqual(store.findByToken(token), null);
     clock = new Date("2026-06-01T23:59:59.999Z");
     assert.notEqual(store.findByToken(token), null, "one millisecond before the deadline is valid");
     clock = new Date("2026-06-02T00:00:00.000Z");
     assert.equal(store.findByToken(token), null, "at the deadline the token is expired");
+    // Expired and revoked are both `conflict`: the row exists, its state forbids rotation.
+    assertAppError(() => store.rotate(record.id), "conflict", /expired/u);
   } finally {
     close();
   }
+});
+
+test("touch throttle is a bounded LRU: an update refreshes the eviction order", () => {
+  const throttle = new LastUsedThrottle(2);
+  assert.equal(throttle.shouldWrite("a", 0), true);
+  assert.equal(throttle.shouldWrite("b", 0), true);
+  assert.equal(throttle.shouldWrite("a", 30_000), false, "inside the window: no write");
+  assert.equal(throttle.shouldWrite("c", 30_000), true);
+  assert.equal(throttle.has("a"), true, "a was used recently, so it must survive");
+  assert.equal(throttle.has("b"), false, "b is the least recently used entry");
+  assert.equal(throttle.shouldWrite("a", 61_000), true, "the window is measured from the last write");
+  assert.equal(throttle.size, 2);
 });
 
 test("last_used_at is written at most once per minute per token", () => {
@@ -106,6 +130,11 @@ test("capabilities are validated and deduplicated; the name is required", () => 
     assert.throws(() => store.create({ name: "x", capabilities: [] }), /at least one capability/u);
     assert.throws(() => store.create({ name: "x", capabilities: ["root:everything"] }), /unknown agent capability/u);
     assert.throws(() => store.create({ name: "x", capabilities: ["draft:read"], expiresInDays: 0 }), /positive integer/u);
+    assert.throws(
+      () => store.create({ name: "x", capabilities: ["draft:read"], expiresInDays: 100_000_000 }),
+      /date range/u,
+      "beyond the Date range is a usage error, not an internal RangeError",
+    );
     const { record } = store.create({ name: "x", capabilities: ["draft:read", "draft:read", "comment:write"] });
     assert.deepEqual(record.capabilities, ["draft:read", "comment:write"]);
   } finally {
@@ -194,7 +223,28 @@ test("guard: lockout after repeated failures, uniform for valid tokens too", () 
 
   guard.recordFailure("127.0.0.1");
   guard.recordSuccess("127.0.0.1");
-  assert.deepEqual(guard.checkSource("127.0.0.1"), { allowed: true }, "a valid credential clears the failures");
+  guard.recordFailure("127.0.0.1");
+  assert.deepEqual(guard.checkSource("127.0.0.1"), { allowed: true }, "two failures after a success are tolerated");
+  guard.recordFailure("127.0.0.1");
+  assert.equal(
+    guard.checkSource("127.0.0.1").allowed,
+    false,
+    "a valid credential does not erase the failure history (no interleaving bypass)",
+  );
+});
+
+test("capability catalogs cannot drift apart", () => {
+  assert.deepEqual(
+    [...agentRouteCapabilities()].sort(),
+    [...AGENT_CAPABILITIES].sort(),
+    "every declared capability has a route and no route invents one",
+  );
+  for (const tool of MCP_TOOLS) {
+    assert.ok(
+      (AGENT_CAPABILITIES as readonly string[]).includes(tool.capability),
+      `${tool.name} uses undeclared capability ${tool.capability}`,
+    );
+  }
 });
 
 test("guard: old failures outside the window do not accumulate", () => {
@@ -215,9 +265,36 @@ test("guard: maps stay bounded under a flood of unique keys", () => {
   assert.deepEqual(guard.sizes(), { tokens: 3, sources: 3 });
 });
 
-test("source addresses are normalized without trusting forwarded values", () => {
-  assert.equal(normalizeSourceAddress("::ffff:127.0.0.1"), "127.0.0.1");
-  assert.equal(normalizeSourceAddress("127.0.0.1"), "127.0.0.1");
-  assert.equal(normalizeSourceAddress("::1"), "::1");
+test("every loopback spelling normalizes to one bucket", () => {
+  const loopback = [
+    "127.0.0.1",
+    "127.0.0.2",
+    "127.255.255.254",
+    "::1",
+    "0:0:0:0:0:0:0:1",
+    "0000:0000:0000:0000:0000:0000:0000:0001",
+    "::ffff:127.0.0.1",
+    "::ffff:7f00:1",
+    "0:0:0:0:0:ffff:7f00:1",
+    "::127.0.0.1",
+    "::ffff:0:127.0.0.1",
+    "::ffff:0:7f00:1",
+  ];
+  for (const form of loopback) {
+    assert.equal(normalizeSourceAddress(form), "127.0.0.1", form);
+  }
+  assert.equal(normalizeSourceAddress("::2"), "::2", "non-loopback IPv6 is never merged");
+  assert.equal(normalizeSourceAddress("10.0.0.1"), "10.0.0.1");
+  assert.equal(normalizeSourceAddress("::ffff:10.0.0.1"), "10.0.0.1", "mapped IPv4 shares the IPv4 bucket");
+  assert.equal(normalizeSourceAddress("not-an-ip"), "not-an-ip");
   assert.equal(normalizeSourceAddress(undefined), "unknown");
+});
+
+test("guard: loopback spellings share one lockout bucket", () => {
+  const guard = new McpGuard({ failureLimit: 2, blockMs: 60_000, now: () => 0 });
+  guard.recordFailure(normalizeSourceAddress("0:0:0:0:0:0:0:1"));
+  guard.recordFailure(normalizeSourceAddress("::ffff:7f00:1"));
+  assert.equal(guard.checkSource(normalizeSourceAddress("127.0.0.1")).allowed, false);
+  assert.equal(guard.checkSource(normalizeSourceAddress("127.0.0.2")).allowed, false, "the whole 127/8 is one bucket");
+  assert.equal(guard.checkSource("10.0.0.1").allowed, true);
 });

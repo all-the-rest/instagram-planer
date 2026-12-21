@@ -385,8 +385,9 @@ const V5 = "ALTER TABLE publish_targets ADD COLUMN steps_json TEXT NOT NULL DEFA
 /**
  * Agent-prepared draft proposals (#55). A proposal is deliberately NOT a
  * draft: it has no revision, no approval and no publish job can reference it.
- * Only a human confirmation creates a draft from it. `agent_id` is a hash of
- * the capability token, never the token itself.
+ * Only a human confirmation creates a draft from it. `agent_id` is the
+ * non-secret token identity - the stored token's row id (`agt_…`) or the
+ * environment token's SHA-256 hash - never the token itself.
  */
 const V6 = `
 CREATE TABLE draft_proposals (

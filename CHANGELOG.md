@@ -138,6 +138,23 @@ All notable changes to this project are documented here. Format based on
   unreachable with them. Residual risk (deprecated `sandbox-exec`) is
   documented.
 
+### Fixed
+
+- **MCP token follow-ups (#80)**: a successful credential no longer erases a
+  source's failure history, so a caller holding one valid token can no longer
+  interleave bad guesses and dodge the lockout. Loopback peers normalize to
+  one bucket across every spelling (`127.0.0.0/8`, `::1`, expanded/hex IPv6 and
+  IPv4-mapped/compatible/translated forms), so a proxy cannot switch address
+  families to escape a block; forwarded headers still never select a bucket,
+  and the shared loopback bucket behind a proxy stays a documented
+  availability trade-off. `agent token rotate` refuses an expired token
+  (`conflict`, like revoked) instead of printing a secret that is dead on
+  arrival, and `--expires-in-days` beyond the Date range is a usage error
+  instead of `internal: Invalid time value`. The `last_used_at` throttle map
+  is a real LRU (an update refreshes the eviction order), and the Agent
+  API/MCP capability lists are typed against the single `AGENT_CAPABILITIES`
+  source with a drift test.
+
 ### Added
 
 - **Upload flow follow-ups (#78)**: the new-draft upload accepts multiple

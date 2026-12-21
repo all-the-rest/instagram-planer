@@ -33,6 +33,48 @@ const ID_RANDOM_BYTES = 8;
 const LAST_USED_THROTTLE_MS = 60_000;
 const MAX_TOUCH_ENTRIES = 1024;
 
+/**
+ * Bounded LRU of the last `last_used_at` write per token. Exported for its own
+ * test: `Map.set` keeps an existing key's position, so an update must delete
+ * first - otherwise eviction drops the oldest insertion, not the least
+ * recently used token.
+ */
+export class LastUsedThrottle {
+  private readonly entries = new Map<string, number>();
+  private readonly limit: number;
+
+  constructor(limit: number = MAX_TOUCH_ENTRIES) {
+    this.limit = limit;
+  }
+
+  /** True when the caller should write; refreshes the LRU position either way. */
+  shouldWrite(id: string, nowMs: number): boolean {
+    const last = this.entries.get(id);
+    const write = last === undefined || nowMs - last >= LAST_USED_THROTTLE_MS;
+    this.entries.delete(id);
+    this.entries.set(id, write ? nowMs : (last as number));
+    while (this.entries.size > this.limit) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+    return write;
+  }
+
+  has(id: string): boolean {
+    return this.entries.has(id);
+  }
+
+  /** Forget one token (rotation replaces its secret). */
+  reset(id: string): void {
+    this.entries.delete(id);
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
 /** Non-secret view of one stored token. Never carries the secret or its hash. */
 export interface AgentTokenRecord {
   id: string;
@@ -102,7 +144,7 @@ export class AgentTokenStore {
   private readonly db: Database;
   private readonly now: () => Date;
   /** token id -> last `last_used_at` write (ms); bounded, throttled writes. */
-  private readonly lastTouched = new Map<string, number>();
+  private readonly lastTouched = new LastUsedThrottle();
 
   constructor(db: Database, now: () => Date = () => new Date()) {
     this.db = db;
@@ -176,8 +218,11 @@ export class AgentTokenStore {
 
   /**
    * Replace the stored hash with a fresh secret. The old secret stops working
-   * immediately; name, capabilities and expiry stay. A revoked token cannot
-   * be rotated back to life.
+   * immediately; name, capabilities and expiry stay. A revoked or expired
+   * token cannot be rotated back to life - a fresh secret would be dead on
+   * arrival, so the operator must create a new token instead. Both states are
+   * `conflict`: the row exists, but its state forbids rotation (not a usage
+   * error of the command).
    */
   rotate(id: string): { record: AgentTokenRecord; token: string } | null {
     const existing = this.get(id);
@@ -185,9 +230,12 @@ export class AgentTokenStore {
     if (existing.revokedAt !== null) {
       throw new AppError(ERROR_CODES.conflict, "agent token is revoked and cannot be rotated");
     }
+    if (existing.expiresAt !== null && this.now().getTime() >= Date.parse(existing.expiresAt)) {
+      throw new AppError(ERROR_CODES.conflict, "agent token is expired; create a new token instead of rotating it");
+    }
     const token = generateAgentToken();
     this.db.prepare("UPDATE agent_tokens SET token_hash = ? WHERE id = ?").run(hashAgentToken(token), id);
-    this.lastTouched.delete(id);
+    this.lastTouched.reset(id);
     const record = this.get(id);
     if (record === null) return null;
     return { record, token };
@@ -206,19 +254,19 @@ export class AgentTokenStore {
     if (!Number.isSafeInteger(days) || days <= 0) {
       throw new AppError(ERROR_CODES.usage, "--expires-in-days must be a positive integer");
     }
-    return new Date(this.now().getTime() + days * 86_400_000).toISOString();
+    const target = this.now().getTime() + days * 86_400_000;
+    // ECMAScript Date range is +/- 8.64e15 ms around the epoch; outside it
+    // toISOString throws a RangeError that would surface as "internal".
+    if (!Number.isSafeInteger(target) || Math.abs(target) > 8.64e15) {
+      throw new AppError(ERROR_CODES.usage, "--expires-in-days is outside the supported date range");
+    }
+    return new Date(target).toISOString();
   }
 
   /** One write per token per minute; the map is bounded like the MCP guard. */
   private touch(id: string): void {
     const nowMs = this.now().getTime();
-    const last = this.lastTouched.get(id);
-    if (last !== undefined && nowMs - last < LAST_USED_THROTTLE_MS) return;
-    if (!this.lastTouched.has(id) && this.lastTouched.size >= MAX_TOUCH_ENTRIES) {
-      const oldest = this.lastTouched.keys().next().value;
-      if (oldest !== undefined) this.lastTouched.delete(oldest);
-    }
-    this.lastTouched.set(id, nowMs);
+    if (!this.lastTouched.shouldWrite(id, nowMs)) return;
     this.db.prepare("UPDATE agent_tokens SET last_used_at = ? WHERE id = ?").run(new Date(nowMs).toISOString(), id);
   }
 }

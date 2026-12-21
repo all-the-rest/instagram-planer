@@ -24,7 +24,7 @@ import {
   rejectDraftProposal,
   type ProposalStatus,
 } from "../proposals/proposals.ts";
-import { resolveAgentToken, type AgentTokenStore } from "../agent/tokens.ts";
+import { resolveAgentToken, type AgentCapability, type AgentTokenStore } from "../agent/tokens.ts";
 import { OAUTH_DISABLED_MESSAGE, type AccountOAuthFlow } from "./oauth-flow.ts";
 import { type SessionStore } from "./sessions.ts";
 import type { RequestAccess } from "./access.ts";
@@ -80,7 +80,10 @@ interface RequestContext {
   url: URL;
   api: ApiContext;
   actor: ActorKind;
-  /** Non-secret hash of the agent token; null for the human session. */
+  /**
+   * Non-secret agent identity: the stored token's row id (`agt_…`) or the
+   * environment token's SHA-256 hash; null for the human session.
+   */
   agentId: string | null;
   /** Capabilities granted to the agent token (summary for the audit trail). */
   agentCapabilities: string[] | null;
@@ -93,7 +96,7 @@ interface Route {
   pattern: RegExp;
   handler: Handler;
   /** Capabilities an agent token needs; absent = human-only. */
-  agent?: string[];
+  agent?: AgentCapability[];
   /** Minimum human role (#53); reads default to viewer, mutations to operator. */
   minRole?: Role;
 }
@@ -1094,6 +1097,15 @@ const routes: Route[] = [
     },
   },
 ];
+
+/**
+ * Every capability the Agent API currently accepts. Exported for the drift
+ * test against `AGENT_CAPABILITIES` (src/agent/tokens.ts): a new capability
+ * must be wired into at least one route, and a route cannot invent one.
+ */
+export function agentRouteCapabilities(): AgentCapability[] {
+  return [...new Set(routes.flatMap((route) => route.agent ?? []))];
+}
 
 export async function handleApiRequest(req: IncomingMessage, res: ServerResponse, url: URL, api: ApiContext): Promise<boolean> {
   const method = req.method ?? "GET";

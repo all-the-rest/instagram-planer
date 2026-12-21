@@ -1,3 +1,5 @@
+import type { AgentCapability } from "../agent/tokens.ts";
+
 /**
  * MCP tool catalog (#54): a thin adapter over a subset of the Agent API
  * surface - draft reads and changes, comments and suggestions. Each tool names
@@ -10,7 +12,7 @@ export interface McpTool {
   name: string;
   description: string;
   /** Agent capability required for both listing and calling. */
-  capability: string;
+  capability: AgentCapability;
   inputSchema: Record<string, unknown>;
   request: (args: Record<string, unknown>) => { method: "GET" | "POST"; path: string; body?: unknown };
 }
