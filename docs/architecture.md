@@ -114,7 +114,9 @@ archive, or a custom Instagram login for third-party clients.
 
 - **Agent-prepared draft proposals (#55):** with `draft:propose` an agent may
   store a proposal (format, existing asset IDs, caption, target account,
-  optional time suggestion, idempotency key, attribution as a token hash).
+  optional time suggestion, idempotency key, attribution as the non-secret
+  token identity - the stored token's row id (`agt_…`) or the environment
+  token's hash, never the token itself).
   A proposal is not a draft: it has no revision and no approval, and no publish
   job can reference it. Only a human `POST /api/v1/draft-proposals/:id/confirm`
   creates a draft; policy (red/unknown/yellow handle rule) is checked when the

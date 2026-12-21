@@ -335,6 +335,22 @@ pnpm cli agent token rotate <id>   # new secret, the old one stops working
 pnpm cli agent token revoke <id>   # immediate, no server restart
 ```
 
+The printed `agtok_…` secret is the only copy. Put it in the environment the
+MCP client starts with - never in the config file:
+
+```sh
+export IGPLAN_AGENT_TOKEN="agtok_…"   # shell profile or a secret manager
+```
+
+The client config above references `{env:IGPLAN_AGENT_TOKEN}`, so it sends
+whatever value is set when the client starts. The environment map is resolved
+before the database: an old environment token shadows a newly created DB
+token, so replace or unset it. After `agent token rotate` the old secret is
+dead immediately - update the environment and restart the client. After
+`agent token revoke` the client has no usable token at all: the next request
+is rejected, and it needs a newly created token in its environment (the config
+file itself stays unchanged).
+
 Known capabilities are `draft:read`, `draft:propose`, `comment:write`,
 `suggest:write`, `archive:read`, `archive:propose` and `archive:sync`; a token
 only sees and calls the tools its capabilities cover. `--capability` may be

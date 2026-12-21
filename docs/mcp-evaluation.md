@@ -1,6 +1,6 @@
 # MCP / automation comment receiver
 
-**Status:** Umgesetzt als begrenzter Adapter (#54): Streamable HTTP über der bestehenden Agent-API, nur read/comment/suggest. Die ursprüngliche Empfehlung (kein MCP in V1) bleibt als Entscheidungshistorie unten stehen.
+**Status:** Umgesetzt als begrenzter Adapter (#54), gehärtet um persistente Bearer-Tokens, Throttling, Lockout und Audit (#66) sowie die Review-Follow-ups (#80); Betrieb hinter dem Proxy (#51) und über den Unix-Socket (#86) inklusive, nur read/comment/suggest. Die ursprüngliche Empfehlung (kein MCP in V1) bleibt als Entscheidungshistorie unten stehen.
 
 ## Question
 

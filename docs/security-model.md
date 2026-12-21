@@ -195,19 +195,31 @@ tests, never as a deployment mode.
   `Retry-After`; 10 invalid credentials from one source address within 5
   minutes block that address for 5 minutes. The source check runs before the
   credential lookup, so a blocked source receives the same `429` for valid and
-  invalid tokens. The source is the TCP peer (normalized, never a forwarded
-  header). Over a Unix socket there is no peer address, so every socket client
-  shares the `unknown` source bucket: one client with invalid credentials can
-  lock out all socket clients for the block window. That over-throttling is
-  deliberate - the transport exposes no per-client identity and the source
-  check must stay before the credential lookup; authenticated clients are
-  still separated by the per-token limit. Both maps evict their oldest entry,
-  so a flood cannot grow memory.
-  A restart clears the counters - this is abuse control, not authorization.
-- **Audit:** every `tools/call` appends exactly one `audit_events` row
-  (allowed/denied/failed) with the acting token id, tool name, required
-  capability and ok/error. Arguments, captions, file names, tool output and
-  token values never reach it.
+  invalid tokens. A successful credential does **not** clear the failure
+  history - failures age out with the 5-minute window - so a caller holding one
+  valid token cannot interleave bad guesses with successes and never reach the
+  limit (#80). The source is the TCP peer - normalized so the whole
+  `127.0.0.0/8` (all loopback per RFC 1122), `::1` in every written form and
+  IPv4-mapped/compatible/translated loopback forms are one bucket - and never a
+  forwarded header. Over a Unix socket there is no peer address, so every
+  socket client shares the `unknown` source bucket; behind the #51 reverse
+  proxy every MCP client shares the proxy's loopback bucket. One client with
+  invalid credentials can therefore lock out all MCP clients; when the block
+  expires, the counter starts over and `failureLimit` new failures re-block it
+  immediately, so an ongoing flood keeps the lockout alive. That over-throttling is deliberate - the transport exposes no per-client identity
+  and the source check must stay before the credential lookup (a forwarded
+  header must never select or reset a bucket); outside a block, authenticated
+  clients are still separated by the per-token limit. Both maps evict their
+  oldest entry, so a flood cannot grow memory. A restart clears the counters -
+  this is abuse control, not authorization, and the availability trade-off is
+  accepted for a loopback/local-first deployment.
+- **Audit:** every `tools/call` that reaches dispatch appends exactly one
+  `audit_events` row (allowed/denied/failed) with the acting token id, tool
+  name, required capability and ok/error. Requests rejected before dispatch -
+  missing or invalid bearer, a blocked source, a throttled token, malformed
+  JSON-RPC - are not audited by the MCP endpoint (the same rule as #53:
+  rejections before routing are not audited). Arguments, captions, file names,
+  tool output and token values never reach it.
 - **`last_used_at`:** updated on successful use, at most once per minute per
   token (the throttle map is bounded too), never a write per request.
 - The endpoint accepts no server-initiated stream and keeps no per-client
@@ -550,7 +562,7 @@ named issue for the stage that can prove it.
 | I15 | Once a later red/unknown finding is recorded, it revokes derivatives and blocks the post; active media URLs are torn down by the operator's `stop-all`. Detection before every publish is #33: `run-due --volume-root <r>` revalidates each draft image before any graph call or tunnel session. | `tests/acceptance-a.test.ts` (source revalidation via `ingest revalidate`), `tests/publish.test.ts` and `tests/target-publish.test.ts` (red/ejected after approval, zero graph calls); active URL teardown via `stop-all` (#18) |
 | I16 | The darwin image child cannot read files outside its granted source dirs: no `$HOME`, Keychain or token access, even though it runs as the operator. | `tests/transport.test.ts` darwin canary + transport tests (macOS 27, #3); Keychain/trust mach services explicitly denied and runtime-proven by the keychain canary (#30, App Sandbox rejected) |
 | I17 | The human role is resolved per request from the proxy groups, never stored in the session; a demoted subject loses access on the next request, a viewer cannot mutate, and an editor cannot reach operator-only routes. Mutations are audited append-only without secrets. | `tests/roles-audit.test.ts` (demotion, viewer 403, editor 403 on OAuth, audit contents/redaction); `tests/proxy-access.test.ts` |
-| I18 | MCP accepts only bearer credentials (never a cookie/UI session); stored tokens are hash-only; revocation/expiry apply on the next request; throttling/lockout are bounded; `tools/call` is audited without arguments or content. | `tests/mcp-tokens.test.ts`, `tests/agent-tokens.test.ts`, `tests/mcp.test.ts` |
+| I18 | MCP accepts only bearer credentials (never a cookie/UI session); stored tokens are hash-only; revocation/expiry apply on the next request; throttling/lockout are bounded and a success cannot reset the failure count; every dispatched `tools/call` is audited without arguments or content. | `tests/mcp-tokens.test.ts`, `tests/agent-tokens.test.ts`, `tests/mcp.test.ts` |
 | I19 | On Linux with bwrap the image child receives no host environment beyond `PWD=/` (bwrap `--clearenv`), no `IGPLAN_*` or canary values, no writable host path, a mask over every existing standard host path with only the node/entry directories rebound read-only, and an explicit mask over the private data directory. | `tests/sandbox.test.ts` (constructed arguments), `tests/transport.test.ts` (stderr warning, spawned environment) |
 
 ### Acceptance A-D coverage (reviewed 2026-12-17)

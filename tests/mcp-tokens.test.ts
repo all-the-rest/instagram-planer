@@ -2,6 +2,7 @@
 
 import { strict as assert } from "node:assert";
 import { mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,6 +17,8 @@ const SESSION = "mcp-token-session";
 
 interface World {
   url: string;
+  /** IPv6 loopback URL of the same server; only set with `dualStack`. */
+  urlV6: string | null;
   repo: Repository;
   store: AgentTokenStore;
   clock: { now: Date };
@@ -23,7 +26,7 @@ interface World {
 
 async function withWorld(
   run: (world: World) => Promise<void>,
-  options: { guard?: McpGuard; now?: () => Date } = {},
+  options: { guard?: McpGuard; now?: () => Date; dualStack?: boolean } = {},
 ): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "igplan-mcp-tokens-"));
   const clock = { now: new Date("2026-06-01T00:00:00.000Z") };
@@ -38,9 +41,14 @@ async function withWorld(
     sessionToken: SESSION,
     agentTokenStore: store,
     ...(options.guard === undefined ? {} : { mcpGuard: options.guard }),
+    // "::" accepts both families, so one server sees ::1 and 127.0.0.1 peers.
+    ...(options.dualStack === true ? { host: "::" } : {}),
   });
+  const address = running.server.address() as AddressInfo;
+  const url = options.dualStack === true ? `http://127.0.0.1:${address.port}` : running.url;
+  const urlV6 = options.dualStack === true ? `http://[::1]:${address.port}` : null;
   try {
-    await run({ url: running.url, repo, store, clock });
+    await run({ url, urlV6, repo, store, clock });
   } finally {
     await running.close();
     db.close();
@@ -232,5 +240,44 @@ test("lockout: repeated invalid credentials block the source, valid token includ
     const blocked = await rpc(url, token, ping(99));
     assert.equal(blocked.status, 429, "the block is checked before the credential");
     assert.ok(Number(blocked.headers.get("retry-after")) > 0);
+  }, { guard });
+});
+
+test("lockout: a valid token between bad guesses does not reset the failure count", async () => {
+  const guard = new McpGuard({ failureLimit: 3, blockMs: 60_000 });
+  await withWorld(async ({ url, store }) => {
+    const { token } = store.create({ name: "interleaved", capabilities: ["draft:read"] });
+    assert.equal((await rpc(url, "agtok_wrong_a", ping(1))).status, 401);
+    assert.equal((await rpc(url, "agtok_wrong_b", ping(2))).status, 401);
+    assert.equal((await rpc(url, token, ping(3))).status, 200, "the valid token still works below the limit");
+    assert.equal((await rpc(url, "agtok_wrong_c", ping(4))).status, 401);
+    const blocked = await rpc(url, token, ping(5));
+    assert.equal(blocked.status, 429, "the third failure blocks even though a success happened in between");
+  }, { guard });
+});
+
+test("lockout: ::1 and 127.0.0.1 share one bucket at the MCP endpoint", async () => {
+  const guard = new McpGuard({ failureLimit: 2, blockMs: 60_000 });
+  await withWorld(async ({ url, urlV6, store }) => {
+    assert.ok(urlV6);
+    const { token } = store.create({ name: "dual-stack", capabilities: ["draft:read"] });
+    assert.equal((await rpc(urlV6, "agtok_wrong_v6", ping(1))).status, 401);
+    assert.equal((await rpc(url, "agtok_wrong_v4", ping(2))).status, 401);
+    const blocked = await rpc(url, token, ping(3));
+    assert.equal(blocked.status, 429, "failures over both families block the shared loopback bucket");
+  }, { guard, dualStack: true });
+});
+
+test("lockout: forwarded headers never select or reset the source bucket", async () => {
+  const guard = new McpGuard({ failureLimit: 2, blockMs: 60_000 });
+  await withWorld(async ({ url, store }) => {
+    const { token } = store.create({ name: "header-proof", capabilities: ["draft:read"] });
+    assert.equal((await rpc(url, "agtok_wrong_a", ping(1), { "x-forwarded-for": "203.0.113.7" })).status, 401);
+    assert.equal((await rpc(url, "agtok_wrong_b", ping(2), {
+      forwarded: "for=203.0.113.8",
+      "x-forwarded-for": "203.0.113.9",
+    })).status, 401);
+    const blocked = await rpc(url, token, ping(3), { "x-forwarded-for": "203.0.113.10" });
+    assert.equal(blocked.status, 429, "headers neither split the bucket nor reset the failures");
   }, { guard });
 });
