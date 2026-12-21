@@ -218,8 +218,12 @@ version-dependent and must be rechecked in the account-check work package.
   collaborations) depend on the login path. Do not mix tokens between paths.
   Unified Login is built on Facebook Login for Business: the dialog takes a
   `config_id` (the dashboard configuration) instead of a scope list, and the
-  resulting system-user token lists its Instagram accounts under
-  `/me/assigned_instagram_accounts` (exactly one is required to connect).
+  token lists its Instagram accounts under `/me/assigned_instagram_accounts`.
+  Exactly one listed account connects automatically; with zero or several, the
+  account is chosen explicitly through its IG user id (`--ig-user-id`/
+  `IGPLAN_IG_USER_ID`) and read directly from `/{id}?fields=id,username`. The
+  Unified Login token can be a user token, not only a system-user token, so an
+  empty discovery list is normal and does not mean the account is unreachable.
 - **Token refresh differs by path.** Instagram Login long-lived user tokens last
   60 days and can be refreshed with `refresh_access_token` (`ig_refresh_token`)
   when at least 24h old, unexpired and the required scope is present; Unified

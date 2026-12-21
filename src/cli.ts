@@ -156,8 +156,9 @@ Options
                         Read the app secret from this environment variable; never from argv
     --config-id <id>    Facebook Login for Business configuration id
                         (unified_login only; replaces the scope list)
-    --ig-user-id <id>   Explicit Meta IG user id for the OAuth identity lookup
-                        (digits only; also IGPLAN_IG_USER_ID, the flag wins)
+    --ig-user-id <id>   Explicit Meta IG user id for the unified_login OAuth
+                        identity lookup (digits only; also
+                        IGPLAN_IG_USER_ID, the flag wins)
     --no-browser        Print the authorize URL and wait on the loopback callback
     --port <n>           Fixed loopback callback port (default: OS-assigned;
                          8090 for --tunnel or a public --redirect-uri;
@@ -227,9 +228,10 @@ serve environment (values are operator secrets, never logged)
                            redirect URI stays the public HTTPS URL
   IGPLAN_OAUTH_CONFIG_ID   Facebook Login for Business configuration id
                            (unified_login only)
-  IGPLAN_IG_USER_ID        Meta IG user id (digits only): explicit account for
-                           the OAuth identity lookup and the Graph target for
-                           sync/jobs (the latter also needs the next variable)
+  IGPLAN_IG_USER_ID        Meta IG user id (digits only): Graph target for
+                           sync/jobs (also needs the next variable) and, with
+                           IGPLAN_OAUTH_LOGIN_METHOD=unified_login, the
+                           explicit account for the OAuth identity lookup
   IGPLAN_META_ACCESS_TOKEN Meta Graph access token (jobs also need
                            IGPLAN_IG_USER_ID; Page targets do not)
   IGPLAN_ACCOUNT_ID        Account id for sync (default "default")
@@ -324,10 +326,13 @@ function envValue(name: string): string | undefined {
  * Explicit Meta IG user id, digits only. It becomes a Graph URL path segment,
  * so anything else (a path, query or host) is refused instead of normalized.
  */
-function parseIgUserId(raw: string | undefined): string | undefined {
+function parseIgUserId(
+  raw: string | undefined,
+  source = "--ig-user-id/IGPLAN_IG_USER_ID",
+): string | undefined {
   if (raw === undefined) return undefined;
   if (!/^[0-9]+$/u.test(raw)) {
-    throw new AppError(ERROR_CODES.usage, "--ig-user-id/IGPLAN_IG_USER_ID must be a numeric Meta IG user id");
+    throw new AppError(ERROR_CODES.usage, `${source} must be a numeric Meta IG user id`);
   }
   return raw;
 }
@@ -461,7 +466,12 @@ function oauthSettingsFromEnv(publicHosts: readonly string[] = []): AccountOAuth
   }
   // Explicit account for the identity lookup (#90): a Unified Login user token
   // often sees no assigned account, but can read the IG user id directly.
-  const igUserId = parseIgUserId(envValue("IGPLAN_IG_USER_ID"));
+  // IGPLAN_IG_USER_ID is also the Graph target for sync/jobs, so only
+  // unified_login passes it into the OAuth flow - instagram_login keeps its
+  // discovery lookup (and its account_type field).
+  const igUserId = loginMethod === "unified_login"
+    ? parseIgUserId(envValue("IGPLAN_IG_USER_ID"))
+    : undefined;
   const callbackSocket = envValue("IGPLAN_OAUTH_CALLBACK_SOCKET");
   const redirectRaw = process.env["IGPLAN_OAUTH_REDIRECT_URI"];
   let redirectUri = redirectRaw === undefined || redirectRaw === ""
@@ -595,7 +605,9 @@ async function main(argv: string[]): Promise<number> {
       const portIgnored = unixSocket !== undefined && (args.flags.has("port") || envValue("IGPLAN_PORT") !== undefined);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       const agentTokens = agentTokensFromEnv();
-      const igUserId = envValue("IGPLAN_IG_USER_ID");
+      // The id becomes a Graph path segment for sync: digits only, like the
+      // OAuth paths. Empty means unset.
+      const igUserId = parseIgUserId(envValue("IGPLAN_IG_USER_ID"), "IGPLAN_IG_USER_ID");
       const metaToken = envValue("IGPLAN_META_ACCESS_TOKEN");
       const graph = igUserId && metaToken
         ? new HttpGraphClient(GRAPH_API_BASE, metaToken)
@@ -646,10 +658,21 @@ async function main(argv: string[]): Promise<number> {
       }
       if (oauth === undefined) {
         process.stdout.write("UI-Login deaktiviert: IGPLAN_APP_ID/IGPLAN_APP_SECRET nicht gesetzt.\n");
-      } else if (oauth.callbackSocket !== undefined) {
-        process.stdout.write(
-          `OAuth callback socket: ${oauth.callbackSocket} (redirect: ${oauth.redirectUri ?? "loopback"})\n`,
-        );
+      } else {
+        // Visible seam for the UI login settings: the explicit id is only
+        // passed on unified_login (IGPLAN_IG_USER_ID stays the sync target).
+        const explicit = oauth.igUserId === undefined ? "" : ` (explicit IG user id ${oauth.igUserId})`;
+        process.stdout.write(`OAuth login: ${oauth.loginMethod}${explicit}\n`);
+        if (oauth.igUserId === undefined && igUserId !== undefined) {
+          process.stdout.write(
+            "IGPLAN_IG_USER_ID is only used for the OAuth lookup with unified_login; it stays the Graph target for sync and jobs.\n",
+          );
+        }
+        if (oauth.callbackSocket !== undefined) {
+          process.stdout.write(
+            `OAuth callback socket: ${oauth.callbackSocket} (redirect: ${oauth.redirectUri ?? "loopback"})\n`,
+          );
+        }
       }
       const shutdown = (): void => {
         void running.close().then(() => {
@@ -1072,6 +1095,12 @@ async function main(argv: string[]): Promise<number> {
               "--config-id is only supported with --login-method unified_login");
           }
           const igUserId = igUserIdOption(args);
+          // The explicit id bypasses the assigned-accounts discovery that only
+          // unified_login has; on instagram_login it would drop account_type.
+          if (igUserId !== undefined && loginMethod !== "unified_login") {
+            throw new AppError(ERROR_CODES.usage,
+              "--ig-user-id/IGPLAN_IG_USER_ID is only supported with --login-method unified_login");
+          }
           const browserOpened = args.flags.get("no-browser") !== true;
           // Meta enforces HTTPS redirect URIs for newer apps, so a plain
           // loopback callback cannot be registered. Either the operator gives
@@ -1478,7 +1507,8 @@ async function main(argv: string[]): Promise<number> {
       // No Meta token in args or plist: credentials come from the user
       // session. Without them the scheduler still marks missed runs and
       // reports warnings, but skips due jobs.
-      const igUserId = process.env["IGPLAN_IG_USER_ID"];
+      // Same Graph path segment as serve: validate before any client exists.
+      const igUserId = parseIgUserId(envValue("IGPLAN_IG_USER_ID"), "IGPLAN_IG_USER_ID");
       const metaToken = process.env["IGPLAN_META_ACCESS_TOKEN"];
       const hasToken = metaToken !== undefined;
       const db = openDatabase(config.databasePath);

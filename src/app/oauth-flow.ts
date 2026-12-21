@@ -37,7 +37,8 @@ export interface AccountOAuthSettings {
   configId?: string;
   /**
    * Explicit Meta IG user id for the identity lookup (#90): a Unified Login
-   * user token can read it even when no assigned account is listed.
+   * user token can read it even when no assigned account is listed. Only
+   * unified_login; the CLI and the fetcher reject it for instagram_login.
    */
   igUserId?: string;
   /** Exact redirect URI registered at Meta (loopback or HTTPS tunnel). */
@@ -209,9 +210,6 @@ export class AccountOAuthFlow {
       callback: null,
       cancelled: false,
     };
-    this.active = flow;
-    this.current = { state: "pending", configured: true, message: "Warte auf Bestätigung im Browser …" };
-
     const extra = settings.deps ?? {};
     // A socket replaces the TCP port entirely (callbackPortFor would otherwise
     // advertise 8090 for a public redirect).
@@ -239,6 +237,12 @@ export class AccountOAuthFlow {
       startLoopbackCallback: (options) =>
         (extra.startLoopbackCallback ?? startLoopbackCallback)({ ...options, signal: controller.signal }),
     };
+
+    // Own the flow only once its dependencies exist: a synchronous throw above
+    // (e.g. an IG user id with the wrong login method) must not leave an active
+    // flow whose authorize URL never settles - a retry would wait forever.
+    this.active = flow;
+    this.current = { state: "pending", configured: true, message: "Warte auf Bestätigung im Browser …" };
 
     const run = (async () => {
       try {
