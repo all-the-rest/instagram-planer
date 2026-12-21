@@ -28,7 +28,7 @@ import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { newPrefixedId } from "../core/ids.ts";
 import type { PublishLimits } from "../export/offline.ts";
 import type { PublishTarget, Repository } from "../store/repository.ts";
-import { startImageJobSession, type ImageJobSession } from "../transport/image-session.ts";
+import { assertTestOnlySessionOverrides, startImageJobSession, type ImageJobSession } from "../transport/image-session.ts";
 import type { TunnelProvider } from "../transport/tunnel.ts";
 import {
   BusinessFailure,
@@ -62,9 +62,9 @@ export interface TargetPublishDeps {
   /** Graph client for a target: system-user token (Instagram) or Page token. */
   graphFor: (target: PublishTarget) => GraphClient | Promise<GraphClient>;
   tunnelProvider: TunnelProvider;
-  /** Test-only opt-in: `inProcess: true` keeps the listener in this process (never in production). */
+  /** Test-only override (node test runner only): `inProcess: true` keeps the listener in this process. */
   sessionOptions?: { inProcess?: boolean } | undefined;
-  /** Test seam; defaults to the sandboxed child via startImageJobSession. */
+  /** Test-only seam (node test runner only); defaults to the image child via startImageJobSession. */
   startSession?: typeof startImageJobSession | undefined;
   now?: (() => Date) | undefined;
   sleep?: ((ms: number) => Promise<void>) | undefined;
@@ -90,6 +90,7 @@ export interface TargetPublishDeps {
  * - `planned` has no approval yet.
  */
 export async function runPublishTarget(targetId: string, deps: TargetPublishDeps): Promise<PublishTarget> {
+  assertTestOnlySessionOverrides(deps);
   const repo = deps.repo;
   let target = repo.getPublishTarget(targetId);
 

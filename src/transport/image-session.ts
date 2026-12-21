@@ -81,10 +81,11 @@ export interface ImageChild {
 }
 
 /**
- * Spawn the isolated child. The parent passes only PATH to spawn(); on Linux
- * bubblewrap additionally clears the child's environment (`--clearenv`) and
- * pins `PWD=/`, so no Meta/agent token, home directory or app state reaches
- * the child. On macOS a sandbox-exec profile is applied, on Linux bubblewrap
+ * Spawn the image child (OS-isolated only where a platform sandbox is
+ * available). The parent passes only PATH to spawn(); on Linux bubblewrap
+ * additionally clears the child's environment (`--clearenv`) and pins
+ * `PWD=/`, so no Meta/agent token, home directory or app state reaches the
+ * child. On macOS a sandbox-exec profile is applied, on Linux bubblewrap
  * when installed (see sandbox.ts); the $HOME and Keychain runtime canaries are
  * verified on macOS 27 (#3, #30). A missing Linux sandbox is reported on
  * stderr, never silently.
@@ -214,6 +215,44 @@ export async function spawnImageChild(
   }
 }
 
+/** Environment variable the node test runner sets in every test process it spawns. */
+export const TEST_RUNNER_ENV = "NODE_TEST_CONTEXT";
+
+/**
+ * Test-only session overrides. `inProcess` keeps the image listener in the
+ * calling process and `startSession` replaces the starter; both bypass the
+ * image child that production always uses. They stay part of the dependency
+ * types for tests, but are honoured only while the node test runner context is
+ * present (`NODE_TEST_CONTEXT`, set by `node --test` with its default process
+ * isolation).
+ *
+ * This is a tripwire against accidental production use, not a trust boundary:
+ * whoever controls the environment can set the variable. With
+ * `--test-isolation=none` the runner leaves it unset (not empty), so the
+ * overrides are refused there as well - the supported test entry is
+ * `node --test` / `pnpm test`. An empty value still counts as present: it is a
+ * deliberate marker, and dropping it would not rescue isolation=none anyway.
+ */
+export interface SessionOverrides {
+  sessionOptions?: { inProcess?: boolean } | undefined;
+  startSession?: typeof startImageJobSession | undefined;
+}
+
+function assertTestOnly(name: string): void {
+  if (process.env[TEST_RUNNER_ENV] !== undefined) return;
+  throw new AppError(
+    ERROR_CODES.validation,
+    `${name} is test-only; production always uses the image child (OS-sandboxed only where available)`,
+  );
+}
+
+/** Refuse session overrides outside the node test runner. */
+export function assertTestOnlySessionOverrides(overrides: SessionOverrides): void {
+  if (overrides.sessionOptions !== undefined || overrides.startSession !== undefined) {
+    assertTestOnly("sessionOptions/startSession");
+  }
+}
+
 export interface StartImageJobSessionOptions {
   images: readonly Buffer[];
   provider: TunnelProvider;
@@ -222,7 +261,7 @@ export interface StartImageJobSessionOptions {
   maxBytes?: number;
   /**
    * Explicit test opt-in: keeps the listener in the calling process. The
-   * publish pipelines never set it in production, where the sandboxed child
+   * publish pipelines never set it in production, where the image child
    * is always used.
    */
   inProcess?: boolean;
@@ -256,6 +295,7 @@ export interface ImageJobSession {
 export async function startImageJobSession(
   options: StartImageJobSessionOptions,
 ): Promise<ImageJobSession> {
+  if (options.inProcess === true) assertTestOnly("inProcess");
   const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
   const now = options.now ?? (() => new Date());
   const deadlineAt = new Date(now().getTime() + ttlMs);

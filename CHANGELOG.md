@@ -28,8 +28,9 @@ All notable changes to this project are documented here. Format based on
   like loopback - forwarded and identity headers still require `--trust-proxy`
   and the Host allowlist. When a socket is configured, `--port`/`IGPLAN_PORT`
   are ignored with a notice, and the Docker healthcheck probes the socket.
-- **Linux image-child sandbox (#69)**: on Linux the image child now runs under
-  bubblewrap (`bwrap`, from `IGPLAN_BWRAP` or `PATH`) with new mount/PID/IPC/
+- **Linux image-child sandbox (#69)**: on Linux the image child runs under
+  bubblewrap (`bwrap`, from `IGPLAN_BWRAP` or `PATH`) when it is available,
+  with new mount/PID/IPC/
   UTS namespaces, a read-only root, a tmpfs `/tmp`, a minimal `/dev`, no
   capabilities, a new session, death with the parent and a fully cleared
   environment (no `HOME`, `NODE_OPTIONS` or tokens). The network namespace
@@ -269,12 +270,22 @@ All notable changes to this project are documented here. Format based on
   `docs/architecture.md` now says that exactly one discovered account or an
   explicit IG user id connects, since a Unified Login user token may see none.
 - **Image isolation in production (#85)**: the publish job and target
-  pipelines now default to the sandboxed image child (`sandbox-exec` on macOS,
-  bubblewrap on Linux). `inProcess: true` is an explicit test-only opt-in and
-  no production caller sets it. The old default was in-process, so `run-due`
-  and the CLI target pass bypassed the child isolation that the docs and
-  `image-session.ts` already claimed. Both pipelines gained a `startSession`
-  test seam that pins the production default.
+  pipelines now default to the image child, OS-sandboxed where available
+  (`sandbox-exec` on macOS, bubblewrap on Linux when installed; without
+  `bwrap` it runs unsandboxed with a stderr warning). `inProcess: true` is an
+  explicit test-only opt-in and no production caller sets it. The old default
+  was in-process, so `run-due` and the CLI target pass bypassed the child
+  confinement that the docs and `image-session.ts` already claimed. Both
+  pipelines gained a `startSession` test seam that pins the production default.
+- **Test-only session overrides enforced, sandbox claims scoped (#94)**:
+  `sessionOptions`/`startSession` are refused unless the node test runner
+  context is present (`NODE_TEST_CONTEXT`; a tripwire against accidental
+  misuse, not a trust boundary), so a production caller cannot silently
+  replace the image child with the in-process listener. The scheduler and
+  seam tests are renamed and commented to say what they prove (pipeline
+  behaviour, not OS sandboxing), and `docs/security-model.md` states that the
+  child is OS-isolated only where a sandbox applies - on Linux without
+  `bwrap` it runs unsandboxed with a stderr warning.
 - **Unified Login identity for user tokens (#90)**: `accounts connect` no
   longer insists on exactly one assigned Instagram account. `--ig-user-id
   <id>` (default `IGPLAN_IG_USER_ID`, the flag wins; digits only) reads the

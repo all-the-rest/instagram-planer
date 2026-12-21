@@ -20,6 +20,30 @@ import { jpegFixture } from "./helpers/jpeg.ts";
 
 const runFile = promisify(execFile);
 
+/**
+ * Integration tests below that omit `runJob` (the due-job publish and the
+ * stale-lock pass) run the real pipeline and therefore spawn the real image
+ * child. They assert publishing state, never OS sandboxing: the child sandbox
+ * is best effort (docs/security-model.md) - on Linux without bwrap the child
+ * runs unsandboxed and only warns on stderr - while the macOS boundary is
+ * proven by the canaries in tests/transport.test.ts, not here. Both capture
+ * stderr and report the sandbox warning as a diagnostic, on pass or fail.
+ */
+
+/** Capture stderr so the image-child sandbox status is observable, not hidden in a green run. */
+function captureStderr(): { warnings: () => string[]; restore: () => void } {
+  const original = process.stderr.write;
+  const chunks: string[] = [];
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  }) as typeof process.stderr.write;
+  return {
+    warnings: () => chunks.join("").split("\n").filter((line) => line.startsWith("image-child sandbox:")),
+    restore: () => { process.stderr.write = original; },
+  };
+}
+
 function writeOwner(lockDir: string, startedAt: string, token = "foreign-token"): void {
   mkdirSync(lockDir, { recursive: true });
   writeFileSync(join(lockDir, "owner.json"), JSON.stringify({
@@ -180,8 +204,9 @@ test("future scheduled job is not run and causes no graph calls", async () => {
   }
 });
 
-test("due job within tolerance publishes through the real pipeline", async () => {
+test("due job within tolerance publishes through the real child process", async (t) => {
   const f = fixture();
+  const stderr = captureStderr();
   try {
     const s = seed(f, { scheduleLocal: SCHEDULE_LOCAL });
     const graph = new FakeGraph();
@@ -201,6 +226,10 @@ test("due job within tolerance publishes through the real pipeline", async () =>
     assert.equal(job.leaseOwner, null);
     assert.ok(graph.mediaPosts().some((call) => call.path.endsWith("/media_publish")));
   } finally {
+    stderr.restore();
+    // Not an isolation proof: report the child's sandbox mode even on failure
+    // instead of letting a platform-dependent unsandboxed run look sandboxed.
+    for (const warning of stderr.warnings()) t.diagnostic(warning);
     f.close();
   }
 });
@@ -283,8 +312,9 @@ test("fresh scheduler.lock blocks an overlapping pass; a stale lock self-heals",
   }
 });
 
-test("legacy lock file: fresh blocks, stale is replaced by the directory lock", async () => {
+test("legacy lock file: fresh blocks, stale is replaced by the directory lock", async (t) => {
   const f = fixture();
+  const stderr = captureStderr();
   try {
     seed(f, { scheduleLocal: SCHEDULE_LOCAL });
     const lock = schedulerLockPath(f.config);
@@ -304,6 +334,9 @@ test("legacy lock file: fresh blocks, stale is replaced by the directory lock", 
     await runDueJobs(deps(new Date("2026-01-10T11:05:00Z")));
     assert.equal(existsSync(lock), false); // stale file renamed away, new dir released
   } finally {
+    stderr.restore();
+    // Same real child as the due-job test: surface the sandbox mode on pass or fail.
+    for (const warning of stderr.warnings()) t.diagnostic(warning);
     f.close();
   }
 });

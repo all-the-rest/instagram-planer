@@ -159,7 +159,9 @@ function deps(f: Fixture, graph: FakeGraph, overrides: Partial<TargetPublishDeps
 
 // ------------------------------------------------------------- Instagram
 
-test("without a session opt-in the target pipeline starts the isolated child", async () => {
+// The startSession seam returns a fake session: this pins the production
+// default (inProcess: false), it does not start or prove a sandboxed child.
+test("without a session opt-in the target pipeline passes inProcess: false to the session starter", async () => {
   const f = fixture();
   try {
     const graph = new FakeGraph();
@@ -174,8 +176,36 @@ test("without a session opt-in the target pipeline starts the isolated child", a
     }));
     assert.equal(done.state, "published");
     assert.equal(seen.length, 1);
-    assert.equal(seen[0]?.inProcess, false, "production default must use the sandboxed child");
+    assert.equal(seen[0]?.inProcess, false, "production default must use the child path");
   } finally {
+    f.close();
+  }
+});
+
+test("in-process and session-replacement overrides are refused outside the test runner", async () => {
+  const f = fixture();
+  const graph = new FakeGraph();
+  const target = createTarget(f);
+  const previous = process.env["NODE_TEST_CONTEXT"];
+  delete process.env["NODE_TEST_CONTEXT"];
+  try {
+    const variants: Partial<TargetPublishDeps>[] = [
+      { sessionOptions: { inProcess: true } },
+      { sessionOptions: undefined, startSession: async (options) => fakeImageSession(options) },
+    ];
+    for (const variant of variants) {
+      await assert.rejects(
+        () => runPublishTarget(target.id, deps(f, graph, variant)),
+        (error: unknown) => error instanceof AppError && error.code === "validation" &&
+          /test-only/.test(error.message),
+      );
+    }
+    // Refused before any lease, state change or graph call.
+    assert.equal(f.repo.getPublishTarget(target.id).state, "approved");
+    assert.deepEqual(graph.calls, []);
+  } finally {
+    if (previous === undefined) delete process.env["NODE_TEST_CONTEXT"];
+    else process.env["NODE_TEST_CONTEXT"] = previous;
     f.close();
   }
 });
