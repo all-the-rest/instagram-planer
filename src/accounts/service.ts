@@ -287,8 +287,14 @@ export interface OAuthDeps {
   /** Called with the authorize URL before waiting for the browser callback. */
   onAuthorizeUrl?: (url: string) => void;
   /** Local callback port; defaults to the redirect URI's effective port for
-   *  loopback, OS-assigned otherwise. */
+   *  loopback, OS-assigned otherwise. Ignored with socketPath. */
   port?: number;
+  /**
+   * Unix-domain socket for the callback listener (#88); replaces the TCP
+   * port. Requires an explicit redirectUri: a socket has no browser URL, so
+   * the registered public HTTPS redirect stays the one the provider calls.
+   */
+  socketPath?: string;
   path?: string;
   timeoutMs?: number;
   /** Exact redirect URI (registered at the provider). Its host, port and path
@@ -382,6 +388,15 @@ export async function connectAccount(options: ConnectAccountOptions): Promise<Ac
   const explicitRedirect = deps.redirectUri === undefined || deps.redirectUri === ""
     ? undefined
     : assertRedirectUri(deps.redirectUri, true);
+  if (deps.socketPath !== undefined && deps.socketPath.trim() === "") {
+    throw new AppError(ERROR_CODES.validation, "callback socket path must be a non-empty string");
+  }
+  // A socket has no browser-reachable URL of its own: the public HTTPS
+  // redirect the provider calls must be explicit, never a guessed loopback.
+  if (deps.callbackResult === undefined && deps.socketPath !== undefined && explicitRedirect === undefined) {
+    throw new AppError(ERROR_CODES.validation,
+      "a callback socket requires an explicit redirect URI (the public HTTPS URL)");
+  }
   const redirectPort = explicitRedirect?.port === undefined || explicitRedirect.port === ""
     ? undefined
     : Number(explicitRedirect.port);
@@ -404,11 +419,11 @@ export async function connectAccount(options: ConnectAccountOptions): Promise<Ac
   const effectiveRedirectPort = loopbackRedirect
     ? redirectPort ?? (explicitRedirect.protocol === "http:" ? 80 : 443)
     : undefined;
-  if (explicitRedirect !== undefined && (deps.port === 0 || redirectPort === 0)) {
+  if (explicitRedirect !== undefined && deps.socketPath === undefined && (deps.port === 0 || redirectPort === 0)) {
     // Port 0 in the advertised redirect can never be matched by the listener.
     throw new AppError(ERROR_CODES.validation, "port 0 cannot be used with an explicit redirect URI");
   }
-  if (deps.port !== undefined && effectiveRedirectPort !== undefined && deps.port !== effectiveRedirectPort) {
+  if (deps.socketPath === undefined && deps.port !== undefined && effectiveRedirectPort !== undefined && deps.port !== effectiveRedirectPort) {
     throw new AppError(ERROR_CODES.validation,
       `callback port ${deps.port} does not match the redirect URI port ${effectiveRedirectPort}`);
   }
@@ -426,7 +441,9 @@ export async function connectAccount(options: ConnectAccountOptions): Promise<Ac
     const callbackPort = deps.port ?? effectiveRedirectPort;
     callback = await (deps.startLoopbackCallback ?? startLoopbackCallback)({
       state,
-      ...(callbackPort === undefined ? {} : { port: callbackPort }),
+      ...(deps.socketPath !== undefined
+        ? { socketPath: deps.socketPath }
+        : callbackPort === undefined ? {} : { port: callbackPort }),
       path: deps.path ?? explicitRedirect?.pathname ?? DEFAULT_CALLBACK_PATH,
       ...(deps.timeoutMs === undefined ? {} : { timeoutMs: deps.timeoutMs }),
       ...(allowedHosts === undefined ? {} : { allowedHosts }),

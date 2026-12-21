@@ -318,6 +318,40 @@ test("a configured tunnel redirect is used for the authorize URL", async () => {
   });
 });
 
+test("the UI flow binds the OAuth callback socket from the server settings", async () => {
+  const socketPath = join(tmpdir(), `igplan-oauth-flow-${process.pid}.sock`);
+  let seen: LoopbackCallbackOptions | null = null;
+  await withServer(async ({ url }) => {
+    const call = client(url);
+    const started = await call("/api/v1/accounts/oauth/start", { method: "POST", body: "{}" });
+    assert.equal(started.status, 200);
+    // The socket replaces the TCP port; the redirect stays the public HTTPS URI.
+    assert.equal(seen?.socketPath, socketPath);
+    assert.equal(seen?.port, undefined);
+    assert.equal(seen?.allowedHosts?.[0], "planner.reisinger.pictures");
+    await call("/api/v1/accounts/oauth/cancel", { method: "POST", body: "{}" });
+  }, {
+    oauth: {
+      appId: "app-1",
+      appSecret: SECRET,
+      loginMethod: "instagram_login",
+      redirectUri: "https://planner.reisinger.pictures/callback",
+      callbackSocket: socketPath,
+      deps: {
+        fetchIdentity: async () => ({ externalAccountId: "ig-sock", username: "sock", accountType: null }),
+        startLoopbackCallback: async (options) => {
+          seen = options;
+          return {
+            redirectUri: `unix:${socketPath}`,
+            waitForCode: () => new Promise(() => undefined),
+            close: () => undefined,
+          };
+        },
+      },
+    },
+  });
+});
+
 test("disconnect requires the typed username and removes the stored token", async () => {
   const stored: StoredToken = {
     accessToken: "secret-token-DO-NOT-LOG",

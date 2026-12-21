@@ -115,12 +115,11 @@ answers 421 - even for a browser on the host. With `network_mode: host`,
 peer and nothing is exposed on a network interface. Do not replace this with a
 port mapping.
 
-**Two loopback ports.** `serve` uses `8091` (`IGPLAN_PORT` in
+**Two listeners.** `serve` uses `8091` (`IGPLAN_PORT` in
 `.env.docker.example`); the UI login ("Instagram verbinden") binds the fixed
-OAuth callback port `8090` (`DEFAULT_OAUTH_CALLBACK_PORT`). Keep them distinct:
-with both on 8090 the callback fails with `EADDRINUSE`. The callback stays at
-8090 so the proxy can forward the public callback path there (see
-[guide](guide.md)); only the serve port moved. Never leave `IGPLAN_PORT` empty
+OAuth callback port `8090` (`DEFAULT_OAUTH_CALLBACK_PORT`) unless a callback
+Unix socket is configured (#88, below). Keep them distinct: with both on 8090
+the callback fails with `EADDRINUSE`. Never leave `IGPLAN_PORT` empty
 in the container - serve would take an OS-assigned port that the healthcheck
 cannot find (`0` is rejected as a usage error for the same reason).
 
@@ -151,10 +150,38 @@ for `igplan`, `serve` can listen on a Unix-domain socket:
   still required for Caddy's forwarded identity; without it, a socket client
   is the local operator. Socket and directory permissions are the boundary
   (see [security model](security-model.md)).
-- The OAuth callback ("Instagram verbinden") stays a separate TCP listener on
-  loopback port 8090 - the socket does not cover it. If Caddy cannot reach
-  host loopback, the phone callback needs another path; the terminal
-  `accounts connect` keeps working.
+- The OAuth callback ("Instagram verbinden") is a separate listener: TCP
+  `127.0.0.1:8090` by default, or its own Unix socket with #88 (next section).
+  Caddy forwards `/callback` to whichever one is configured.
+
+**OAuth callback over a Unix socket (#88).** The phone/browser never opens the
+socket: Meta redirects to the registered public HTTPS URI and Caddy forwards
+`/callback` to it. Configure:
+
+- `IGPLAN_OAUTH_REDIRECT_URI=https://planner.reisinger.pictures/callback` (the
+  exact URI registered in the Meta app). With exactly one
+  `IGPLAN_PUBLIC_HOSTS` entry and no explicit URI, serve derives
+  `https://<host>/callback`; several public hosts (or none) are ambiguous and
+  require the explicit URI.
+- `IGPLAN_OAUTH_CALLBACK_SOCKET=/run/igplan/oauth-callback.sock` (same shared
+  directory as the serve socket; the CLI equivalent for a one-off connect is
+  `accounts connect --callback-socket <path> --redirect-uri <url>`).
+- The callback socket is created the same way as the serve socket: umask
+  `0077`, mode `0660`, only a verified-dead stale socket is replaced; a live
+  socket or non-socket file stops the start. Caddy needs the same shared group
+  and a traversable, non-writable directory (see above).
+
+Caddy (site block, same host as the UI):
+
+```caddyfile
+handle /callback* {
+    reverse_proxy unix//etc/caddy/run/oauth-callback.sock
+}
+```
+
+The callback still requires the exact `/callback` path, a Host that equals the
+redirect URI's host, and the 256-bit `state` in constant time. Only the
+transport changed.
 
 1. **Build and configure.**
    ```sh
@@ -190,14 +217,16 @@ for `igplan`, `serve` can listen on a Unix-domain socket:
    ```
    Do not install the native systemd, cron or launchd trigger in parallel.
 5. **Caddy (last step, not configured by this repo).** Forward the public site
-   to `127.0.0.1:8091` and the OAuth callback path to `127.0.0.1:8090`, and run
-   Authentik forward auth there. Caddy must reach the app over host loopback -
-   run Caddy with host networking (or on the host); a Caddy container on a
-   bridge network is not a loopback peer. In that case use the Unix socket
-   variant above (`reverse_proxy unix//etc/caddy/run/igplan.sock`) and remember
-   that the OAuth callback port 8090 is still TCP. Set `IGPLAN_PUBLIC_HOSTS` to
-   exactly the forwarded host and enable `IGPLAN_TRUST_PROXY` plus the
-   identity/groups headers in `.env` (section 3).
+   to `127.0.0.1:8091` and the OAuth callback path to `127.0.0.1:8090` (or to
+   the callback Unix socket, #88), and run Authentik forward auth there. Caddy
+   must reach the app over host loopback - run Caddy with host networking (or
+   on the host); a Caddy container on a bridge network is not a loopback peer.
+   In that case use the Unix socket variant above
+   (`reverse_proxy unix//etc/caddy/run/igplan.sock`) and route `/callback` to
+   the callback socket (`reverse_proxy unix//etc/caddy/run/oauth-callback.sock`,
+   see #88). Set `IGPLAN_PUBLIC_HOSTS` to exactly the forwarded host and enable
+   `IGPLAN_TRUST_PROXY` plus the identity/groups headers in `.env`
+   (section 3).
 
 Operation: upgrade with `git pull && docker compose build && docker compose up -d`
 (backup first); logs with `docker compose logs -f igplan`; terminal actions

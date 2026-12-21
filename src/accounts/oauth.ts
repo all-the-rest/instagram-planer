@@ -9,6 +9,13 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP, type AddressInfo } from "node:net";
+import {
+  bindUnixSocket,
+  errorMessage,
+  preserveUnixSocketPath,
+  secureUnixSocket,
+  type UnixSocketIdentity,
+} from "../app/unix-socket.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { GRAPH_API_BASE } from "../core/meta.ts";
 import type { StoredToken } from "./token-store.ts";
@@ -198,6 +205,13 @@ export function createState(): string {
 export interface LoopbackCallbackOptions {
   /** 0 = OS-assigned port (default, avoids reusing a control/image listener). */
   port?: number;
+  /**
+   * Unix-domain socket path (#88). When set, the callback listens there
+   * instead of on 127.0.0.1:<port> - for a reverse proxy that cannot reach
+   * host loopback. A socket has no browser-reachable URL, so the caller must
+   * keep using the registered public HTTPS redirect URI.
+   */
+  socketPath?: string;
   path?: string;
   state: string;
   timeoutMs?: number;
@@ -221,6 +235,11 @@ export interface LoopbackCode {
 }
 
 export interface LoopbackCallback {
+  /**
+   * Local address of the listener: the loopback URL, or `unix:<path>` when
+   * socketPath was used (a socket has no browser URL - the caller keeps its
+   * registered public redirect URI).
+   */
   redirectUri: string;
   waitForCode(): Promise<LoopbackCode>;
   close(): void;
@@ -245,18 +264,25 @@ export const DEFAULT_OAUTH_CALLBACK_PORT = 8090;
 
 /**
  * One-shot callback server. It binds 127.0.0.1 on the given port (0 =
- * OS-assigned), requires a loopback or explicitly allowed Host header and the
- * exact path, checks state in constant time, and closes after one matching
- * code. Requests with a wrong state never settle the flow: the listener is
- * reachable through a public tunnel and a stranger must not be able to abort
- * an OAuth round-trip.
+ * OS-assigned) or, with socketPath, a Unix-domain socket (#88: mode 0660, a
+ * verified-dead stale socket is replaced, a live one is never deleted),
+ * requires a loopback or explicitly allowed Host header and the exact path,
+ * checks state in constant time, and closes after one matching code. Requests
+ * with a wrong state never settle the flow: the listener is reachable through
+ * a public tunnel or proxy and a stranger must not be able to abort an OAuth
+ * round-trip.
  */
 export async function startLoopbackCallback(options: LoopbackCallbackOptions): Promise<LoopbackCallback> {
   requireNonEmpty(options.state, "state");
+  const socketPath = options.socketPath;
+  if (socketPath !== undefined && socketPath.trim() === "") {
+    throw new AppError(ERROR_CODES.validation, "socketPath must be a non-empty string");
+  }
   const port = options.port ?? 0;
   const path = options.path ?? DEFAULT_CALLBACK_PATH;
   const timeoutMs = options.timeoutMs ?? 600_000;
-  if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+  // A socket replaces the TCP listener; its port is ignored, like serve's.
+  if (socketPath === undefined && (!Number.isInteger(port) || port < 0 || port > 65_535)) {
     throw new AppError(ERROR_CODES.validation, "port must be a valid TCP port number");
   }
   if (!path.startsWith("/") || path.includes("?")) {
@@ -277,6 +303,7 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
 
   let settled = false;
   let timer: NodeJS.Timeout | undefined;
+  let socketIdentity: UnixSocketIdentity | undefined;
   const server = createServer((req, res) => {
     void handle(req, res).catch(() => {
       if (!res.headersSent) sendPage(res, 500, "OAuth callback failed");
@@ -320,7 +347,7 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
       sendPage(res, 421, "Loopback only");
       return;
     }
-    const url = new URL(req.url ?? "/", redirectUri);
+    const url = new URL(req.url ?? "/", socketPath === undefined ? redirectUri : "http://127.0.0.1");
     if (url.pathname !== path) {
       sendPage(res, 404, "Not found");
       return;
@@ -351,18 +378,48 @@ export async function startLoopbackCallback(options: LoopbackCallbackOptions): P
       clearTimeout(timer);
       timer = undefined;
     }
-    if (server.listening) server.close();
+    if (server.listening) {
+      // Only the socket this process bound is removed; a foreign file that
+      // replaced the path is restored after libuv unlinked it (same dev/ino
+      // rule as serve).
+      const restoreSocketPath = socketPath !== undefined && socketIdentity !== undefined
+        ? preserveUnixSocketPath(socketPath, socketIdentity)
+        : undefined;
+      try {
+        server.close();
+      } finally {
+        restoreSocketPath?.();
+      }
+    }
   }
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => {
-      server.off("error", reject);
-      resolve();
+  if (socketPath === undefined) {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
     });
-  });
-  const address = server.address() as AddressInfo;
-  const redirectUri = `http://127.0.0.1:${address.port}${path}`;
+  } else {
+    try {
+      socketIdentity = await bindUnixSocket(server, socketPath);
+    } catch (error) {
+      // bindUnixSocket can fail after the listener started (a vanished path);
+      // never leave it running without its socket.
+      if (server.listening) server.close();
+      throw error;
+    }
+    try {
+      secureUnixSocket(socketPath, socketIdentity);
+    } catch (error) {
+      close();
+      throw new Error(`cannot set Unix socket mode: ${errorMessage(error)}`);
+    }
+  }
+  const redirectUri = socketPath === undefined
+    ? `http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`
+    : `unix:${socketPath}`;
   timer = setTimeout(() => {
     finish(null, new AppError(ERROR_CODES.unavailable, "oauth callback timed out"), null, 400, "Timed out.");
   }, timeoutMs);

@@ -39,6 +39,12 @@ export interface AccountOAuthSettings {
   redirectUri?: string;
   /** Fixed callback port; defaults to the redirect URI's port or 8090. */
   callbackPort?: number;
+  /**
+   * Unix-domain socket for the callback listener (#88) instead of the TCP
+   * port; the registered public HTTPS redirect URI is still what the browser
+   * calls (Caddy forwards it to this socket).
+   */
+  callbackSocket?: string;
   /** Test seam only: extra connect dependencies; serve never sets this. */
   deps?: Partial<OAuthDeps>;
 }
@@ -202,11 +208,14 @@ export class AccountOAuthFlow {
     this.current = { state: "pending", configured: true, message: "Warte auf Bestätigung im Browser …" };
 
     const extra = settings.deps ?? {};
-    const port = callbackPortFor(settings);
+    // A socket replaces the TCP port entirely (callbackPortFor would otherwise
+    // advertise 8090 for a public redirect).
+    const port = settings.callbackSocket === undefined ? callbackPortFor(settings) : undefined;
     const deps: OAuthDeps = {
       fetchIdentity: createGraphIdentityFetcher({ loginMethod: settings.loginMethod }),
       ...extra,
       ...(port === undefined ? {} : { port }),
+      ...(settings.callbackSocket === undefined ? {} : { socketPath: settings.callbackSocket }),
       ...(settings.redirectUri === undefined ? {} : { redirectUri: settings.redirectUri }),
       onAuthorizeUrl: (url) => {
         resolveUrl(url);

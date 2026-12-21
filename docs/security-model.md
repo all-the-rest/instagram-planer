@@ -1,6 +1,6 @@
 # Security model and threat notes
 
-**Status:** Partly implemented — `serve` can listen on a Unix socket instead of TCP for a proxy in a bridge network (#86, socket permissions are the boundary); transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. Persistent agent/MCP tokens with revocation, throttling and per-call audit (#66) ship as well. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); the Linux image-child sandbox is best-effort bubblewrap with an explicit warning when bwrap is missing (#69, no runtime proof in this repository); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
+**Status:** Partly implemented — `serve` can listen on a Unix socket instead of TCP for a proxy in a bridge network (#86, socket permissions are the boundary), and the interactive OAuth callback can bind its own Unix socket (#88); transport (#18) ships an isolated per-job image listener, simulated tunnel and CLI profile removal; approval/version pinning, human-only routes and stop-all (#20) ship with a local Ed25519 file key; multi-account OAuth, per-account Keychain or encrypted-file token storage and login-path refresh (#9, #69) ship against mocks. Persistent agent/MCP tokens with revocation, throttling and per-call audit (#66) ship as well. The macOS image-child sandbox is runtime-verified on macOS 27 (#3); the Linux image-child sandbox is best-effort bubblewrap with an explicit warning when bwrap is missing (#69, no runtime proof in this repository); a multi-OS user-presence signing key (#31: the platform-neutral signer interface and the macOS `keychain-prompt` signer ship; the Secure-Enclave backend needs an Apple Developer provisioning profile), real Meta consent/account verification (#1, operator-blocked) and a real Meta/OpenTunnel consent test remain open. #30 is decided: App Sandbox was evaluated and rejected for Keychain exposure; `sandbox-exec` stays with explicit Keychain/trust denies and a documented residual risk.
 
 This file records the planned trust boundaries and the most important
 constraints. Detailed implementation requirements and tests are in the linked
@@ -106,6 +106,20 @@ GitHub Issues.
   failed bind, while a live socket or a non-socket file is never deleted -
   serve refuses to start. MCP `tools/call` forwards back through the same
   socket, so the inner Agent API request stays local too.
+- **OAuth callback socket (#88):** `serve` can bind the interactive OAuth
+  callback on its own Unix socket (`IGPLAN_OAUTH_CALLBACK_SOCKET`; the CLI
+  equivalent is `accounts connect --callback-socket`). It follows the same
+  rules as the serve socket: umask `0077`, mode `0660`, a stale socket is
+  replaced only when proven dead, a live socket or non-socket file is refused,
+  and close removes only the bound inode (a foreign file that replaced the
+  path is restored, never deleted). The socket is the boundary: any process
+  that can open it is host-local. The browser/phone never opens it - Meta
+  redirects to the registered public HTTPS URI and the proxy forwards
+  `/callback`. The callback keeps its exact-path check, its Host allowlist
+  (exactly the redirect URI's host, derived from the operator-configured
+  public host when no redirect URI is given) and the 256-bit `state` compared
+  in constant time. A wrong Host or state is rejected without settling the
+  pending flow. No token or code is logged; the socket path is not a secret.
 - Residual risks, documented rather than hidden: the proxy is trusted to
   assert identities (its compromise is out of scope here); any local process
   can spoof forwarded headers because the listener is loopback or a local

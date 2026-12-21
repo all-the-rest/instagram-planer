@@ -166,6 +166,10 @@ Options
     --redirect-uri <url> Exact redirect URI already registered at Meta
                          (HTTPS unless loopback; starts no tunnel;
                          incompatible with --tunnel)
+    --callback-socket <path>
+                         Listen for the OAuth callback on a Unix socket instead
+                         of loopback TCP (requires --redirect-uri; also
+                         IGPLAN_OAUTH_CALLBACK_SOCKET)
     --token-store memory
                         Test-only store; requires IGPLAN_ALLOW_MEMORY_TOKENS=1
 
@@ -215,6 +219,10 @@ serve environment (values are operator secrets, never logged)
   IGPLAN_OAUTH_REDIRECT_URI Exact redirect URI registered at Meta (loopback
                            or an HTTPS tunnel); without it the loopback
                            callback uses port 8090
+  IGPLAN_OAUTH_CALLBACK_SOCKET
+                           Unix socket for the OAuth callback listener instead
+                           of TCP 8090 (Caddy forwards /callback to it); the
+                           redirect URI stays the public HTTPS URL
   IGPLAN_OAUTH_CONFIG_ID   Facebook Login for Business configuration id
                            (unified_login only)
   IGPLAN_IG_USER_ID        Meta IG user id; enable sync with the next variable
@@ -402,8 +410,15 @@ function agentTokensFromEnv(): Map<string, AgentToken> {
  * OAuth settings for the UI login (#36). The app secret is read once from the
  * serve environment and only passed along as a value; it is never printed.
  * Missing app id/secret keeps the UI login disabled instead of failing.
+ *
+ * With IGPLAN_OAUTH_CALLBACK_SOCKET (#88) the callback listens on a Unix
+ * socket instead of TCP 8090. The browser still needs a public HTTPS redirect:
+ * IGPLAN_OAUTH_REDIRECT_URI wins, otherwise exactly one configured public host
+ * gives https://<host>/callback; several or none are a usage error. The
+ * callback Host allowlist is derived from that one redirect host - never from
+ * the whole public host list.
  */
-function oauthSettingsFromEnv(): AccountOAuthSettings | undefined {
+function oauthSettingsFromEnv(publicHosts: readonly string[] = []): AccountOAuthSettings | undefined {
   // Empty values count as unset (#86): a template line `IGPLAN_APP_ID=` must
   // not turn into "half configured". One real value and one empty still fails
   // - the pair stays both-or-neither.
@@ -423,16 +438,37 @@ function oauthSettingsFromEnv(): AccountOAuthSettings | undefined {
     throw new AppError(ERROR_CODES.usage,
       "IGPLAN_OAUTH_CONFIG_ID is only supported with IGPLAN_OAUTH_LOGIN_METHOD=unified_login");
   }
+  const callbackSocket = envValue("IGPLAN_OAUTH_CALLBACK_SOCKET");
   const redirectRaw = process.env["IGPLAN_OAUTH_REDIRECT_URI"];
-  const redirectUri = redirectRaw === undefined || redirectRaw === ""
+  let redirectUri = redirectRaw === undefined || redirectRaw === ""
     ? undefined
     : assertRedirectUri(redirectRaw, true).toString();
+  if (callbackSocket !== undefined && redirectUri === undefined) {
+    // The browser cannot open a socket: keep a real HTTP(S) redirect. One
+    // exact public host is unambiguous; several (or none) would silently pick
+    // or guess one.
+    const single = publicHosts.length === 1 ? publicHosts[0] : undefined;
+    if (single !== undefined) {
+      // A loopback public host (local proxy) must stay plain HTTP: the
+      // callback listener has no TLS, and connectAccount rejects https
+      // loopback redirects.
+      const scheme = isLoopbackHost(single) ? "http" : "https";
+      redirectUri = assertRedirectUri(`${scheme}://${single}/callback`, true).toString();
+    } else if (publicHosts.length > 1) {
+      throw new AppError(ERROR_CODES.usage,
+        "IGPLAN_OAUTH_CALLBACK_SOCKET with several public hosts requires IGPLAN_OAUTH_REDIRECT_URI");
+    } else {
+      throw new AppError(ERROR_CODES.usage,
+        "IGPLAN_OAUTH_CALLBACK_SOCKET requires IGPLAN_OAUTH_REDIRECT_URI or IGPLAN_PUBLIC_HOSTS");
+    }
+  }
   return {
     appId,
     appSecret,
     loginMethod,
     ...(configId === undefined || configId === "" ? {} : { configId }),
     ...(redirectUri === undefined ? {} : { redirectUri }),
+    ...(callbackSocket === undefined ? {} : { callbackSocket }),
   };
 }
 
@@ -542,8 +578,10 @@ async function main(argv: string[]): Promise<number> {
       const db = openDatabase(config.databasePath);
       const repo = new Repository(db);
       const agentTokenStore = new AgentTokenStore(db);
-      const oauth = oauthSettingsFromEnv();
       const access = proxyAccessFromArgs(args);
+      // The public host(s) are already known here: with a callback socket and
+      // no explicit redirect, exactly one of them becomes the HTTPS redirect.
+      const oauth = oauthSettingsFromEnv(access?.publicHosts ?? []);
       // An empty environment value means "not set", like IGPLAN_TOKEN_KEY_FILE;
       // otherwise a shell default of "" would turn into a usage error.
       const uploadMaxEnv = process.env["IGPLAN_UPLOAD_MAX_BYTES"];
@@ -583,6 +621,10 @@ async function main(argv: string[]): Promise<number> {
       }
       if (oauth === undefined) {
         process.stdout.write("UI-Login deaktiviert: IGPLAN_APP_ID/IGPLAN_APP_SECRET nicht gesetzt.\n");
+      } else if (oauth.callbackSocket !== undefined) {
+        process.stdout.write(
+          `OAuth callback socket: ${oauth.callbackSocket} (redirect: ${oauth.redirectUri ?? "loopback"})\n`,
+        );
       }
       const shutdown = (): void => {
         void running.close().then(() => {
@@ -1014,6 +1056,19 @@ async function main(argv: string[]): Promise<number> {
           if (explicitRedirect !== undefined && useTunnel) {
             throw new AppError(ERROR_CODES.usage, "--redirect-uri and --tunnel are mutually exclusive");
           }
+          // #88: a Unix socket replaces the local TCP callback listener. The
+          // browser still calls the registered public HTTPS redirect, so one
+          // must be given; a tunnel always targets a TCP port.
+          const callbackSocket = optionalStringFlag(args, "callback-socket") ?? envValue("IGPLAN_OAUTH_CALLBACK_SOCKET");
+          if (callbackSocket !== undefined && useTunnel) {
+            throw new AppError(ERROR_CODES.usage, "--callback-socket and --tunnel are mutually exclusive");
+          }
+          if (callbackSocket !== undefined && explicitRedirect === undefined) {
+            throw new AppError(ERROR_CODES.usage, "--callback-socket requires --redirect-uri <url>");
+          }
+          if (callbackSocket !== undefined && portRaw !== undefined) {
+            throw new AppError(ERROR_CODES.usage, "--callback-socket replaces --port");
+          }
           // Validated here for the consent decision; connectAccount validates
           // the same URI again before opening a listener.
           const explicitUrl = explicitRedirect === undefined ? undefined : assertRedirectUri(explicitRedirect, true);
@@ -1026,9 +1081,11 @@ async function main(argv: string[]): Promise<number> {
           const effectiveRedirectPort = explicitUrl === undefined
             ? undefined
             : explicitPort ?? (explicitUrl.protocol === "http:" ? 80 : 443);
-          const callbackPort = port
-            ?? (loopbackRedirect ? effectiveRedirectPort : undefined)
-            ?? (useTunnel || explicitUrl !== undefined ? DEFAULT_OAUTH_CALLBACK_PORT : undefined);
+          const callbackPort = callbackSocket !== undefined
+            ? undefined
+            : port
+              ?? (loopbackRedirect ? effectiveRedirectPort : undefined)
+              ?? (useTunnel || explicitUrl !== undefined ? DEFAULT_OAUTH_CALLBACK_PORT : undefined);
           if ((useTunnel || explicitUrl !== undefined) && callbackPort === 0) {
             throw new AppError(ERROR_CODES.usage,
               "--tunnel or --redirect-uri requires a fixed --port (0 is not allowed)");
@@ -1079,6 +1136,7 @@ async function main(argv: string[]): Promise<number> {
               oauthDeps: {
                 fetchIdentity: createGraphIdentityFetcher({ loginMethod }),
                 ...(callbackPort === undefined ? {} : { port: callbackPort }),
+                ...(callbackSocket === undefined ? {} : { socketPath: callbackSocket }),
                 ...(explicitRedirect === undefined ? {} : { redirectUri: explicitRedirect }),
                 ...(useTunnel ? {
                   // Filled after the listener is bound: the tunnel targets the
