@@ -82,10 +82,10 @@ export interface Identity {
  * Identity lookup through the Graph API with the token in the Authorization
  * header (never in a URL). Injectable in tests; no network in account tests.
  *
- * An explicit `igUserId` is read directly (`/{id}?fields=id,username`): a
- * Unified Login user token can read that account even when
- * `me/assigned_instagram_accounts` returns nothing (#90). Without it the
- * discovery path applies.
+ * An explicit `igUserId` (unified_login only) is read directly
+ * (`/{id}?fields=id,username`): a Unified Login user token can read that
+ * account even when `me/assigned_instagram_accounts` returns nothing (#90).
+ * Without it the discovery path applies.
  */
 export function createGraphIdentityFetcher(options: {
   loginMethod: LoginMethod;
@@ -101,6 +101,11 @@ export function createGraphIdentityFetcher(options: {
   // path, query or another host (the CLI validates the same way).
   if (requestedId !== undefined && !/^[0-9]+$/u.test(requestedId)) {
     throw new AppError(ERROR_CODES.validation, "igUserId must be a numeric Meta IG user id");
+  }
+  // The explicit id replaces the assigned-accounts discovery, which only
+  // unified_login has. On instagram_login it would silently drop account_type.
+  if (requestedId !== undefined && options.loginMethod !== "unified_login") {
+    throw new AppError(ERROR_CODES.validation, "igUserId is only supported with unified_login");
   }
   return async (accessToken: string): Promise<Identity> => {
     const base = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;

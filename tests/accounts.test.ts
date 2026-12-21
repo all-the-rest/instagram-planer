@@ -283,6 +283,10 @@ test("an explicit IG user id is read directly and must match exactly", async () 
     /numeric Meta IG user id/u);
   assert.throws(() => createGraphIdentityFetcher({ loginMethod: "unified_login", igUserId: "" }),
     /numeric Meta IG user id/u);
+  // The explicit id replaces unified_login's discovery list; on
+  // instagram_login it would silently drop the account_type field.
+  assert.throws(() => createGraphIdentityFetcher({ loginMethod: "instagram_login", igUserId: "17841405677319202" }),
+    /only supported with unified_login/u);
 });
 
 test("connect passes the config id to the authorize URL", async () => {
@@ -1472,7 +1476,7 @@ test("CLI accounts connect fails closed on malformed or conflicting redirect fla
   }
 });
 
-test("CLI accounts connect takes --ig-user-id over the IGPLAN_IG_USER_ID default", async () => {
+test("CLI accounts connect takes --ig-user-id only for unified_login", async () => {
   const dir = mkdtempSync(join(tmpdir(), "igplan-accounts-ig-user-"));
   const env = { ...process.env, IGPLAN_ALLOW_MEMORY_TOKENS: "1", IGPLAN_TEST_SECRET: "test-secret" };
   const base = [
@@ -1485,15 +1489,29 @@ test("CLI accounts connect takes --ig-user-id over the IGPLAN_IG_USER_ID default
     assert.equal(fromEnv.code, 2, fromEnv.stderr);
     assert.match(fromEnv.stderr, /IGPLAN_IG_USER_ID must be a numeric Meta IG user id/u);
 
-    // A valid env default is accepted without the flag.
-    const envDefault = await cli([...base, "--redirect-uri", "not-a-url"],
+    // The default login method is instagram_login: the explicit id is refused
+    // (its discovery path carries account_type). The env variable itself stays
+    // the Graph target for sync/publish, but not for this OAuth lookup.
+    const defaultMethod = await cli(base, { ...env, IGPLAN_IG_USER_ID: "17841405677319202" });
+    assert.equal(defaultMethod.code, 2, defaultMethod.stderr);
+    assert.match(defaultMethod.stderr, /only supported with --login-method unified_login/u);
+
+    const explicitInstagram = await cli(
+      [...base, "--login-method", "instagram_login", "--ig-user-id", "17841405677319202"], env,
+    );
+    assert.equal(explicitInstagram.code, 2, explicitInstagram.stderr);
+    assert.match(explicitInstagram.stderr, /only supported with --login-method unified_login/u);
+
+    // unified_login accepts the env default; the malformed redirect is the
+    // next (unrelated) failure.
+    const envDefault = await cli([...base, "--login-method", "unified_login", "--redirect-uri", "not-a-url"],
       { ...env, IGPLAN_IG_USER_ID: "17841405677319202" });
     assert.equal(envDefault.code, 3, envDefault.stderr);
     assert.match(envDefault.stderr, /redirectUri must be an absolute http\(s\) URL/u);
 
     // The flag wins over the env value: the invalid env is never read.
     const flagWins = await cli(
-      [...base, "--ig-user-id", "17841405677319202", "--redirect-uri", "not-a-url"],
+      [...base, "--login-method", "unified_login", "--ig-user-id", "17841405677319202", "--redirect-uri", "not-a-url"],
       { ...env, IGPLAN_IG_USER_ID: "not-a-number" },
     );
     assert.equal(flagWins.code, 3, flagWins.stderr);

@@ -38,8 +38,7 @@
   <dict>
     <key>IGPLAN_ACCOUNT_ID</key>
     <string>REPLACE_WITH_ACCOUNT_ID</string>
-    <key>IGPLAN_IG_USER_ID</key>
-    <string>REPLACE_WITH_IG_USER_ID</string>
+    <!-- Optional Graph target, digits only (e.g. 17841400000000000); leave unset when unused. -->
     <!-- Deliberately no IGPLAN_META_ACCESS_TOKEN: see docs/scheduler.md. -->
   </dict>
 </dict>

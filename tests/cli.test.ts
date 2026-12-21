@@ -36,6 +36,21 @@ test("unknown command exits with usage code 2", async () => {
   assert.match(result.stderr, /usage:/);
 });
 
+test("run-due refuses a non-numeric IGPLAN_IG_USER_ID before building Graph paths", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-run-due-env-"));
+  try {
+    const result = await cli(["run-due", "--data-dir", join(dir, "data")], {
+      IGPLAN_IG_USER_ID: "../../me",
+    });
+    assert.equal(result.code, 2, result.stderr);
+    assert.match(result.stderr, /IGPLAN_IG_USER_ID must be a numeric Meta IG user id/u);
+    // The raw value never appears in the message (and no token is involved).
+    assert.equal(result.stderr.includes("../../me"), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("tunnel requires the remove-profile subcommand without touching the profile", async () => {
   const result = await cli(["tunnel"]);
   assert.equal(result.code, 2);

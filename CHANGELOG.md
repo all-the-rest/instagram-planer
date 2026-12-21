@@ -258,6 +258,16 @@ All notable changes to this project are documented here. Format based on
 
 ### Fixed
 
+- **IG account selection review follow-ups (#92)**: `--ig-user-id`/
+  `IGPLAN_IG_USER_ID` now only feeds the OAuth identity lookup on
+  `unified_login`; on `instagram_login` (the default) `accounts connect` is a
+  usage error and the identity fetcher rejects the combination, so the
+  discovery path keeps `account_type`. The same environment variable stays the
+  Graph target for sync and jobs, and its value is validated as digits-only at
+  the `serve` sync and `run-due` boundaries before any Graph path is built. The
+  UI login passes it through only for `unified_login`, and
+  `docs/architecture.md` now says that exactly one discovered account or an
+  explicit IG user id connects, since a Unified Login user token may see none.
 - **Image isolation in production (#85)**: the publish job and target
   pipelines now default to the sandboxed image child (`sandbox-exec` on macOS,
   bubblewrap on Linux). `inProcess: true` is an explicit test-only opt-in and

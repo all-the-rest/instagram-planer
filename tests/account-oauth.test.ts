@@ -139,6 +139,33 @@ test("oauth routes stay disabled without app credentials", async () => {
   });
 });
 
+test("a synchronously failing identity setup leaves no pending OAuth flow", async () => {
+  await withServer(async ({ url }) => {
+    const call = client(url);
+    // igUserId with instagram_login throws inside start() before a flow runs.
+    // A second start must not wait forever on the first flow's authorize URL.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const response = await call("/api/v1/accounts/oauth/start", {
+        method: "POST",
+        body: "{}",
+        signal: AbortSignal.timeout(2000),
+      });
+      assert.equal(response.status, 400, `start attempt ${attempt}`);
+      const body = (await response.json()) as { error: { message: string } };
+      assert.match(body.error.message, /only supported with unified_login/u);
+    }
+    const status = (await (await call("/api/v1/accounts/oauth/status")).json()) as Record<string, unknown>;
+    assert.equal(status["state"], "idle");
+  }, {
+    oauth: {
+      appId: "app-1",
+      appSecret: SECRET,
+      loginMethod: "instagram_login",
+      igUserId: "17841405677319202",
+    },
+  });
+});
+
 test("oauth start is human-only and a repeated call returns the same authorize URL", async () => {
   const oauth = await startOAuthMock();
   const agentTokens = new Map([["agent-token", { capabilities: ["draft:read"] }]]);

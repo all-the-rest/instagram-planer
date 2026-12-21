@@ -148,7 +148,8 @@ private filenames, paths or tokens appear here.
    The web UI can also connect and disconnect the account (#36) when `serve`
    starts with `IGPLAN_APP_ID` and `IGPLAN_APP_SECRET` (optional
    `IGPLAN_OAUTH_LOGIN_METHOD`, `IGPLAN_OAUTH_REDIRECT_URI`,
-   `IGPLAN_OAUTH_CALLBACK_SOCKET`, `IGPLAN_OAUTH_CONFIG_ID`, `IGPLAN_IG_USER_ID`).
+   `IGPLAN_OAUTH_CALLBACK_SOCKET`, `IGPLAN_OAUTH_CONFIG_ID`, `IGPLAN_IG_USER_ID`
+   – the latter only for `unified_login`).
    Without them the account panel falls back to the terminal commands above;
    the secret never reaches the browser.
 6. **Review matching and ideas.** `POST /api/v1/archive/matching` proposes
@@ -435,7 +436,7 @@ stay terminal Mac actions.
 | --- | --- |
 | `pnpm cli accounts list` | Connected accounts and token states (no secrets). |
 | `pnpm cli accounts status` | Login-path capability matrix (`publish`, `insights`, `refresh`) and token states. |
-| `pnpm cli accounts connect --app-id <id> --app-secret-env <NAME> [--login-method instagram_login|unified_login] [--config-id <id>] [--ig-user-id <id>] [--no-browser] [--port <n>] [--callback-socket <path>] [--tunnel | --redirect-uri <url>]` | Official OAuth connect (loopback by default); requires `link_meta_account` consent, plus `start_tunnel` for any non-loopback redirect. `--tunnel` opens the fixed `igplan-oauth` route and binds the local callback on port 8090, printing the exact HTTPS redirect URI to register at Meta. `--redirect-uri` uses an already registered URI: a loopback URI binds its own port, a public one defaults to 8090 (incompatible with `--tunnel`). `--callback-socket` (or `IGPLAN_OAUTH_CALLBACK_SOCKET`) binds a Unix socket instead of the TCP port and therefore requires `--redirect-uri`; it is incompatible with `--tunnel` and replaces `--port`. `--config-id` is the Facebook Login for Business configuration for `unified_login` (it replaces the scope list; the app's configuration id is shown in the dashboard). `--ig-user-id` (digits only; default `IGPLAN_IG_USER_ID`) reads the identity directly from `/{id}?fields=id,username` instead of requiring exactly one assigned Instagram account. Secret read from the named env variable, never argv. |
+| `pnpm cli accounts connect --app-id <id> --app-secret-env <NAME> [--login-method instagram_login|unified_login] [--config-id <id>] [--ig-user-id <id>] [--no-browser] [--port <n>] [--callback-socket <path>] [--tunnel | --redirect-uri <url>]` | Official OAuth connect (loopback by default); requires `link_meta_account` consent, plus `start_tunnel` for any non-loopback redirect. `--tunnel` opens the fixed `igplan-oauth` route and binds the local callback on port 8090, printing the exact HTTPS redirect URI to register at Meta. `--redirect-uri` uses an already registered URI: a loopback URI binds its own port, a public one defaults to 8090 (incompatible with `--tunnel`). `--callback-socket` (or `IGPLAN_OAUTH_CALLBACK_SOCKET`) binds a Unix socket instead of the TCP port and therefore requires `--redirect-uri`; it is incompatible with `--tunnel` and replaces `--port`. `--config-id` is the Facebook Login for Business configuration for `unified_login` (it replaces the scope list; the app's configuration id is shown in the dashboard). `--ig-user-id` (`unified_login` only; digits only; default `IGPLAN_IG_USER_ID`) reads the identity directly from `/{id}?fields=id,username` instead of requiring exactly one assigned Instagram account. Secret read from the named env variable, never argv. |
 | `pnpm cli accounts switch <id>` | Select the active account. |
 | `pnpm cli accounts refresh <id>` | Proactive refresh where the login path allows it. |
 | `pnpm cli accounts disconnect <id>` | Delete token/metadata; drafts and jobs are kept. |

@@ -144,27 +144,47 @@ test("serve wires the OAuth callback socket and derives the public redirect", as
   }
 });
 
-test("serve validates IGPLAN_IG_USER_ID for the UI login and passes it through", async () => {
+test("serve validates IGPLAN_IG_USER_ID and passes it to the UI login only for unified_login", async () => {
   const dir = mkdtempSync(join(tmpdir(), "igplan-serve-ig-user-"));
+  const appEnv = { IGPLAN_APP_ID: "123456", IGPLAN_APP_SECRET: "test-secret" };
   try {
     const invalid = await cli(["serve", "--data-dir", join(dir, "data-a")], {
-      IGPLAN_APP_ID: "123456",
-      IGPLAN_APP_SECRET: "test-secret",
+      ...appEnv,
       IGPLAN_IG_USER_ID: "not-a-number",
     });
     assert.equal(invalid.code, 2);
     assert.match(invalid.stderr, /IGPLAN_IG_USER_ID must be a numeric Meta IG user id/u);
+    assert.equal(invalid.stderr.includes("not-a-number"), false);
 
-    // A numeric id is accepted (the login flow uses it for the identity lookup).
-    const served = await startServe(["--data-dir", join(dir, "data-b")], {
-      IGPLAN_APP_ID: "123456",
-      IGPLAN_APP_SECRET: "test-secret",
-      IGPLAN_IG_USER_ID: "17841405677319202",
-    });
+    // The same variable is the Graph target for sync: with the default
+    // instagram_login it must not change the OAuth identity lookup (which
+    // keeps account_type from its discovery response).
+    const instagram = await serveUntil(
+      ["--data-dir", join(dir, "data-b")],
+      { ...appEnv, IGPLAN_IG_USER_ID: "17841405677319202" },
+      /IGPLAN_IG_USER_ID is only used for the OAuth lookup with unified_login/u,
+    );
     try {
-      assert.equal((await fetch(`${served.url}/api/health`)).status, 200);
+      assert.match(instagram.stdout, /OAuth login: instagram_login\n/u);
+      assert.equal(/explicit IG user id/u.test(instagram.stdout), false, instagram.stdout);
     } finally {
-      await served.stop();
+      await instagram.stop();
+    }
+
+    // Unified Login: the env value reaches the UI login settings the OAuth
+    // flow is built from (not just a healthy server).
+    const unified = await serveUntil(
+      ["--data-dir", join(dir, "data-c")],
+      { ...appEnv, IGPLAN_OAUTH_LOGIN_METHOD: "unified_login", IGPLAN_IG_USER_ID: "17841405677319202" },
+      /OAuth login: unified_login \(explicit IG user id 17841405677319202\)/u,
+    );
+    try {
+      assert.match(
+        unified.stdout,
+        /OAuth login: unified_login \(explicit IG user id 17841405677319202\)/u,
+      );
+    } finally {
+      await unified.stop();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
