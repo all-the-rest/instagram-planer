@@ -63,6 +63,13 @@ private filenames, paths or tokens appear here.
   `igplan consent revoke` only removes consent grants; it does not delete data.
   Deletion is irreversible and never touches originals on your source volumes.
 
+- **Docker / VPS.** The planner can run as a container on the Linux VPS
+  (`Dockerfile`, `ops/docker/`). The image runs `serve` on loopback only and
+  uses host networking, because a published Docker port would appear as a
+  non-loopback peer and be rejected. Build, migration and the Caddy hand-off
+  are in [deployment.md](deployment.md); the container scheduler trigger is in
+  [scheduler.md](scheduler.md).
+
 ## 2. First run
 
 1. **Configure photo classification.** The mapping lives in SQLite, not in a

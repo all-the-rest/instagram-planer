@@ -1,0 +1,32 @@
+# Template: systemd system service for one due-job pass in the Docker
+# deployment (#69). Install to /etc/systemd/system/igplan-scheduler-docker.service,
+# replace every ABS/PATH placeholder, then pair it with
+# igplan-scheduler-docker.timer.
+# Never put secrets in this file: the container gets them from
+# ops/docker/.env through docker compose.
+[Unit]
+Description=Instagram-Planer due-job scheduler in Docker (one pass)
+After=docker.service
+Requires=docker.service
+# A failing pass is retried, but a crash loop is bounded.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+# Runs as root by default; a dedicated user needs docker group access.
+WorkingDirectory=/ABS/PATH/TO/instagram-planer/ops/docker
+# One pass in the running serve container: it already has the data mount, the
+# token key mount and the Meta credentials from .env. If the container is
+# down the pass fails and the next timer tick retries.
+ExecStart=/usr/bin/docker compose exec -T igplan node src/cli.ts run-due --once --data-dir /data
+# Alternative independent of a running serve container (one-off container with
+# the same mounts and environment):
+# ExecStart=/usr/bin/docker compose run --rm -T igplan run-due --once --data-dir /data
+# Retry a failed pass (lock conflict, network, Meta error) after 30s; the next
+# timer tick is merged while the unit is still running.
+Restart=on-failure
+RestartSec=30s
+# A hung pass must not block the scheduler forever (its lock then goes stale).
+TimeoutStartSec=15min
+UMask=0077

@@ -1,0 +1,62 @@
+# Docker Compose deployment for the VPS (#69).
+#
+# Usage from this directory:
+#   cp .env.docker.example .env   # then edit, keep it 0600
+#   docker compose build
+#   docker compose up -d
+#
+# Host networking is deliberate. The app accepts a request only when its TCP
+# peer is loopback (see docs/security-model.md, invariant I8), because the
+# loopback peer is the reverse-proxy trust boundary. A published Docker port
+# is DNAT'ed, so the container sees the bridge gateway as its peer and Caddy
+# would get 421 - even for a browser on the host. With network_mode: host,
+# serve binds 127.0.0.1:${IGPLAN_PORT} on the host itself: nothing is reachable
+# from the network and `ports:` is unnecessary. Do not add a port mapping.
+#
+# Two loopback ports matter: serve listens on IGPLAN_PORT (8091 in the
+# template) and the UI OAuth login binds the fixed callback port 8090. Keep
+# them distinct - the same port means "Instagram verbinden" fails with
+# EADDRINUSE. The proxy forwards the site to 8091 and the public callback path
+# to 8090.
+
+name: instagram-planer
+
+services:
+  igplan:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: instagram-planer:local
+    container_name: igplan
+    restart: unless-stopped
+    network_mode: host
+    init: true
+    env_file:
+      - .env
+    environment:
+      # Mounted read-only below. env_file also exports the host-path variables
+      # (IGPLAN_*_HOST) into the container, but the app only uses this
+      # in-container path.
+      IGPLAN_TOKEN_KEY_FILE: /run/secrets/token.key
+    volumes:
+      - ${IGPLAN_DATA_DIR_HOST:-/srv/instagram-planer/data}:/data
+      - ${IGPLAN_TOKEN_KEY_HOST:-/srv/instagram-planer/secrets/token.key}:/run/secrets/token.key:ro
+    # Fixed non-root identity; the host directories must be owned by it.
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 30s
+    # Runaway protection: one Node process with SQLite needs far less.
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 2.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
