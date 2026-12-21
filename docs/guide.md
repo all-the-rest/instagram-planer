@@ -95,6 +95,45 @@ private filenames, paths or tokens appear here.
    unmarked exports are distinguishable. There is no separate classification
    test command: run `ingest` on harmless synthetic copies and read the counts
    (`tests/helpers/jpeg.ts:testClassification` shows a config).
+
+   `serve` re-reads the config and hold for every upload, so `set`/`reset`/
+   `hold-unlabeled` from another terminal apply without a restart. `ingest`,
+   `ingest revalidate` and `run-due` read them once at start.
+
+   **Two version strings.** `classification show` prints the 16-hex
+   `classification version` (a hash of the config) and the full
+   `eligibility version` `<semantics>:<that hash>@hold|open` (e.g.
+   `3:1a2b3c4d5e6f7788@hold`). The leading number is the matcher-semantics
+   version: a change to how markers are matched bumps it, so decisions from an
+   older release are stale even if the config text is unchanged. Assets store
+   exactly the full eligibility version, so a stored asset version can be
+   traced back to a config by the hash it contains. A policy change makes
+   older asset decisions **stale**: `approve` and `run-due` refuse them (fail
+   closed) until `ingest revalidate --asset <id> --volume-root <root>` (or
+   `run-due --volume-root`) re-evaluates them under the current policy. Assets
+   recorded before versioned decisions (no or an opaque version) are treated
+   as stale too - revalidate them once after upgrading. A yellow confirmation
+   is bound to the signed approval: after a policy change it must be given
+   again in a new approval. `classification show --json` can be fed
+   straight back into `classification set`; the display versions are verified,
+   not trusted.
+
+   **Migration from the old `export-profile.json`** (the pre-#67/#71 format):
+   map its custom `redLabels` to `forbidden.lightroomLabel`, `yellowLabels` to
+   `anonymous.lightroomLabel` and keep the German filename markers in
+   `*.filename` unless your naming convention differs. The old `confirmed`
+   flag becomes the hold: `confirmed: false` corresponds to `hold-unlabeled on`
+   (fail closed), `confirmed: true` to `off` only after you re-checked the
+   mapping. **Do not turn the hold off while a formerly red label is not
+   mapped** - an unmapped label would become green. Verify with
+   `classification show` and a test ingest before publishing:
+
+   ```json
+   {
+     "forbidden": { "filename": ["Rot", "Red"], "lightroomLabel": ["Red", "Rot"] },
+     "anonymous": { "filename": ["Gelb", "Yellow"], "lightroomLabel": ["Yellow", "Gelb"] }
+   }
+   ```
 2. **Ingest image locations.** Run once per location (article export folder,
    extra-image folder, mounted source). `--volume-root` is the stable root and
    `--volume-label` the human label; original names and paths stay in the DB:
@@ -322,9 +361,13 @@ instead of copying them to the Mac first:
 pnpm cli serve
 ```
 
-The upload policy is the stored classification config (`classification show`);
-there is no per-serve profile. With `classification hold-unlabeled on` an
-unmarked upload stays `unknown` and is refused. In the UI open **Neuer Entwurf**
+The upload policy is the stored classification config (`classification show`),
+re-read for every upload. Upload is deliberately always enabled: since #67/#71
+there is no per-serve profile opt-in any more, because a policy always exists
+(the validated defaults fail closed) and the route is still a human-session
+route with a size cap and the full ingest pipeline. With `classification
+hold-unlabeled on` an unmarked upload stays `unknown` and is refused. In the UI
+open **Neuer Entwurf**
 and use **Bild vom Gerät hochladen**. The endpoint is `POST /api/v1/assets/upload`
 (human session; cookie-authenticated calls need the CSRF token, never an agent
 capability).

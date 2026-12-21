@@ -409,10 +409,12 @@ public entry point for this callback.
   endpoint is throttled and locked out per source, and every call is audited
   without arguments.
 - **Upload is an editor ingest path (#52):** `POST /api/v1/assets/upload`
-  (the classification config comes from SQLite) streams one JPEG into a
-  private temporary file, then reuses the ingest pipeline (filename rules,
-  classification gate, labels, sanitizing). It is session-only - no agent
-  capability - and the client name never becomes a path. Uploaded assets get
+  (the classification config comes from SQLite and is re-read per upload in
+  `serve`) streams one JPEG into a private temporary file, then reuses the
+  ingest pipeline (filename rules, classification gate, labels, sanitizing).
+  The route is always enabled - the stored config has validated fail-closed
+  defaults, so there is nothing to opt into - and it is session-only, with no
+  agent capability; the client name never becomes a path. Uploaded assets get
   the synthetic `Upload` volume identity and no source path.
 - Approval must be a real human action outside agent-controlled browser/API:
   on macOS, the private confirmation window signs the canonical approval

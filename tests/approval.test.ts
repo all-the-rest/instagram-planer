@@ -19,6 +19,10 @@ import { resolveConfig, type AppConfig } from "../src/core/config.ts";
 import { AppError } from "../src/core/errors.ts";
 import { sanitizeJpeg } from "../src/ingest/jpeg.ts";
 import { reconcilePublishJob, runPublishJob, type PublishDeps } from "../src/publish/pipeline.ts";
+import {
+  CLASSIFICATION_CONFIG_KEY,
+  currentEligibilityVersion, DEFAULT_CLASSIFICATION, saveClassification, saveHoldUnlabeled,
+} from "../src/policy/classification.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository, type DraftFormat } from "../src/store/repository.ts";
 import { activeImageSessionCount, startImageJobSession } from "../src/transport/image-session.ts";
@@ -75,7 +79,7 @@ function fixture(options: {
   for (let index = 0; index < count; index++) {
     const assetId = repo.registerAsset({
       classification: options.classification ?? "green",
-      classificationVersion: options.version ?? "v1",
+      classificationVersion: options.version ?? currentEligibilityVersion(repo),
       originalName: `geheim-${index}.jpg`,
       contentHash: `hash-${index}`,
     });
@@ -444,7 +448,7 @@ test("yellow confirmation is mandatory and bound to the signed payload", () => {
       accountId: "acc", yellowNoNamesConfirmed: true,
     });
     assert.deepEqual(created.payload.yellow?.statement, "no_depicted_person_named");
-    assert.deepEqual(created.payload.yellow?.assetVersions, { [f.assetIds[0] ?? ""]: "v1" });
+    assert.deepEqual(created.payload.yellow?.assetVersions, { [f.assetIds[0] ?? ""]: currentEligibilityVersion(f.repo) });
     assert.equal(verifyApproval(f.repo, f.config, created.approvalId).ok, true);
 
     // A re-signed payload with an old policy version is still rejected.
@@ -466,8 +470,95 @@ test("yellow confirmation is mandatory and bound to the signed payload", () => {
   }
 });
 
-// ------------------------------------------------ dangerous actions are CLI-only
+test("a policy change after ingest makes the stored decision stale", () => {
+  const f = fixture();
+  try {
+    // The stored version is compared against the CURRENT policy, whatever the
+    // asset recorded: approval and verification must bind it to the current one.
+    const current = currentEligibilityVersion(f.repo);
+    f.assetIds.forEach((id, index) => {
+      f.repo.registerAsset({ id, classification: "green", classificationVersion: current, contentHash: `hash-${index}` });
+    });
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    assert.deepEqual(verifyApproval(f.repo, f.config, created.approvalId), { ok: true, reasons: [] });
 
+    // Tightening the policy after the approval must invalidate it, not keep
+    // the old decision silently valid.
+    saveClassification(f.repo, {
+      ...DEFAULT_CLASSIFICATION,
+      forbidden: { ...DEFAULT_CLASSIFICATION.forbidden, filename: ["Neu"] },
+    });
+    assert.throws(
+      () => createApproval(f.repo, f.config, f.draftId, { accountId: "acc" }),
+      (error: unknown) => error instanceof AppError && error.code === "policy" && /stale_policy/.test(error.message),
+    );
+    const stale = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(stale.ok, false);
+    assert.match(stale.reasons.join(" "), /stale_policy/u);
+
+    // Re-evaluating the asset under the new policy (what `ingest revalidate`
+    // records) makes the same green decision current again.
+    const refreshed = currentEligibilityVersion(f.repo);
+    f.assetIds.forEach((id, index) => {
+      f.repo.registerAsset({ id, classification: "green", classificationVersion: refreshed, contentHash: `hash-${index}` });
+    });
+    assert.deepEqual(verifyApproval(f.repo, f.config, created.approvalId), { ok: true, reasons: [] });
+
+    // The hold flag is part of the policy version: changing it is just as
+    // invalidating as changing the marker config.
+    saveHoldUnlabeled(f.repo, false);
+    const held = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(held.ok, false);
+    assert.match(held.reasons.join(" "), /stale_policy/u);
+  } finally {
+    f.close();
+  }
+});
+
+test("a legacy asset version is stale, not silently accepted", () => {
+  const f = fixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    assert.deepEqual(verifyApproval(f.repo, f.config, created.approvalId), { ok: true, reasons: [] });
+
+    // Simulate a database from an older release: the asset decision has an
+    // opaque version that carries no comparable policy identity. It must be
+    // treated as stale (fail closed), never as "matches itself".
+    f.assetIds.forEach((id, index) => {
+      f.repo.registerAsset({ id, classification: "green", classificationVersion: "v1", contentHash: `hash-${index}` });
+    });
+    const stale = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(stale.ok, false);
+    assert.match(stale.reasons.join(" "), /stale_policy/u);
+
+    // `ingest revalidate` heals it by recording the current version.
+    f.assetIds.forEach((id, index) => {
+      f.repo.registerAsset({ id, classification: "green", classificationVersion: currentEligibilityVersion(f.repo), contentHash: `hash-${index}` });
+    });
+    assert.deepEqual(verifyApproval(f.repo, f.config, created.approvalId), { ok: true, reasons: [] });
+  } finally {
+    f.close();
+  }
+});
+
+test("an unreadable classification setting fails verification instead of throwing", () => {
+  const f = fixture();
+  try {
+    const created = createApproval(f.repo, f.config, f.draftId, { accountId: "acc" });
+    saveClassification(f.repo, DEFAULT_CLASSIFICATION);
+    f.repo.db
+      .prepare("UPDATE settings SET value_json = ? WHERE key = ?")
+      .run("{not json", CLASSIFICATION_CONFIG_KEY);
+    // run-due asks for a verdict, so this must be a reason, never an exception.
+    const result = verifyApproval(f.repo, f.config, created.approvalId);
+    assert.equal(result.ok, false);
+    assert.match(result.reasons.join(" "), /classification policy is unreadable/u);
+  } finally {
+    f.close();
+  }
+});
+
+// ------------------------------------------------ dangerous actions are CLI-only
 test("approval/export/preview/stop-all HTTP routes are gone, even with a valid session", async () => {
   const f = fixture();
   try {
@@ -754,7 +845,7 @@ test("CLI approve signs on a seeded DB and status/stop-all read the overview", a
       const draft = repo.createDraft({ format: "feed", sourceKind: "folder", caption: "CLI", accountId: "acc" });
       draftId = draft.id;
       const assetId = repo.registerAsset({
-        classification: "green", contentHash: "h", originalName: "privat-cli.jpg",
+        classification: "green", classificationVersion: currentEligibilityVersion(repo), contentHash: "h", originalName: "privat-cli.jpg",
       });
       repo.addDraftImage(draft.id, assetId, { altText: "Alt" });
       grantRights(repo, [assetId]);

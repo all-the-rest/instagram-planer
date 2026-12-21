@@ -286,6 +286,16 @@ tests, never as a deployment mode.
   English (`Red`, `Yellow`); both map to the same classes. Red wins over
   anything; unknown/damaged metadata and unmarked images under the hold stay
   private as unknown.
+- A classification change never leaves an old decision silently valid:
+  approvals store and verify the full policy version (`<semantics>:<config
+  hash>@hold|open`) against the current settings, so `classification set`/
+  `hold-unlabeled` and a matcher-semantics upgrade make older decisions stale
+  and block them. `run-due --volume-root` re-evaluates the assets only when
+  verification would otherwise refuse an approval, and `ingest revalidate`
+  refreshes one asset. Legacy decisions without a comparable version are stale
+  as well and heal through the same revalidation. A source that is merely
+  unavailable (ejected volume, unreadable file) skips the pass instead of
+  failing the job.
 - State is revalidated when a file changes, a volume is ejected/reconnected, a
   draft reopens, and before AI hand-off, export, scheduling and publishing.
 - After a later block: remove source from allowed view, invalidate/remove

@@ -17,7 +17,7 @@ import { HttpGraphClient } from "./archive/meta-graph.ts";
 import { AGENT_CAPABILITIES, AgentTokenStore } from "./agent/tokens.ts";
 import { openDatabase } from "./store/db.ts";
 import { Repository, type RightsScopeKind } from "./store/repository.ts";
-import { ReferenceProtectPlugin } from "./policy/reference-plugin.ts";
+import { ReferenceProtectPlugin, ReloadingReferenceProtectPlugin, referencePluginFor } from "./policy/reference-plugin.ts";
 import { grantConsent, listConsent, requireConsent, revokeConsent } from "./policy/consent.ts";
 import {
   capabilitiesFor,
@@ -41,10 +41,10 @@ import {
 import { createTokenStore, MemoryTokenStore, UNSUPPORTED_TOKEN_STORE_MESSAGE, type TokenStore, type TokenStoreOptions } from "./accounts/token-store.ts";
 import {
   classificationVersion,
-  DEFAULT_CLASSIFICATION,
-  loadClassification,
-  loadHoldUnlabeled,
-  parseClassification,
+  eligibilityVersion,
+  loadClassificationSettings,
+  parseClassificationDocument,
+  resetClassification,
   saveClassification,
   saveHoldUnlabeled,
 } from "./policy/classification.ts";
@@ -56,7 +56,9 @@ import { fetchWebsiteFeed } from "./sources/website.ts";
 import { listSourceSnapshots, syncWebsiteFeed } from "./sources/website-sync.ts";
 import { openOAuthTunnel, OpenTunnelProvider, type OAuthTunnel } from "./transport/tunnel.ts";
 import { runPublishTarget } from "./publish/target-pipeline.ts";
-import { nextDue, nextDueTarget, runDueJobs } from "./scheduler/run-due.ts";
+import { nextDue, nextDueTarget } from "./scheduler/due-times.ts";
+import { runDueJobs } from "./scheduler/run-due.ts";
+import type { RevalidationVerdict } from "./scheduler/source-check.ts";
 
 const USAGE = `Usage: igplan <command> [options]
 
@@ -602,12 +604,32 @@ function proxyAccessFromArgs(args: ParsedArgs): AccessOptions | undefined {
 
 /** The ingest/upload policy: classification config and hold flag from SQLite. */
 function classificationPlugin(repo: Repository): ReferenceProtectPlugin {
-  return new ReferenceProtectPlugin(loadClassification(repo), loadHoldUnlabeled(repo));
+  return referencePluginFor(repo);
 }
 
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
   const json = args.flags.get("json") === true;
+  // #75: the export-profile JSON was replaced by the SQLite classification
+  // config. Silently ignoring the old flags would run an old script under a
+  // different policy, so every removed spelling is a usage error.
+  for (const name of ["profile", "export-profile"]) {
+    if (args.flags.has(name)) {
+      throw new AppError(
+        ERROR_CODES.usage,
+        `--${name} was removed; the classification config is stored in SQLite (classification show|set)`,
+      );
+    }
+  }
+  if (args.command !== "help" && args.command !== "version") {
+    const profileEnv = process.env["IGPLAN_EXPORT_PROFILE"];
+    if (profileEnv !== undefined && profileEnv !== "") {
+      throw new AppError(
+        ERROR_CODES.usage,
+        "IGPLAN_EXPORT_PROFILE was removed; the classification config is stored in SQLite (classification show|set)",
+      );
+    }
+  }
 
   switch (args.command) {
     case "serve": {
@@ -647,7 +669,9 @@ async function main(argv: string[]): Promise<number> {
         "--upload-max-bytes/IGPLAN_UPLOAD_MAX_BYTES",
       );
       const upload = {
-        plugin: classificationPlugin(repo),
+        // Long-running process: reload the classification settings per upload
+        // so `classification set`/`hold-unlabeled` applies without a restart.
+        plugin: new ReloadingReferenceProtectPlugin(repo),
         ...(uploadMaxBytes === undefined ? {} : { maxBytes: uploadMaxBytes }),
       };
       const running = await startAppServer({
@@ -810,13 +834,20 @@ async function main(argv: string[]): Promise<number> {
       try {
         const repo = new Repository(db);
         if (sub === "show") {
-          const stored = loadClassification(repo);
-          const holdUnlabeled = loadHoldUnlabeled(repo);
-          const view = { ...stored, holdUnlabeled, version: classificationVersion(stored) };
+          const settings = loadClassificationSettings(repo);
+          const stored = settings.config;
+          const holdUnlabeled = settings.holdUnlabeled;
+          const view = {
+            ...stored,
+            holdUnlabeled,
+            version: classificationVersion(stored),
+            policyVersion: eligibilityVersion(stored, holdUnlabeled),
+          };
           if (json) {
             process.stdout.write(`${JSON.stringify(view)}\n`);
           } else {
-            process.stdout.write(`policy version: ${view.version}\n`);
+            process.stdout.write(`classification version: ${view.version}\n`);
+            process.stdout.write(`eligibility version: ${view.policyVersion}\n`);
             process.stdout.write(`hold unlabeled: ${holdUnlabeled ? "on" : "off"}\n`);
             for (const name of ["forbidden", "anonymous"] as const) {
               const entry = stored[name];
@@ -844,18 +875,24 @@ async function main(argv: string[]): Promise<number> {
           } catch {
             throw new AppError(ERROR_CODES.validation, "classification file must be valid JSON");
           }
-          const saved = saveClassification(repo, parseClassification(raw));
+          // Accepts the show output (hold + both version fields); config and
+          // hold are written in one transaction, so a failure writes neither.
+          const document = parseClassificationDocument(raw, loadClassificationSettings(repo).holdUnlabeled);
+          const saved = repo.transaction(() => {
+            const config = saveClassification(repo, document.config);
+            if (document.holdUnlabeled !== undefined) saveHoldUnlabeled(repo, document.holdUnlabeled);
+            return config;
+          });
           process.stdout.write(json
             ? `${JSON.stringify(saved)}\n`
             : `classification saved (${classificationVersion(saved)})\n`);
           return 0;
         }
         if (sub === "reset") {
-          const saved = saveClassification(repo, DEFAULT_CLASSIFICATION);
-          saveHoldUnlabeled(repo, true);
+          const saved = resetClassification(repo);
           process.stdout.write(json
-            ? `${JSON.stringify({ ...saved, holdUnlabeled: true })}\n`
-            : `classification reset to defaults (${classificationVersion(saved)}, hold unlabeled on)\n`);
+            ? `${JSON.stringify({ ...saved.config, holdUnlabeled: saved.holdUnlabeled })}\n`
+            : `classification reset to defaults (${classificationVersion(saved.config)}, hold unlabeled on)\n`);
           return 0;
         }
         if (sub === "hold-unlabeled") {
@@ -1538,7 +1575,12 @@ async function main(argv: string[]): Promise<number> {
           ? undefined
           : (() => {
               const plugin = classificationPlugin(repo);
-              return (draftId: string): { ok: true } | { ok: false; message: string } => {
+              // A source that cannot be read right now is retried next pass;
+              // a policy verdict (red/unknown labels) is final for this job.
+              const transient = new Set([
+                "volume_unavailable", "volume_mismatch", "source_unreadable", "source_changed_during_read",
+              ]);
+              return (draftId: string): RevalidationVerdict => {
                 for (const image of repo.listDraftImages(draftId)) {
                   const outcome = revalidateAsset(
                     { repo, plugin, mediaDir: config.mediaDir },
@@ -1547,7 +1589,11 @@ async function main(argv: string[]): Promise<number> {
                   // Red and unknown always block; a green reclassification
                   // (e.g. a new policy version) is still safe to publish.
                   if (!revalidationAllowsPublish(outcome)) {
-                    return { ok: false, message: `${outcome.status}: ${outcome.reasonCode} for asset ${outcome.assetId} (${outcome.classification})` };
+                    return {
+                      ok: false,
+                      transient: transient.has(outcome.reasonCode),
+                      message: `${outcome.status}: ${outcome.reasonCode} for asset ${outcome.assetId} (${outcome.classification})`,
+                    };
                   }
                 }
                 return { ok: true };
@@ -1601,13 +1647,15 @@ async function main(argv: string[]): Promise<number> {
           ...(graph === undefined || igUserId === undefined ? {} : { graph, igUserId }),
           ...(tunnelProvider === undefined ? {} : { tunnelProvider }),
           ...(graph === undefined || tunnelProvider === undefined ? {} : {
-            runTarget: (targetId: string, owner: string) => runPublishTarget(targetId, {
+            runTarget: (targetId: string, owner: string, options?: { revalidated?: boolean }) => runPublishTarget(targetId, {
               repo,
               config,
               graphFor,
               tunnelProvider,
               leaseOwner: owner,
-              ...(revalidateDraft === undefined ? {} : { revalidateDraft }),
+              // The scheduler already refreshed the source in this pass when it
+              // says so; passing the hook again would read every file twice.
+              ...(revalidateDraft === undefined || options?.revalidated === true ? {} : { revalidateDraft }),
             }),
           }),
           accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",

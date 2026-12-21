@@ -31,6 +31,10 @@ import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { newPrefixedId } from "../core/ids.ts";
 import { DEFAULT_TIMEZONE, scheduleWarnings } from "../core/time.ts";
 import { deliveryBlock, targetAuthorityDrafts } from "./delivery-authority.ts";
+import { effectiveDueAt } from "./due-times.ts";
+import {
+  revalidateSource, verifyWithRevalidation, type RevalidateHook,
+} from "./source-check.ts";
 import { runPublishJob } from "../publish/pipeline.ts";
 import { PUBLISH_TARGET_ATTENTION_STATES } from "../store/repository.ts";
 import type { PublishJob, PublishTarget, Repository } from "../store/repository.ts";
@@ -63,15 +67,18 @@ export interface SchedulerDeps {
   runJob?: ((jobId: string) => Promise<PublishJob>) | undefined;
   /**
    * Run one due publish target. Omitted without Meta credentials; the owner
-   * lets the target pipeline renew the same lease.
+   * lets the target pipeline renew the same lease. `revalidated` tells the
+   * runner the source was already re-checked in this pass, so it must not do
+   * it a second time.
    */
-  runTarget?: ((targetId: string, owner: string) => Promise<PublishTarget>) | undefined;
+  runTarget?: ((targetId: string, owner: string, options?: { revalidated?: boolean }) => Promise<PublishTarget>) | undefined;
   toleranceMs?: number | undefined;
   leaseMs?: number | undefined;
   owner?: string | undefined;
   killSwitch?: (() => boolean) | undefined;
   /** Host-side source revalidation, passed through to the publish job (#33). */
-  revalidateDraft?: ((draftId: string) => { ok: true } | { ok: false; message: string }) | undefined;
+  /** Re-check a draft's source assets; only a stale approval triggers it. */
+  revalidateDraft?: RevalidateHook | undefined;
 }
 
 type Outcome = "published" | "published_with_warnings" | "failed" | "status_unknown" | "conflict";
@@ -360,6 +367,14 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
         continue;
       }
 
+      // Credentials decide whether this pass could publish at all. A
+      // tokenless pass must not revalidate: an unmounted source would fail
+      // jobs permanently for no benefit (the target path checks first too).
+      const graph = deps.graph;
+      const tunnelProvider = deps.tunnelProvider;
+      const igUserId = deps.igUserId;
+      const canPublish = graph !== undefined && tunnelProvider !== undefined && igUserId !== undefined;
+
       // Recheck the approved version BEFORE acquiring a lease or calling the
       // network. An altered draft fails closed as `failed`, not `published`.
       if (job.approvalId === null) {
@@ -370,7 +385,30 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
         result.skipped.push({ jobId: job.id, reason: "approval verification failed" });
         continue;
       }
-      const verification = verifyApproval(deps.repo, deps.config, job.approvalId);
+      // A policy change after approval makes the stored asset decisions stale,
+      // so verification refuses them. Verify first and only then re-evaluate
+      // the sources (source-check.ts): a fresh approval costs no file reads.
+      // With a mounted source root a stale decision is refreshed; a stricter
+      // verdict blocks before any graph call, a transiently unavailable source
+      // only skips this pass (the job stays approved and is retried).
+      const check = canPublish
+        ? verifyWithRevalidation(deps.repo, deps.config, job.approvalId, job.draftId, deps.revalidateDraft)
+        : { verification: verifyApproval(deps.repo, deps.config, job.approvalId), revalidated: false, verdict: null };
+      if (check.verdict !== null && !check.verdict.ok) {
+        if (check.verdict.transient === true) {
+          result.skipped.push({ jobId: job.id, reason: `source unavailable: ${check.verdict.message}` });
+          continue;
+        }
+        // A real policy block (red/unknown): fail closed like the pipeline.
+        deps.repo.updateJob(job.id, {
+          state: "failed",
+          error: `source revalidation blocked: ${check.verdict.message}`,
+        });
+        result.skipped.push({ jobId: job.id, reason: "source revalidation blocked" });
+        continue;
+      }
+      const preRevalidated = check.revalidated;
+      const verification = check.verification;
       if (!verification.ok) {
         deps.repo.updateJob(job.id, {
           state: "failed",
@@ -383,9 +421,6 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
       // No credentials: skip the job without touching it (the lateness check
       // above still marks genuinely late jobs as missed). No lease, graph or
       // tunnel is created either way.
-      const graph = deps.graph;
-      const tunnelProvider = deps.tunnelProvider;
-      const igUserId = deps.igUserId;
       if (graph === undefined || tunnelProvider === undefined || igUserId === undefined) {
         result.skipped.push({ jobId: job.id, reason: "no Meta credentials (issue #9)" });
         continue;
@@ -404,7 +439,9 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
               leaseOwner: owner,
               leaseMs: deps.leaseMs,
               ...(deps.now === undefined ? {} : { now: deps.now }),
-              ...(deps.revalidateDraft === undefined ? {} : { revalidateDraft: deps.revalidateDraft }),
+              // Already done above for this pass; the pipeline re-check would
+              // only read every source file a second time.
+              ...(deps.revalidateDraft === undefined || preRevalidated ? {} : { revalidateDraft: deps.revalidateDraft }),
             });
         result.ran.push({ jobId: job.id, draftId: job.draftId, outcome: outcomeOf(done.state) });
       } catch (error) {
@@ -474,8 +511,25 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
         result.targets.skipped.push({ targetId: target.id, reason: "no Meta credentials (issue #9)" });
         continue;
       }
+      // Same rule as jobs: refresh stale asset decisions from the mounted
+      // source, but never park a target because its source is transiently
+      // unavailable. A real policy block parks it failed, like the pipeline.
+      let targetRevalidated = false;
+      if (deps.revalidateDraft !== undefined) {
+        const verdict = revalidateSource(deps.revalidateDraft, target.draftId);
+        if (!verdict.ok && verdict.transient === true) {
+          result.targets.skipped.push({ targetId: target.id, reason: `source unavailable: ${verdict.message}` });
+          continue;
+        }
+        if (!verdict.ok) {
+          deps.repo.parkPublishTarget(target.id, "failed", `source revalidation blocked: ${verdict.message}`);
+          result.targets.skipped.push({ targetId: target.id, reason: "source revalidation blocked" });
+          continue;
+        }
+        targetRevalidated = true;
+      }
       try {
-        const done = await deps.runTarget(target.id, owner);
+        const done = await deps.runTarget(target.id, owner, { revalidated: targetRevalidated });
         result.targets.ran.push({
           targetId: target.id, draftId: target.draftId, platform: target.platform, outcome: done.state,
         });
@@ -512,51 +566,4 @@ export async function runDueJobs(deps: SchedulerDeps): Promise<RunDueResult> {
   } finally {
     lock.release();
   }
-}
-
-/**
- * The instant a target is really due: its own due time, else the approval's
- * schedule (the same fallback the due queries use).
- */
-export function effectiveDueAt(repo: Repository, target: PublishTarget): string | null {
-  if (target.dueAt !== null) return target.dueAt;
-  if (target.approvalId === null) return null;
-  try {
-    return repo.getApproval(target.approvalId).scheduleUtc;
-  } catch {
-    return null;
-  }
-}
-
-/** Earliest approved target for the operator overview; null if none. */
-export function nextDueTarget(
-  repo: Repository,
-  now: Date,
-): { targetId: string; platform: string; dueAt: string | null; inMs: number } | null {
-  const first = repo.firstPendingPublishTarget();
-  if (first === null) return null;
-  const dueAt = effectiveDueAt(repo, first);
-  const raw = dueAt === null ? 0 : Date.parse(dueAt) - now.getTime();
-  return {
-    targetId: first.id,
-    platform: first.platform,
-    dueAt,
-    inMs: Number.isFinite(raw) ? Math.max(0, raw) : 0,
-  };
-}
-
-/** Earliest approved/scheduled job for the operator overview; null if none. */
-export function nextDue(
-  repo: Repository,
-  now: Date,
-): { jobId: string; scheduledUtc: string | null; inMs: number } | null {
-  const first = repo.listScheduledJobs()[0];
-  if (first === undefined) return null;
-  const scheduledUtc = first.scheduledUtc;
-  const raw = scheduledUtc === null ? 0 : Date.parse(scheduledUtc) - now.getTime();
-  return {
-    jobId: first.id,
-    scheduledUtc,
-    inMs: Number.isFinite(raw) ? Math.max(0, raw) : 0,
-  };
 }

@@ -26,6 +26,7 @@ import {
   PUBLISH_TARGET_TERMINAL_STATES, Repository,
 } from "../src/store/repository.ts";
 import { grantRights } from "./harness/fixtures.ts";
+import { currentEligibilityVersion } from "../src/policy/classification.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
 const ADVERSARIAL_ALPHABET = "0123456789abcdefABCDEF/.\u0000-_: mjpg";
@@ -268,7 +269,7 @@ function targetFixture(): TargetFixture {
     .run();
   const draft = repo.createDraft({ format: "feed", sourceKind: "folder", caption: "Abend.", accountId: "acc" });
   const assetId = repo.registerAsset({
-    classification: "green", classificationVersion: "v1", originalName: "x.jpg", contentHash: "h0",
+    classification: "green", classificationVersion: currentEligibilityVersion(repo), originalName: "x.jpg", contentHash: "h0",
   });
   repo.addDraftImage(draft.id, assetId, { altText: "Alt" });
   mkdirSync(join(config.mediaDir, assetId), { recursive: true });

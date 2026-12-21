@@ -59,7 +59,7 @@ graph.
 | --- | --- | --- | --- |
 | A1 | Red filename variants (case, Unicode, hyphen, multiple extensions) never read/decoded/hashed/thumbnailed | `tests/acceptance-a.test.ts:A: red filename variants are never read, decoded, hashed or stored`; `tests/policy.test.ts:red filename variants are detected` | A |
 | A2 | Neutral name + embedded red blocks | `tests/acceptance-a.test.ts:A: a neutral filename with an embedded red label is blocked and not stored`; `tests/ingest.test.ts:embedded red label is blocked and not stored` | A |
-| A3 | Yellow name + red metadata and reverse fully block | `tests/acceptance-a.test.ts:A: yellow name with red metadata and red name with yellow metadata both stay blocked`; `tests/policy.test.ts:red wins over yellow in any combination` | A |
+| A3 | Yellow name + red metadata and reverse fully block | `tests/acceptance-a.test.ts:A: yellow name with red metadata and red name with yellow metadata both stay blocked`; `tests/policy.test.ts:forbidden wins over anonymous in any combination` | A |
 | A4 | Yellow private name only in the private window; no identifying tag/link/co-author | `tests/acceptance-a.test.ts:A: a yellow asset's private name stays in the private window and never reaches the agent view`; `tests/policy.test.ts:yellow post with person tags, collaborators or handle is blocked` | A |
 | A5 | Normal unmarked export usable after configuration | `tests/acceptance-a.test.ts:A: a normal unmarked export is usable with the hold disabled` | A |
 | A6 | Corrupt/unclear data private diagnosis | `tests/acceptance-a.test.ts:A: corrupt bytes and an unlabeled image under hold are held with a private diagnosis`; `tests/ingest.test.ts:malformed JPEG is held, never stored` | A |

@@ -7,9 +7,11 @@ import {
 } from "./contract.ts";
 import { hasNameMarker, normalizeFilename } from "./filename.ts";
 import {
-  classificationVersion,
+  eligibilityVersion,
+  loadClassificationSettings,
   type PhotoClassificationConfig,
 } from "./classification.ts";
+import type { Repository } from "../store/repository.ts";
 
 /**
  * Reference eligibility plugin: filename rules first, then embedded label
@@ -31,9 +33,9 @@ export class ReferenceProtectPlugin implements EligibilityPlugin {
   constructor(config: PhotoClassificationConfig, holdUnlabeled: boolean) {
     this.config = config;
     this.holdUnlabeled = holdUnlabeled;
-    this.forbiddenLabels = new Set(config.forbidden.lightroomLabel.map(normalizeFilename));
-    this.anonymousLabels = new Set(config.anonymous.lightroomLabel.map(normalizeFilename));
-    this.version = `2:${classificationVersion(config)}@${holdUnlabeled ? "hold" : "open"}`;
+    this.forbiddenLabels = new Set(config.forbidden.lightroomLabel.map((label) => normalizeFilename(label.trim())));
+    this.anonymousLabels = new Set(config.anonymous.lightroomLabel.map((label) => normalizeFilename(label.trim())));
+    this.version = eligibilityVersion(config, holdUnlabeled);
   }
 
   evaluate(asset: AssetCandidate): EligibilityDecision {
@@ -68,7 +70,9 @@ export class ReferenceProtectPlugin implements EligibilityPlugin {
     let result: Classification = "green";
     let reason = "no_labels";
     for (const label of labels) {
-      const normalized = normalizeFilename(label);
+      // XMP writers leave stray whitespace around the colour name; the marker
+      // sets are normalized the same way, so "Red " still matches "Red".
+      const normalized = normalizeFilename(label.trim());
       if (this.forbiddenLabels.has(normalized)) {
         // Red wins over everything, whatever a later label says (I2).
         result = "red";
@@ -91,5 +95,43 @@ export class ReferenceProtectPlugin implements EligibilityPlugin {
       return this.holdUnlabeled ? decide("unknown", "unlabeled_held") : decide("green", "no_labels");
     }
     return decide(result, reason);
+  }
+}
+
+/**
+ * The reference plugin built from the stored settings. Callers that need the
+ * current policy version (approval staleness) ask the plugin, never a
+ * separately formatted string.
+ */
+export function referencePluginFor(repo: Repository): ReferenceProtectPlugin {
+  const settings = loadClassificationSettings(repo);
+  return new ReferenceProtectPlugin(settings.config, settings.holdUnlabeled);
+}
+
+/**
+ * Long-running variant for `serve`: the classification settings are read
+ * again for every decision, so `classification set`/`hold-unlabeled` from
+ * another terminal applies to the next upload without a restart. One
+ * `evaluate` call still uses exactly one snapshot (it builds one plugin), so a
+ * decision never mixes two configs.
+ */
+export class ReloadingReferenceProtectPlugin implements EligibilityPlugin {
+  readonly id = "reference-protect";
+  private readonly repo: Repository;
+
+  constructor(repo: Repository) {
+    this.repo = repo;
+  }
+
+  private current(): ReferenceProtectPlugin {
+    return referencePluginFor(this.repo);
+  }
+
+  get version(): string {
+    return this.current().version;
+  }
+
+  evaluate(asset: AssetCandidate): EligibilityDecision {
+    return this.current().evaluate(asset);
   }
 }

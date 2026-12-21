@@ -168,7 +168,8 @@ All notable changes to this project are documented here. Format based on
   constant errors - no plaintext fallback and no automatic key generation.
 - **Authenticated image upload from another device (#52)**: `POST
   /api/v1/assets/upload` on `serve` (enabled with `--profile <export-profile>`
-  or `IGPLAN_EXPORT_PROFILE`) streams one JPEG (max 8 MiB) into a private
+  or `IGPLAN_EXPORT_PROFILE` - both removed later in favour of the SQLite
+  classification config, see #67/#71) streams one JPEG (max 8 MiB) into a private
   temporary file and runs it through the existing ingest pipeline - filename
   red/yellow rules, confirmed-profile gate, embedded labels, sanitizing and
   volume registration. It is a human-session route (Origin check, CSRF for
@@ -235,7 +236,8 @@ All notable changes to this project are documented here. Format based on
 - **Source revalidation before publish (#33)**: the publish job and target
   pipelines accept a host-supplied revalidation hook and run it before any
   graph call or image session. `run-due --volume-root <r> --profile
-  <profile.json>` re-checks every draft image against its mounted source,
+  <profile.json>` (the profile flag was later replaced by the SQLite
+  classification config, see #67/#71) re-checks every draft image against its mounted source,
   path containment and stored hash; red/unknown/ejected sources fail closed,
   a green unchanged draft publishes. The profile never reaches the agent.
 - **Account avatar route (#37)**: `GET /api/v1/accounts/:id/avatar` resolves
@@ -259,6 +261,22 @@ All notable changes to this project are documented here. Format based on
 
 ### Fixed
 
+- **Photo-classification follow-ups (#75)**: stored asset decisions are now
+  compared against the *current* classification policy, so `classification
+  set`/`hold-unlabeled` invalidates older approvals instead of keeping them
+  silently valid; the eligibility version starts with a matcher-semantics
+  number (now `3`), so decisions from an older matcher are stale too, and
+  legacy decisions without a comparable version are treated as stale (both
+  heal through `ingest revalidate`). `run-due --volume-root` re-evaluates the
+  assets only when verification would otherwise refuse an approval, never
+  fails a job because a source is transiently unavailable, and skips the
+  duplicate pipeline revalidation. `serve` re-reads the settings per upload
+  (no restart), `classification reset` writes config and hold atomically, and
+  `classification show --json` is accepted by `classification set`. Filename
+  markers and XMP labels are normalized the same way (Unicode dashes,
+  surrounding whitespace), removed `--profile`/`--export-profile`/
+  `IGPLAN_EXPORT_PROFILE` spellings are now usage errors instead of silently
+  ignored, and the duplicated filename helpers were consolidated.
 - **IG account selection review follow-ups (#92)**: `--ig-user-id`/
   `IGPLAN_IG_USER_ID` now only feeds the OAuth identity lookup on
   `unified_login`; on `instagram_login` (the default) `accounts connect` is a

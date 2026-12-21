@@ -5,12 +5,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createApproval } from "../src/approval/approve.ts";
 import { resolveConfig, type AppConfig } from "../src/core/config.ts";
-import { nextDueTarget, runDueJobs, type SchedulerDeps } from "../src/scheduler/run-due.ts";
+import { runDueJobs, type SchedulerDeps } from "../src/scheduler/run-due.ts";
+import { nextDueTarget } from "../src/scheduler/due-times.ts";
+import type { RevalidationVerdict } from "../src/scheduler/source-check.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
 import type { GraphClient } from "../src/archive/meta-graph.ts";
 import { SimulatedTunnelProvider } from "../src/transport/tunnel.ts";
 import { grantRights } from "./harness/fixtures.ts";
+import { currentEligibilityVersion } from "../src/policy/classification.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
 interface Fixture {
@@ -53,7 +56,7 @@ function seed(f: Fixture): SeedFixture {
     format: "feed", sourceKind: "article", caption: "Ein schöner Abend.", accountId: "acc",
   });
   const assetId = f.repo.registerAsset({
-    classification: "green", classificationVersion: "v1", contentHash: "hash-0",
+    classification: "green", classificationVersion: currentEligibilityVersion(f.repo), contentHash: "hash-0",
   });
   f.repo.addDraftImage(draft.id, assetId, { altText: "Alt 1" });
   mkdirSync(join(f.config.mediaDir, assetId), { recursive: true });
@@ -134,6 +137,46 @@ test("a due target runs through the seam and a late one is parked as missed", as
     assert.deepEqual(result.targets.ran.map((entry) => entry.outcome), ["published"]);
     assert.equal(f.repo.getPublishTarget(late.id).state, "missed", "a late target is never a silent catch-up");
     assert.deepEqual(result.targets.missed.map((entry) => entry.action), ["needs_human"]);
+  } finally {
+    f.close();
+  }
+});
+
+test("a target source is revalidated once: transient skips, a policy block parks", async () => {
+  const f = fixture();
+  try {
+    const s = seed(f);
+    const target = seedTarget(s, "ig-1", null);
+    let ran = 0;
+    const pass = (verdict: RevalidationVerdict) => runDueJobs(schedulerDeps(f, FIXED_NOW, {
+      revalidateDraft: () => verdict,
+      runTarget: async (targetId, _owner, options) => {
+        ran += 1;
+        assert.deepEqual(options, { revalidated: true });
+        return f.repo.setPublishTargetState(targetId, "published", {
+          publishedAt: "2026-01-10T10:00:00.000Z", postId: "media_x",
+        });
+      },
+    }));
+
+    // A transiently unavailable source never parks the target.
+    const transient = await pass({ ok: false, transient: true, message: "volume_unavailable for asset as_x (unknown)" });
+    assert.equal(ran, 0);
+    assert.ok(transient.targets.skipped.some((entry) => entry.targetId === target.id && entry.reason.startsWith("source unavailable")));
+    assert.equal(f.repo.getPublishTarget(target.id).state, "approved");
+
+    // A successful revalidation runs the seam and marks the source as done,
+    // so the pipeline does not read every file a second time.
+    const healed = await pass({ ok: true });
+    assert.equal(ran, 1);
+    assert.deepEqual(healed.targets.ran.map((entry) => entry.outcome), ["published"]);
+
+    // A real policy block is terminal, like the target pipeline.
+    const second = seedTarget(s, "ig-2", null);
+    const blocked = await pass({ ok: false, message: "blocked: filename_forbidden for asset as_x (red)" });
+    assert.equal(ran, 1);
+    assert.ok(blocked.targets.skipped.some((entry) => entry.targetId === second.id && entry.reason === "source revalidation blocked"));
+    assert.equal(f.repo.getPublishTarget(second.id).state, "failed");
   } finally {
     f.close();
   }

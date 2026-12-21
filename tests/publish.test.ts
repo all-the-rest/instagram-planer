@@ -11,6 +11,7 @@ import { AppError } from "../src/core/errors.ts";
 import { DEFAULT_PUBLISH_LIMITS } from "../src/export/offline.ts";
 import { sanitizeJpeg } from "../src/ingest/jpeg.ts";
 import type { Classification } from "../src/policy/contract.ts";
+import { currentEligibilityVersion } from "../src/policy/classification.ts";
 import {
   reconcilePublishJob, runPublishJob, type PublishDeps, type PublishSteps,
 } from "../src/publish/pipeline.ts";
@@ -187,7 +188,7 @@ function seed(options: SeedOptions = {}): SeedFixture {
   const assetIds = altTexts.map((altText, index) => {
     const assetId = f.repo.registerAsset({
       classification: initialClassification,
-      classificationVersion: options.classificationVersion ?? "v1",
+      classificationVersion: options.classificationVersion ?? currentEligibilityVersion(f.repo),
       contentHash: `hash-${index}`,
     });
     f.repo.addDraftImage(draft.id, assetId, { altText });
@@ -494,7 +495,7 @@ test("quota exhausted fails before any media POST", async () => {
 test("yellow approval needs confirmation; tampered asset versions are rejected", async () => {
   // Approve green first, then reclassify yellow: no approval can be created
   // for a yellow post without explicit human confirmation.
-  const s = seed({ classificationVersion: "v1" });
+  const s = seed();
   const assetId = s.assetIds[0]!;
   try {
     s.repo.db.prepare("UPDATE assets SET classification = 'yellow' WHERE id = ?").run(assetId);
@@ -507,7 +508,7 @@ test("yellow approval needs confirmation; tampered asset versions are rejected",
     });
     assert.deepEqual(approved.payload.yellow, {
       statement: "no_depicted_person_named",
-      assetVersions: { [assetId]: "v1" },
+      assetVersions: { [assetId]: currentEligibilityVersion(s.repo) },
     });
 
     const row = s.repo.db.prepare("SELECT payload_json FROM approvals WHERE id = ?")

@@ -13,6 +13,7 @@ import { Repository, type DraftFormat, type PublishTargetPlatform } from "../src
 import type { StartImageJobSessionOptions } from "../src/transport/image-session.ts";
 import { SimulatedTunnelProvider, type TunnelProvider } from "../src/transport/tunnel.ts";
 import { fakeImageSession, grantRights } from "./harness/fixtures.ts";
+import { currentEligibilityVersion } from "../src/policy/classification.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
 interface Call {
@@ -94,7 +95,7 @@ function fixture(options: { format?: DraftFormat; count?: number; scheduleLocal?
   const assetIds: string[] = [];
   for (let index = 0; index < count; index++) {
     const assetId = repo.registerAsset({
-      classification: "green", classificationVersion: "v1",
+      classification: "green", classificationVersion: currentEligibilityVersion(repo),
       originalName: `geheim-${index}.jpg`, contentHash: `hash-${index}`,
     });
     repo.addDraftImage(draft.id, assetId, { altText: `Alt ${index + 1}` });
