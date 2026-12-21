@@ -368,7 +368,9 @@ there is no per-serve profile opt-in any more, because a policy always exists
 route with a size cap and the full ingest pipeline. With `classification
 hold-unlabeled on` an unmarked upload stays `unknown` and is refused. In the UI
 open **Neuer Entwurf**
-and use **Bild vom Gerät hochladen**. The endpoint is `POST /api/v1/assets/upload`
+and use **Bild vom Gerät hochladen** (multiple JPEGs are uploaded one after the
+other, with per-file progress; after a failure the button retries exactly the
+failed files). The endpoint is `POST /api/v1/assets/upload`
 (human session; cookie-authenticated calls need the CSRF token, never an agent
 capability).
 
@@ -379,7 +381,10 @@ capability).
   embedded label mapping, metadata stripping and the JPEG sanitizer. Raise or
   lower the cap with `serve --upload-max-bytes <n>` or
   `IGPLAN_UPLOAD_MAX_BYTES` (positive byte count; anything else is a usage
-  error).
+  error). Chunking is deliberately not implemented: the server already accepts
+  chunked transfer encoding and streams the body to disk, and the cap is a
+  size policy, not a transport limit - resumable chunks would need a session
+  protocol with its own cleanup and would still not lift the cap.
 - A file is only registered after an accepted decision. Red, unknown,
   oversized, wrong-MIME or malformed uploads leave no asset and no derivative
   behind; the temporary copy is always removed.
@@ -393,11 +398,19 @@ capability).
   `derivative_changed` and a missing/unreadable one as `derivative_unreadable`.
   No client path or mounted volume is touched. Keep the originals on the
   device if you need them again.
+- An accepted upload is also re-checked against the current policy by its
+  stored original name: a later classification change that forbids that name
+  turns it red on revalidation. Only a red result changes the classification -
+  the default hold (and a yellow result) never downgrades an unchanged upload.
+  The current policy version is stored either way, so approvals no longer stay
+  `stale_policy` after a policy change.
 - A held upload whose derivative is intact again recovers its previous
   classification from the private asset history (or a fresh policy check if
-  no history exists); a forbidden file name always stays red. A directory
-  with more than one `.jpg` is ambiguous and stays held, because the export
-  serves the first entry.
+  no history exists); a forbidden file name always stays red. On equal
+  strictness the current decision wins, so reason and policy version stay
+  current; a restored legacy row without a reason is reported as
+  `history_restored`. A directory with more than one `.jpg` is ambiguous and
+  stays held, because the export serves the first entry.
 - Uploads registered before the derivative hash was stored carry the old
   original-bytes hash and look changed. Repair them once with
   `pnpm cli ingest repair-uploads --dry-run` and then without `--dry-run`.
@@ -406,12 +419,12 @@ capability).
   and cannot tell a legacy hash from a manipulated copy. Run it once
   deliberately, never to clear a hold you do not understand. The output is
   counts only.
-- The UI ships a web app manifest (`/manifest.webmanifest`, icon `/icon.svg`),
-  so it can be installed as a standalone app. There is deliberately no
-  service worker: no offline mode is offered, and avoiding caches keeps
-  private API responses and media off the device's disk after logout. iOS
-  ignores an SVG for the home-screen icon and wants an `apple-touch-icon` PNG;
-  that is a follow-up, the app still works in the browser.
+- The UI ships a web app manifest (`/manifest.webmanifest`, icon `/icon.svg`)
+  and an `apple-touch-icon` PNG (`/apple-touch-icon.png`, 180x180), so it can
+  be installed as a standalone app - iOS ignores the SVG and uses the PNG for
+  the home screen. There is deliberately no service worker: no offline mode is
+  offered, and avoiding caches keeps private API responses and media off the
+  device's disk after logout.
 
 ## 3. Daily flow
 

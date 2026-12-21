@@ -1577,6 +1577,9 @@ async function main(argv: string[]): Promise<number> {
               const plugin = classificationPlugin(repo);
               // A source that cannot be read right now is retried next pass;
               // a policy verdict (red/unknown labels) is final for this job.
+              // policy_unavailable stays final too: without a retry budget a
+              // permanently broken policy would retry forever, while a parked
+              // job is visible to the operator.
               const transient = new Set([
                 "volume_unavailable", "volume_mismatch", "source_unreadable", "source_changed_during_read",
               ]);

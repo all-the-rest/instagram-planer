@@ -6,7 +6,7 @@
 export const DRAFTS = `
   const NEW_FORMATS = Object.keys(LABELS.format);
   // accountId null = no choice yet (default once); "" = deliberate "Kein Konto".
-  let newDraft = { open: false, format: "feed", caption: "", accountId: null, assetIds: [], extra: "", error: null };
+  let newDraft = { open: false, format: "feed", caption: "", accountId: null, assetIds: [], extra: "", error: null, failedUploads: [] };
   // One create at a time: a second click while the first request runs would
   // make a duplicate draft, and a post-success navigation error looks like a
   // failed creation.
@@ -93,6 +93,10 @@ export const DRAFTS = `
         '<div class="nd-upload">' +
           '<label class="btn ghost" for="nd-upload">Bild vom Gerät hochladen' +
             '<input id="nd-upload" type="file" accept="image/jpeg" multiple hidden></label>' +
+          (newDraft.failedUploads.length
+            ? '<button type="button" class="btn ghost" id="nd-upload-retry">Fehlgeschlagene erneut versuchen (' +
+              newDraft.failedUploads.length + ')</button>'
+            : "") +
           '<span id="nd-upload-status" class="muted small">JPEG · Prüfung wie beim Ingest</span>' +
         '</div>' +
         '<label for="nd-extra">Weitere Bild-IDs <span class="muted small">eine pro Zeile</span></label>' +
@@ -112,43 +116,121 @@ export const DRAFTS = `
     return text;
   }
 
+  /**
+   * One upload through XHR: fetch has no upload-progress events, and the
+   * percentage sent is the only feedback a large camera JPEG gives. CSRF
+   * header, cookie credentials and error text mirror api(); the body is the
+   * raw file, never multipart, exactly like the fetch version.
+   */
+  function uploadRequest(file, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/v1/assets/upload?name=" + encodeURIComponent(file.name));
+      // 15 minutes is generous for the default 8 MiB cap even on a slow phone
+      // connection; it only exists so a hung socket cannot keep the UI busy
+      // forever.
+      xhr.timeout = 15 * 60 * 1000;
+      xhr.setRequestHeader("content-type", file.type || "application/octet-stream");
+      xhr.setRequestHeader("x-csrf-token", csrf);
+      xhr.withCredentials = true;
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+      };
+      // Every terminal XHR event (including abort and the configured
+      // timeout) rejects, so the promise always settles and the caller's
+      // finally can never leave "uploading" stuck.
+      xhr.onerror = () => reject(new Error("Netzwerkfehler beim Upload"));
+      xhr.onabort = () => reject(new Error("Upload abgebrochen"));
+      xhr.ontimeout = () => reject(new Error("Zeitüberschreitung beim Upload"));
+      xhr.onload = () => {
+        let data = null;
+        try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { data = null; }
+        if (xhr.status >= 200 && xhr.status < 300) { resolve(data); return; }
+        const message = data && data.error ? data.error.code + ": " + data.error.message : "HTTP " + xhr.status;
+        const error = new Error(message);
+        error.status = xhr.status;
+        reject(error);
+      };
+      xhr.send(file);
+    });
+  }
+
+  // The form is re-rendered after an upload, so the status node is looked up
+  // fresh instead of keeping a reference to a detached element.
+  const setUploadStatus = (text) => {
+    const node = $("#nd-upload-status");
+    if (node) node.textContent = text;
+  };
+  // One upload runs at a time; further selections queue instead of vanishing.
   let uploading = false;
+  let queuedUploads = [];
+  async function uploadBatch(list) {
+    const uploaded = [];
+    const failed = [];
+    for (let index = 0; index < list.length; index += 1) {
+      const file = list[index];
+      const position = "(" + (index + 1) + "/" + list.length + ")";
+      setUploadStatus("Lade " + file.name + " " + position + " …");
+      try {
+        const result = await uploadRequest(file, (percent) => {
+          setUploadStatus("Lade " + file.name + " " + position + " – " + percent + " %");
+        });
+        uploaded.push(result.assetId);
+      } catch (error) {
+        failed.push(file);
+        const message = uploadFailure(error);
+        setUploadStatus(message);
+        toast(message, true);
+      }
+    }
+    return { uploaded: uploaded, failed: failed };
+  }
   async function uploadFiles(files) {
     const list = Array.from(files || []);
-    if (!list.length || uploading) return;
+    if (!list.length) return;
+    if (!canEdit) { setStatus("Diese Rolle darf nur lesen.", true); return; }
+    if (uploading) {
+      // A second selection while a batch runs is queued, never dropped. A
+      // toast instead of the status text keeps the running progress visible.
+      queuedUploads = queuedUploads.concat(list);
+      toast(list.length === 1 ? "Datei vorgemerkt" : list.length + " Dateien vorgemerkt");
+      return;
+    }
     uploading = true;
-    const uploaded = [];
-    // The form is re-rendered after an upload, so the status node is looked up
-    // fresh instead of keeping a reference to a detached element.
-    const setUploadStatus = (text) => {
-      const node = $("#nd-upload-status");
-      if (node) node.textContent = text;
-    };
+    const uploadedAll = [];
+    const failedAll = [];
     try {
-      for (const file of list) {
-        setUploadStatus("Lade " + file.name + " …");
-        try {
-          const result = await api("/api/v1/assets/upload?name=" + encodeURIComponent(file.name), {
-            method: "POST",
-            headers: { "content-type": file.type || "application/octet-stream" },
-            body: file,
-          });
-          uploaded.push(result.assetId);
-        } catch (error) {
-          const message = uploadFailure(error);
-          setUploadStatus(message);
-          toast(message, true);
-        }
+      let total = list.length;
+      let batch = list;
+      for (;;) {
+        const result = await uploadBatch(batch);
+        uploadedAll.push(...result.uploaded);
+        failedAll.push(...result.failed);
+        if (!queuedUploads.length) break;
+        total += queuedUploads.length;
+        batch = queuedUploads;
+        queuedUploads = [];
       }
-      if (uploaded.length) {
-        newDraft.assetIds = [...new Set([...newDraft.assetIds, ...uploaded])];
-        toast("Bild hochgeladen");
+      // Only the last batch stays retryable: a kept list would grow forever
+      // and re-upload files the operator already replaced.
+      newDraft.failedUploads = failedAll;
+      if (uploadedAll.length) {
+        newDraft.assetIds = [...new Set([...newDraft.assetIds, ...uploadedAll])];
+        toast(uploadedAll.length === 1 ? "Bild hochgeladen" : uploadedAll.length + " Bilder hochgeladen");
+      }
+      if (uploadedAll.length || failedAll.length) {
         renderNewDraftForm(true);
-        setUploadStatus(uploaded.length + " Bild(er) hochgeladen und ausgewählt");
+        setUploadStatus(uploadedAll.length + " von " + total + " hochgeladen und ausgewählt" +
+          (failedAll.length ? " · " + failedAll.length + " fehlgeschlagen" : ""));
       }
     } finally {
       uploading = false;
-      if (!uploaded.length) setUploadStatus("JPEG · Prüfung wie beim Ingest");
+      // A selection that arrived while the last batch was finishing still runs.
+      if (queuedUploads.length) {
+        const next = queuedUploads;
+        queuedUploads = [];
+        void uploadFiles(next);
+      }
     }
   }
 
@@ -177,7 +259,7 @@ export const DRAFTS = `
         method: "POST", body: JSON.stringify(newDraftPayload(assetIds, newDraft.caption)),
       });
       const accountId = newDraft.accountId;
-      newDraft = { open: false, format: "feed", caption: "", accountId: accountId, assetIds: [], extra: "", error: null };
+      newDraft = { open: false, format: "feed", caption: "", accountId: accountId, assetIds: [], extra: "", error: null, failedUploads: [] };
       renderNewDraftForm(true);
       await loadDrafts();
       await openDraft(created.id);
@@ -274,6 +356,18 @@ export const DRAFTS = `
       return;
     }
     if (button.id === "nd-create") { void createFromForm(); return; }
+    if (button.id === "nd-upload-retry") {
+      // A click during a running upload must not lose the list: keep it and
+      // let the operator retry once the batch is done.
+      if (uploading) { toast("Upload läuft noch – bitte warten"); return; }
+      // Clear the list before retrying: a failure keeps only the files that
+      // failed again, and the button disappears while the retry runs.
+      const retry = newDraft.failedUploads;
+      newDraft.failedUploads = [];
+      renderNewDraftForm(true);
+      void uploadFiles(retry);
+      return;
+    }
     if (button.dataset.seriesDraft) { void createFromSeries(button.dataset.seriesDraft); }
   });
 

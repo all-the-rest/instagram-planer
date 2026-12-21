@@ -24,3 +24,10 @@ export const WEB_MANIFEST = {
 
 /** Static icon served at /icon.svg; kept as a file next to this module. */
 export const APP_ICON_SVG = readFileSync(new URL("./icon.svg", import.meta.url), "utf8");
+
+/**
+ * 180x180 PNG for iOS home-screen installs: iOS ignores an SVG manifest icon
+ * (#78). Same shapes as the SVG, drawn without transparency because iOS fills
+ * transparent corners black.
+ */
+export const APPLE_TOUCH_ICON_PNG = readFileSync(new URL("./apple-touch-icon.png", import.meta.url));

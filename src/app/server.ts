@@ -7,7 +7,7 @@ import type { GraphClient } from "../archive/meta-graph.ts";
 import type { Repository } from "../store/repository.ts";
 import type { TokenStore } from "../accounts/token-store.ts";
 import { renderIndex } from "./ui.ts";
-import { APP_ICON_SVG, WEB_MANIFEST } from "./pwa.ts";
+import { APP_ICON_SVG, APPLE_TOUCH_ICON_PNG, WEB_MANIFEST } from "./pwa.ts";
 import { AccountOAuthFlow, type AccountOAuthSettings } from "./oauth-flow.ts";
 import { handleApiRequest, type AgentToken } from "./routes.ts";
 import { isLoopbackHost as accessIsLoopbackHost, resolveRequestAccess, type AccessOptions, type RequestAccess } from "./access.ts";
@@ -180,6 +180,19 @@ export function createAppServer(options: AppServerOptions): RunningAppServer {
           "cache-control": "max-age=86400",
         });
         res.end(APP_ICON_SVG);
+      },
+    },
+    {
+      // iOS ignores the SVG manifest icon for the home screen (#78).
+      method: "GET",
+      path: "/apple-touch-icon.png",
+      handler: (_req, res) => {
+        res.writeHead(200, {
+          "content-type": "image/png",
+          "content-length": APPLE_TOUCH_ICON_PNG.length,
+          "cache-control": "max-age=86400",
+        });
+        res.end(APPLE_TOUCH_ICON_PNG);
       },
     },
     {

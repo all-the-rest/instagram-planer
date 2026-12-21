@@ -140,6 +140,12 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Upload flow follow-ups (#78)**: the new-draft upload accepts multiple
+  JPEGs, shows per-file progress and retries exactly the failed files; iOS
+  installs get an `apple-touch-icon` PNG (`/apple-touch-icon.png`, 180x180)
+  because iOS ignores the SVG manifest icon. Resumable chunking is
+  deliberately not added: the server already streams chunked bodies and the
+  8 MiB cap is a policy limit, not a transport limit.
 - **Upload-first image flow (#70, first slice)**: uploaded assets now store
   the sha256 of their sanitized derivative, so `ingest revalidate` can check
   them: an intact copy stays `unchanged` with its classification, a modified
@@ -261,6 +267,14 @@ All notable changes to this project are documented here. Format based on
 
 ### Fixed
 
+- **Upload revalidation under a changed policy (#78)**: revalidating an
+  accepted upload now re-checks its stored original name against the current
+  policy - a later forbidden marker turns it red, while a non-red result
+  (including the default hold and yellow) keeps the accepted classification
+  but stores the current policy version, so approvals do not stay
+  `stale_policy` after a policy change. A restored history row without a
+  reason is reported as `history_restored` instead of the misleading
+  `derivative_unchanged`.
 - **Photo-classification follow-ups (#75)**: stored asset decisions are now
   compared against the *current* classification policy, so `classification
   set`/`hold-unlabeled` invalidates older approvals instead of keeping them
