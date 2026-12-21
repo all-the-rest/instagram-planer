@@ -17,7 +17,11 @@ private filenames, paths or tokens appear here.
   file store: set `IGPLAN_TOKEN_KEY_FILE` to a 32-byte key file outside the
   data directory (without it the token store fails closed as `unsupported`).
   The approval key is the Ed25519 file key there, and the scheduler runs as a
-  systemd user timer or cron ([scheduler.md](scheduler.md)).
+  systemd user timer or cron ([scheduler.md](scheduler.md)). The per-job image
+  child is confined with `sandbox-exec` on macOS; on Linux install
+  `bubblewrap` to get the best-effort bwrap sandbox (`IGPLAN_BWRAP` selects a
+  binary, `IGPLAN_CHILD_SANDBOX=off` disables it). Without bwrap the child runs
+  unsandboxed and prints a warning - see [security-model.md](security-model.md).
 - **Node >= 24** and **pnpm**. No external image tools (ImageMagick, ExifTool,
   RAW converters) are required by the core: JPEG inspection, metadata stripping
   and sanitized derivatives are built in. A private classification checker or

@@ -7,6 +7,17 @@ All notable changes to this project are documented here. Format based on
 
 ### Added
 
+- **Linux image-child sandbox (#69)**: on Linux the image child now runs under
+  bubblewrap (`bwrap`, from `IGPLAN_BWRAP` or `PATH`) with new mount/PID/IPC/
+  UTS namespaces, a read-only root, a tmpfs `/tmp`, a minimal `/dev`, no
+  capabilities, a new session, death with the parent and a fully cleared
+  environment (no `HOME`, `NODE_OPTIONS` or tokens). The network namespace
+  stays shared because the child serves the tunnel's loopback upstream; the
+  builder can emit `--unshare-net` only for children without that handoff.
+  Without `bwrap` the previous unsandboxed behavior is kept and a warning is
+  printed on stderr - never silently. The macOS `sandbox-exec` profile is
+  unchanged. Honest limits (read-only root keeps host files readable,
+  container seccomp can block bwrap) are in `docs/security-model.md`.
 - **Linux operation (#69)**: on non-macOS hosts the approval signer now
   automatically uses the Ed25519 file key instead of the macOS Keychain path.
   The key is created once and atomically in `<dataDir>/keys/` (0700/0600),

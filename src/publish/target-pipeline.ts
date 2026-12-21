@@ -317,6 +317,7 @@ export async function runPublishTarget(targetId: string, deps: TargetPublishDeps
         provider: deps.tunnelProvider,
         inProcess: deps.sessionOptions?.inProcess ?? true,
         ttlMs: SESSION_TTL_MS,
+        dataDir: deps.config.dataDir,
       });
       await session.preflight();
     } catch (error) {

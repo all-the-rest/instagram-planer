@@ -423,9 +423,18 @@ test("image child ready line has only ready and port; env is scrubbed; stdin clo
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), imageA);
 
     if (process.platform === "linux") {
+      // With bwrap, child.pid is the supervisor, not the sandboxed child: the
+      // child lives in its own PID namespace and is invisible from the host.
+      // The supervisor inherits the scrubbed spawn environment; the child's
+      // environment is bwrap's --clearenv (covered in tests/sandbox.test.ts).
+      // Without bwrap, pid is the child itself.
       const environ = readFileSync(`/proc/${child.pid}/environ`);
       assert.ok(!environ.includes(Buffer.from(canary)));
       assert.ok(environ.includes(Buffer.from("PATH=")));
+      const cmdline = readFileSync(`/proc/${child.pid}/cmdline`);
+      if (cmdline.includes(Buffer.from("bwrap"))) {
+        assert.ok(cmdline.includes(Buffer.from("--clearenv")));
+      }
     }
 
     await child.invalidate();
@@ -434,6 +443,35 @@ test("image child ready line has only ready and port; env is scrubbed; stdin clo
     delete process.env["IGPLAN_TEST_CANARY"];
     if (child) await child.kill();
   }
+});
+
+test("spawnImageChild reports a sandbox warning on stderr", async () => {
+  // Force the Linux selection on any host (darwin never warns) and make the
+  // sandbox unavailable through a configured but unusable IGPLAN_BWRAP.
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const originalWrite = process.stderr.write;
+  const previousBwrap = process.env["IGPLAN_BWRAP"];
+  const chunks: string[] = [];
+  let child: Awaited<ReturnType<typeof spawnImageChild>> | undefined;
+  try {
+    Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+    process.env["IGPLAN_BWRAP"] = join(tmpdir(), "igplan-missing-bwrap");
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stderr.write;
+    child = await spawnImageChild({ files: [] });
+  } finally {
+    process.stderr.write = originalWrite;
+    if (platform !== undefined) Object.defineProperty(process, "platform", platform);
+    if (previousBwrap === undefined) delete process.env["IGPLAN_BWRAP"];
+    else process.env["IGPLAN_BWRAP"] = previousBwrap;
+    if (child) await child.kill();
+  }
+  const stderr = chunks.join("");
+  assert.match(stderr, /^image-child sandbox: /mu);
+  assert.match(stderr, /IGPLAN_BWRAP=.* is not executable/u);
+  assert.match(stderr, /unsandboxed/u);
 });
 
 test("stdin end shuts the child down without an orphan", async () => {
@@ -628,15 +666,25 @@ test("darwin sandbox profile grants module dirs, system libs and devices but no 
   }
 });
 
-test("sandbox opt-out, missing sandbox-exec and non-darwin keep the command unchanged", () => {
+test("sandbox opt-out and missing sandbox-exec keep the command unchanged", () => {
   const previous = process.env["IGPLAN_CHILD_SANDBOX"];
   const expected = { command: "/usr/bin/node", args: ["/app/child.ts"] };
   try {
     process.env["IGPLAN_CHILD_SANDBOX"] = "off";
     assert.deepEqual(wrapChildCommand("/usr/bin/node", ["/app/child.ts"], "darwin", () => true), expected);
+    assert.deepEqual(
+      wrapChildCommand("/usr/bin/node", ["/app/child.ts"], "linux", () => true, {
+        PATH: "/usr/bin",
+        IGPLAN_CHILD_SANDBOX: "off",
+      }),
+      expected,
+    );
     delete process.env["IGPLAN_CHILD_SANDBOX"];
     assert.deepEqual(wrapChildCommand("/usr/bin/node", ["/app/child.ts"], "darwin", () => false), expected);
-    assert.deepEqual(wrapChildCommand("/usr/bin/node", ["/app/child.ts"], "linux", () => true), expected);
+    // Linux without bwrap keeps the command but reports the missing sandbox.
+    const linux = wrapChildCommand("/usr/bin/node", ["/app/child.ts"], "linux", () => false, { PATH: "/usr/bin" });
+    assert.deepEqual({ command: linux.command, args: linux.args }, expected);
+    assert.match(linux.warning ?? "", /bwrap/u);
   } finally {
     if (previous === undefined) delete process.env["IGPLAN_CHILD_SANDBOX"];
     else process.env["IGPLAN_CHILD_SANDBOX"] = previous;
