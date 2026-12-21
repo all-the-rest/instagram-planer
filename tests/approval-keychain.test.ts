@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -89,6 +89,25 @@ test("imports the file key into the keychain, then removes the plain key", () =>
     assert.ok(existsSync(archivedPublicPath(dataDir, signer.fingerprint)));
     // The marker binds the item's label, not just its existence.
     assert.equal(existsSync(approvalKeychainMarkerPath(dataDir)), true);
+  });
+});
+
+test("migration refuses a group/world-readable plain key instead of importing it", { skip: process.platform === "win32" }, () => {
+  withDataDir((dataDir) => {
+    const config = resolveConfig({ dataDir, create: true });
+    const plain = join(dataDir, "keys", "approval.key.pem");
+    mkdirSync(join(dataDir, "keys"), { recursive: true });
+    writeFileSync(plain, pemKey(), { mode: 0o644 });
+    chmodSync(plain, 0o644); // the create mode is masked by umask
+    let added = false;
+    const { exec } = fakeExec({ find: notFound, add: () => { added = true; } });
+    assert.throws(
+      () => KeychainApprovalSigner.loadOrCreate(config, exec),
+      (error: unknown) => error instanceof AppError && error.code === "unavailable",
+    );
+    // Nothing was imported and the too-open key is left for the operator.
+    assert.equal(added, false);
+    assert.equal(existsSync(plain), true);
   });
 });
 

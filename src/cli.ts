@@ -6,6 +6,7 @@ import { approvalPreview, createApproval } from "./approval/approve.ts";
 import { operatorOverview, stopAll } from "./approval/stop-all.ts";
 import { AppError, EXIT_CODES, ERROR_CODES } from "./core/errors.ts";
 import { resolveConfig } from "./core/config.ts";
+import { loadEnvFile } from "./core/env-file.ts";
 import { GRAPH_API_BASE } from "./core/meta.ts";
 import { DEFAULT_TIMEZONE, scheduleWarnings } from "./core/time.ts";
 import { startAppServer, UNIX_SOCKET_MODE } from "./app/server.ts";
@@ -151,6 +152,12 @@ Options
   --draft <id>         Restrict check/export/simulate to one draft
   --json               Machine-readable output
   --yes                Non-interactive operator confirmation (consent-gated actions)
+  --scheduler-env-file <path>
+                       Load KEY=value settings from this file before the
+                       command runs (owner-only mode 0600 or stricter; values
+                       are literal - no shell expansion, quotes or inline
+                       comments). Not Node's built-in --env-file: that one
+                       bypasses this owner/mode check.
   accounts flags
     --login-method <instagram_login|unified_login>
     --app-id <id>       Meta app id (never the secret)
@@ -607,8 +614,28 @@ function classificationPlugin(repo: Repository): ReferenceProtectPlugin {
   return referencePluginFor(repo);
 }
 
+/** Every Node option that loads an env file (`node --help`): both spellings. */
+const NODE_ENV_FILE_FLAGS = ["--env-file", "--env-file-if-exists"] as const;
+
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
+  // Node parses its own env-file options before this code runs (also when the
+  // option stands after the script name) with shell-style quoting and no
+  // owner/mode check. Refuse both spellings instead of dispatching with an
+  // unchecked configuration; the operator then uses the checked flag below.
+  const nodeEnvFileFlag = NODE_ENV_FILE_FLAGS.find(
+    (flag) => args.flags.has(flag.slice(2)) || process.execArgv.some((arg) => arg === flag || arg.startsWith(`${flag}=`)),
+  );
+  if (nodeEnvFileFlag !== undefined) {
+    throw new AppError(
+      ERROR_CODES.usage,
+      `use --scheduler-env-file instead of Node's built-in ${nodeEnvFileFlag} (owner/mode check)`,
+    );
+  }
+  // Read the scheduler env file before any command touches the environment.
+  // The app - not a shell - owns the format and the owner/mode check.
+  const schedulerEnvFile = optionalStringFlag(args, "scheduler-env-file");
+  if (schedulerEnvFile !== undefined) loadEnvFile(schedulerEnvFile);
   const json = args.flags.get("json") === true;
   // #75: the export-profile JSON was replaced by the SQLite classification
   // config. Silently ignoring the old flags would run an old script under a

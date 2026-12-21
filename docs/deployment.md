@@ -80,13 +80,16 @@ Same order, with these differences:
 - **Host:** Linux, Node >= 24, pnpm, and a systemd user session (or cron).
   `loginctl enable-linger <user>` keeps the timer running without an SSH login.
 - **Token store:** set `IGPLAN_TOKEN_KEY_FILE` to a 32-byte key file outside
-  the data directory (0600). Without it the store stays `unsupported`.
+  the data directory (owner-only, 0600 or stricter). Without it the store
+  stays `unsupported`.
 - **Approval key:** non-macOS uses `<dataDir>/keys/approval.key.pem` by
-  default (0600, owner-checked, never replaced automatically); there is no
-  Keychain. Approval stays a human terminal action over SSH.
+  default (owner-only mode, owner-checked, never replaced automatically);
+  there is no Keychain. Approval stays a human terminal action over SSH.
 - **Scheduler:** copy `ops/systemd/igplan-scheduler.service` and `.timer`
   (or the cron example) and fill the placeholders; secrets live in
-  `~/.config/instagram-planer/scheduler.env` (0600), never in the unit.
+  `~/.config/instagram-planer/scheduler.env` (owner-only, 0600 or stricter),
+  never in the unit. The unit and the cron line pass it with `--scheduler-env-file`; the
+  app checks its owner/mode and reads it as plain `KEY=value`.
 - **Data:** move the data directory only with a backup on the Mac and the same
   ownership/0700/0600 modes. Migrating the existing data and account is its
   own reviewed step, not part of this rollout.
@@ -325,10 +328,11 @@ the Mac installation untouched until the VPS is verified.
      `IGPLAN_APPROVAL_KEYCHAIN=1`). The private key lives only in the login
      Keychain, never in the backup. On the VPS the file signer sees the
      archived signer in `keys/` but no private key and refuses to start (fail
-     closed) - it does not silently mint a new identity. Deleting the recorded
-     signer would create a new file identity and invalidate every existing
-     approval, so decide deliberately: keep approving on the Mac, or
-     re-approve after the migration. Approvals signed with the Keychain key
+     closed) - it does not silently mint a new identity. Deleting every
+     recorded signer (the current pair and the per-fingerprint archives) would
+     create a new file identity and invalidate every existing approval, so
+     decide deliberately: keep approving on the Mac, or re-approve after the
+     migration. Approvals signed with the Keychain key
      cannot be verified on the VPS.
 3. **Stop the VPS writers, then transfer into a staging directory** (not over
    the live one), and the token key separately:

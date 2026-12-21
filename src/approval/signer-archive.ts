@@ -8,7 +8,7 @@
  * fingerprint before it is used in a path: a label from the approval row is
  * data, not a path segment.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import { fingerprintOfPublicKey, signerMatches } from "./signer.ts";
@@ -50,6 +50,22 @@ export function archivedPublicPath(dataDir: string, fingerprint: string): string
 
 export function archivedLabelPath(dataDir: string, fingerprint: string): string {
   return join(keysDir(dataDir), `${checkedFingerprint(fingerprint)}.signer`);
+}
+
+/** Current pair or any per-fingerprint archive; the marker is not a signer. */
+const RECORDED_ENTRY = /^[0-9a-f]{16}\.(?:pub\.pem|signer)$/u;
+
+/**
+ * True when any signer was ever recorded under `keys/`: the current public
+ * key/label or an archived fingerprint pair. The private key's absence must
+ * not mint a new identity while the history still proves an old one existed.
+ */
+export function hasRecordedSigner(dataDir: string): boolean {
+  const dir = keysDir(dataDir);
+  if (!existsSync(dir)) return false;
+  return readdirSync(dir).some(
+    (name) => name === PUBLIC_FILE || name === LABEL_FILE || RECORDED_ENTRY.test(name),
+  );
 }
 
 function readLabels(path: string): string[] {

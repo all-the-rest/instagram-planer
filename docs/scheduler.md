@@ -61,6 +61,40 @@ automatic revalidation. One `--volume-root` is checked for every image: a draft
 that mixes images from several volumes is blocked (fail closed), so revalidate
 such drafts per volume or leave the check off deliberately.
 
+## Scheduler env file (Linux triggers, #82)
+
+The Linux triggers read their secrets from
+`~/.config/instagram-planer/scheduler.env`; the macOS LaunchAgent gets them
+from the user session instead (Keychain / `launchctl setenv`). The file is
+**not sourced by a shell**: the CLI reads it through `--scheduler-env-file`, so systemd
+and cron have exactly the same semantics.
+
+- Format: one `KEY=value` per line. Values are literal - no `$` expansion, no
+  backticks, no quote stripping, no inline comments. `#` starts a comment only
+  at the beginning of a line; blank lines are ignored. Shell syntax such as
+  `export FOO=bar` is a hard error (with the line number, never the value).
+- Migration from a shell-sourced file: remove quotes around values and inline
+  comments after them (`KEY="value"  # note` becomes `KEY=value`). A value
+  that starts or ends with a quote is rejected with its line number instead of
+  being loaded with the quotes. This fails fast rather than warning because a
+  quoted token or path silently breaks the run, and a warning from a cron job
+  would only land in `scheduler.log` while the pass continues with the wrong
+  value.
+- Use `--scheduler-env-file`, not Node's built-in `--env-file` or
+  `--env-file-if-exists`: Node would read the file first with shell-style
+  quoting rules and without the owner/mode check, so the app's strict reader
+  must be the only one. Both Node spellings (space and `=`, before and after
+  the script name) are refused. Honest limit: when the option stands before
+  the script name, Node has already loaded the file before the CLI starts - the
+  refusal only stops the command from being dispatched, it cannot undo the
+  load. The app's `--scheduler-env-file` read is therefore the only path whose
+  owner/mode check is actually enforced.
+- Mode: owner-only (0600 or stricter, e.g. 0400) and owned by the current
+  user. The app opens the file once, checks it with `fstat` and refuses to run
+  otherwise, so a 0644 file with a Meta token is never trusted.
+- Values from the file win over inherited environment values, like systemd's
+  `EnvironmentFile=`; the file is the explicit configuration of the command.
+
 ## Install on macOS (launchd)
 
 1. Copy `ops/launchd/com.all-the-rest.instagram-planer.scheduler.plist` to
@@ -102,12 +136,13 @@ only call the CLI.
 1. Checkout, `pnpm install`, `pnpm check`. Use the absolute Node path
    (`command -v node`) in the unit: a user service does not load your shell
    profile (nvm, asdf).
-2. Create `~/.config/instagram-planer/scheduler.env` (mode 0600) from
-   `ops/systemd/scheduler.env.example`. It holds `IGPLAN_ACCOUNT_ID`,
-   `IGPLAN_IG_USER_ID`, `IGPLAN_META_ACCESS_TOKEN` and on non-macOS
-   `IGPLAN_TOKEN_KEY_FILE` (32-byte token key outside the data directory, see
-   the guide §6). The Meta token must never appear in a unit file or the
-   repository.
+2. Create `~/.config/instagram-planer/scheduler.env` (owner-only, 0600 or
+   stricter) from `ops/systemd/scheduler.env.example` - plain `KEY=value`, not
+   shell syntax (see above). It holds `IGPLAN_ACCOUNT_ID`, `IGPLAN_IG_USER_ID`,
+   `IGPLAN_META_ACCESS_TOKEN` and on non-macOS `IGPLAN_TOKEN_KEY_FILE` (32-byte
+   token key outside the data directory, see the guide §6). The Meta token
+   must never appear in a unit file or the repository. The unit passes the
+   file with `--scheduler-env-file`; the app checks its owner and mode.
 3. Copy `ops/systemd/igplan-scheduler.service` and
    `ops/systemd/igplan-scheduler.timer` to `~/.config/systemd/user/` and
    replace every `ABS/PATH` placeholder (node, checkout, data directory). Add
@@ -168,10 +203,11 @@ systemd, cron or launchd trigger.
 Cron is the fallback when systemd user services are not available. Use exactly
 one trigger; never the timer and cron together.
 
-1. Create the same `scheduler.env` (0600).
+1. Create the same `scheduler.env` (owner-only, 0600 or stricter).
 2. `crontab -e` and paste `ops/cron/igplan-scheduler.cron` after replacing every
-   path. It sources the env file with `set -a`, changes into the checkout and
-   appends to `<dataDir>/scheduler.log`.
+   path. It changes into the checkout, passes the env file with `--scheduler-env-file`
+   (read and checked by the app, never sourced by the shell) and appends to
+   `<dataDir>/scheduler.log`.
 3. Check with `crontab -l` and `tail -f <dataDir>/scheduler.log`. Cron has no
    `Restart=`: the next minute is the retry, and the scheduler lock keeps
    overlapping passes from double-publishing.

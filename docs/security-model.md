@@ -368,12 +368,27 @@ tests, never as a deployment mode.
   agent capability that can create an executable approval.
 - The terminal CLI signs a canonical payload (fixed key order, exact stored
   bytes) with an Ed25519 key under `<dataDir>/keys/` (directory 0700, private
-  PKCS8 PEM 0600 and owned by the current user, public SPKI PEM 0644). A key
-  file with a foreign owner or group/world access is refused with a constant
-  error instead of being silently chmodded; the first write is atomic and never
-  replaces an existing key, and a missing key with a recorded signer fails
-  closed rather than minting a new identity. On non-macOS hosts this file key is
-  the default signer (#69). The publish pipeline re-verifies the
+  PKCS8 PEM owner-only and owned by the current user, public SPKI PEM 0644).
+  This file check applies to the **file signer**; the Keychain signer keeps no
+  private key file once migrated (its item is protected by the OS dialog), and
+  its one-time migration read of the plain key uses the same checked reader, so
+  a too-open key is refused before it is imported and deleted. The key is
+  opened with `O_NOFOLLOW`/`O_NONBLOCK` and checked with `fstat` on that
+  descriptor, so a symlink, a FIFO or a path swap between check and read cannot
+  redirect or block it. The check reads POSIX mode bits: an ACL (macOS extended
+  ACLs in particular) can grant additional read access without changing the
+  mode - a deliberate, documented limit. On macOS the Keychain signer is the
+  alternative when the file must not be readable by other identities. A key
+  file with a foreign owner or group/other access is
+  refused with a constant error instead of being silently chmodded - on macOS
+  too, deliberately: a too-open key may already have been copied, so
+  tightening it silently would hide the exposure (use the Keychain on macOS
+  when the file path is unwanted). The first write is atomic and never
+  replaces an existing key; a concurrent first start loads the winner's key
+  instead of failing. A missing key with a recorded signer - the current pair
+  or any per-fingerprint archive - fails closed rather than minting a new
+  identity. On non-macOS hosts this file key is the default signer (#69). The
+  publish pipeline re-verifies the
   signature and re-binds revision, caption, alt texts, confirmed people,
   format, sanitized media hashes/order, account, schedule (re-derived from the
   current draft) and policy versions **before** acquiring a lease or making any
@@ -452,8 +467,13 @@ tests, never as a deployment mode.
   directory, an fsynced temporary file plus rename (directory fsync
   afterwards) and a pure `status()` probe that never creates or chmods. The key
   location is compared by physical path, so a symlink into the data directory
-  is refused; the key file must belong to the current user and not be readable
-  by group or others (0600), otherwise the store fails closed. A
+  is refused; the key itself is opened with `O_NOFOLLOW` (and `O_NONBLOCK`), so
+  **any** final symlink is refused, including an external one that points at a
+  correctly-moded key. Deployments whose secret-manager mount exposes the key
+  as a symlink therefore see the store as `unsupported`: point
+  `IGPLAN_TOKEN_KEY_FILE` at the real file or bind-mount it. The key file must
+  belong to the current user and be accessible only by the owner (0600 or
+  stricter, e.g. 0400), otherwise the store fails closed. A
   missing/short/too-open key, unknown envelope version or algorithm, wrong key
   or a flipped ciphertext/tag byte all become the same constant `unavailable`
   error - no plaintext fallback and no automatic key generation. Honest limit:
@@ -465,6 +485,14 @@ tests, never as a deployment mode.
   compromised operator account. On the same machine the key separates
   copies/backups, not a same-user attacker. Without the variable the store
   stays `unsupported`.
+- **Scheduler env file (#82):** `~/.config/instagram-planer/scheduler.env`
+  holds the Meta access token for the Linux triggers. It is not sourced by a
+  shell: the CLI reads it with `--scheduler-env-file` as plain `KEY=value` (literal
+  values, no expansion/quotes/inline comments), so systemd and cron use the
+  same format. The app opens it once, checks owner and mode with `fstat`
+  (owner-only, 0600 or stricter) and refuses it with a constant error
+  otherwise - a group/world-readable file is never trusted as a token source.
+  This is still a file boundary: a process of the same OS user can read it.
 
 ### Stop control
 

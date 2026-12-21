@@ -49,7 +49,7 @@ private filenames, paths or tokens appear here.
   | `media/<assetId>/` | Sanitized derivatives (only allowlisted JPEG bytes). |
   | `previews/`, `exports/` | Generated preview images; ordered manual-post bundles. |
   | `staging/`, `scheduler.lock` | Per-job temporary exports and the scheduler lock. |
-  | `keys/` | Approval signing key (0700 dir). The private Ed25519 key is 0600 and owner-checked; on macOS it may live in the login Keychain instead. Public verification keys are archived here. |
+  | `keys/` | Approval signing key (0700 dir). The private Ed25519 key is owner-only (0600 or stricter, e.g. 0400), owner-checked and read without following symlinks; on macOS it may live in the login Keychain instead. Public verification keys are archived here per fingerprint. |
   | `token-<sha256>.json` | One encrypted token file per account, only with `IGPLAN_TOKEN_KEY_FILE` on non-macOS hosts (AES-256-GCM, 0600 in the 0700 data directory). The key file itself lives outside this directory. |
 
 - **Backup / restore / delete.** Stop `serve` and the scheduler trigger
@@ -218,7 +218,8 @@ private filenames, paths or tokens appear here.
    Approval signs an exact record (revision, media hashes, account, texts,
    people, format, schedule, policy); any change invalidates it. Use
    `--rights-unverified` only for otherwise externally cleared *unknown*
-   rights. Install the LaunchAgent per [scheduler.md](scheduler.md); it calls
+   rights. Install exactly one trigger per [scheduler.md](scheduler.md) - a
+   LaunchAgent on macOS, a systemd user timer or cron on Linux; it calls
    `run-due --once` every minute, with no tunnel while waiting.
 
 ### Optional: remote UI through an SSO reverse proxy (#51)
@@ -444,8 +445,9 @@ capability).
 
 ## 3. Daily flow
 
-1. Start `pnpm start` when you want to review; install/keep the LaunchAgent for
-   publishing. Check `pnpm cli consent list`.
+1. Start `pnpm start` when you want to review; keep exactly one scheduler
+   trigger installed for publishing (LaunchAgent, systemd timer or cron).
+   Check `pnpm cli consent list`.
 2. Configure the private source/mount or plugin. External scripts and mounts
    **only propose** evidence (rights proposals, candidate links); a human in
    the trusted host confirms. `mount_source`, `change_os_permissions` and
@@ -462,7 +464,8 @@ capability).
    immediate approval (*Jetzt veröffentlichen*). A story with
    `--manual-finish` is parked before any network call for manual stickers.
 8. Next morning: `pnpm cli status`, `pnpm cli next-due`, and
-   `pnpm cli run-due --json` (or LaunchAgent logs). Attention items include
+   `pnpm cli run-due --json` (or the trigger's logs: launchd, journal or
+   `scheduler.log`). Attention items include
    `missed`, `status_unknown`, `failed`, `stopped` and `manual_finish`; a
    `status_unknown` post is never retried automatically.
 
@@ -526,8 +529,9 @@ login paths. Known limitation: headless `security add-generic-password -w` brief
 
 On non-macOS hosts (for example the Linux VPS) the store is `available` only
 when `IGPLAN_TOKEN_KEY_FILE` points at a 32-byte key file outside the data
-directory that is owned by the current user and mode 0600; otherwise it stays
-`unsupported` (fail closed). Create the key once and keep it private:
+directory that is owned by the current user and accessible only by the owner
+(mode 0600 or stricter, e.g. 0400); otherwise it stays `unsupported` (fail
+closed). Create the key once and keep it private:
 
 ```sh
 umask 077; head -c 32 /dev/urandom > ~/.config/instagram-planer/token.key
@@ -589,13 +593,15 @@ stderr are `<code>: <message>`; API errors are
 | --- | --- |
 | `keychain locked: unlock or reconnect` | Unlock the login Keychain on the Mac, then `accounts refresh`/reconnect. A LaunchAgent may start locked; the run is skipped, never silently published. |
 | Token store `unsupported` on non-macOS | `IGPLAN_TOKEN_KEY_FILE` is unset or unreadable. Point it at a 32-byte key file outside the data directory; without it the CLI fails closed. |
-| `token key file is missing, unreadable or not exactly 32 bytes` | Restore the key file or create a new one (`umask 077; head -c 32 /dev/urandom > token.key`) and reconnect the accounts. The key is never generated automatically. |
-| `token key file must be owned by the current user with mode 0600` | `chmod 600 <key>` (and fix the owner). A group/world-readable key is refused, not silently tightened. |
+| `token key file is missing, unreadable or not exactly 32 bytes` | Restore the key file or create a new one (`umask 077; head -c 32 /dev/urandom > token.key`) and reconnect the accounts. The key is never generated automatically, and a symlink is never followed. |
+| `token key file must be owned by the current user and readable only by the owner (mode 0600 or stricter)` | `chmod 600 <key>` (and fix the owner); 0400 is accepted too. A group/world-accessible key is refused, not silently tightened. |
 | `stored token could not be decrypted; reconnect the account or restore the token key` | Key and token file do not match (wrong or rotated key, tampered or copied file). Restore the original key or reconnect the account; there is no plaintext fallback. |
 | `token key file must not live inside the token directory` | Move the key out of the data directory - a backup of the data must not contain its own decryption key. |
-| `local approval signing key is unavailable` | `keys/approval.key.pem` is unreadable, corrupt or not a key. Restore it from a backup; an existing key is never replaced automatically. |
-| `approval key file must be owned by the current user with mode 0600` | `chmod 600 <dataDir>/keys/approval.key.pem` and fix the owner. A group/world-readable key is refused, not silently tightened. |
-| `approval key file is missing; …` | Restore the key from a backup. If it is truly lost, move `keys/approval.pub.pem` and `keys/approval.signer` aside to create a new key: old approvals stay verifiable with their archived public keys but need a fresh approval. |
+| `local approval signing key is unavailable` | `keys/approval.key.pem` is unreadable, corrupt, a symlink (never followed) or not a key. Restore it from a backup; an existing key is never replaced automatically. |
+| `approval key file must be owned by the current user and readable only by the owner (mode 0600 or stricter)` | `chmod 600 <dataDir>/keys/approval.key.pem` and fix the owner; 0400 is accepted too. A group/world-accessible key is refused, not silently tightened. |
+| `approval key file is missing; …` | Restore the key from a backup. If it is truly lost, move the current pair (`keys/approval.pub.pem`, `keys/approval.signer`) **and** every per-fingerprint archive (`<fingerprint>.pub.pem`, `<fingerprint>.signer`) aside to create a new key: old approvals stay verifiable with their archived public keys but need a fresh approval. |
+| `scheduler env file must be owned by the current user and readable only by the owner (mode 0600 or stricter)` | `chmod 600 ~/.config/instagram-planer/scheduler.env` and fix the owner; 0400 is accepted too. The app refuses to run with a group/world-accessible env file instead of trusting a possibly leaked Meta token. |
+| `scheduler env file must contain one KEY=value per line (no shell syntax)` | Remove shell syntax from `scheduler.env`: no `export`, no quotes, no `$VAR`, no inline `#` comments (see the template). |
 | `expired` / `revoked` token | Run `accounts refresh <id>` where supported; revoked or expired needs a fresh `accounts connect` and `link_meta_account` consent. Instagram Login refresh only for ≥24h old unexpired tokens; BISU is not refreshed here. |
 | Tunnel/Meta failure | No fallback service is used. Keep the draft/export/job intact, check logs and `status`; re-consent with `start_tunnel` / `first_external_transfer` if revoked; remove only this tool's profile with `tunnel remove-profile`. A leaked image URL exposes at most the current job's images; a leaked OAuth redirect URI exposes no token (the code exchange needs the app secret). |
 | Missed schedule | Late beyond tolerance is terminal `missed`; `status` shows it under *Aufmerksamkeit nötig*. The old approval is detached — create a new draft revision/approval/job. |
@@ -616,8 +622,8 @@ stderr are `<code>: <message>`; API errors are
   decided (App Sandbox rejected for Keychain exposure, `sandbox-exec` kept with
   explicit Keychain/trust denies and a documented residual risk). Approval
   signing (#31): the default Ed25519 file key is a host-file boundary on every
-  platform (on Linux it is the only backend: 0600, owner-checked, created once
-  and never replaced). On macOS
+  platform (on Linux it is the only backend: owner-only mode, owner-checked,
+  created once and never replaced). On macOS
   `IGPLAN_APPROVAL_KEYCHAIN=1` migrates it into a login-Keychain item whose ACL
   forces an OS confirmation on every read (afterwards the item stays
   authoritative: a missing item fails closed). Secure Enclave/Touch ID still

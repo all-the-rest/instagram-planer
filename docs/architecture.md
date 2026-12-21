@@ -270,7 +270,8 @@ version-dependent and must be rechecked in the account-check work package.
   file per account (`token-<sha256(accountId)>.json`, fresh nonce/tag per
   write, account id as AAD, 0600 in the 0700 data directory, fsynced temporary
   file + rename) with a 32-byte operator-managed master key outside the data
-  directory (checked by physical path, owner and 0600 mode); without it the
+  directory (checked by physical path, owner and owner-only mode, 0600 or
+  stricter); without it the
   store fails closed. Non-secret metadata lives in DB settings
   (`token.meta.<accountId>`); the token reference is the Keychain item or
   `file:<sha256>`. Refresh is proactive before expiry, login-path specific and
