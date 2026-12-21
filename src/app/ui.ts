@@ -1,4 +1,5 @@
 import { STYLES } from "./ui-styles.ts";
+import { PROFILE_STYLES } from "./ui-styles-profile.ts";
 import { CLIENT_SCRIPT } from "./ui-script.ts";
 
 /**
@@ -34,6 +35,7 @@ export function renderIndex(options: { csrfToken: string; role?: string; identit
 <title>Instagram-Planer · Leuchttisch</title>
 <style>
 ${STYLES}
+${PROFILE_STYLES}
 </style>
 </head>
 <body data-role="${escapeHtml(role)}" data-identity="${escapeHtml(identity)}">
@@ -76,6 +78,13 @@ ${STYLES}
   <div id="drafts-view">
     <section id="hero" class="hero" aria-label="Einstieg"></section>
     <section id="agent-inline" class="agent-inline" aria-label="Mit deinem Agenten arbeiten"></section>
+    <section id="profile-section" class="profile-section" aria-labelledby="profile-heading">
+      <div class="profile-head">
+        <h2 id="profile-heading">Profil-Vorschau</h2>
+        <span class="muted small">Nur Vorschau · Freigabe, Terminierung und Veröffentlichung bleiben Terminal-Aktionen</span>
+      </div>
+      <div id="profile-content" class="profile-content"><p class="muted small">Profil-Vorschau wird geladen …</p></div>
+    </section>
     <section id="gallery-section" class="gallery-section" aria-labelledby="gallery-heading">
       <div class="gallery-head"><h2 id="gallery-heading" tabindex="-1">Laufende Arbeiten</h2><span id="gallery-count" class="muted"></span></div>
       <div id="proposal-host"></div>

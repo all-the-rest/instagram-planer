@@ -469,6 +469,37 @@ capability).
    `missed`, `status_unknown`, `failed`, `stopped` and `manual_finish`; a
    `status_unknown` post is never retried automatically.
 
+### Profile preview in the drafts tab (#102)
+
+The drafts tab shows a read-only profile preview above the gallery: a
+3-column grid with 1:1 center-cropped tiles (like the real Instagram profile),
+a badge with symbol and text per tile (planned, scheduled, running, published,
+failed, needs reconcile, ...), day and time, and the account filter when more
+than one account is connected. Stories appear separately as ring avatars with
+date/time and thumbnail; clicking a tile opens the draft (stories open the
+story preview). Published posts from the local archive appear too (up to 12
+per account) - their images are loaded from Instagram and cached (see below).
+
+- Rescheduling is the only write path: drag a future tile onto another (or
+  use the ◷ button / the `t` key) to open the dialog. It offers the new time
+  for that one post or an automatic redistribution of **all** future posts
+  over the configured weekday/time slots (defaults are neutral, Insights can
+  suggest better hours). Only `scheduleLocal`/`scheduleUtc` are patched
+  through the existing `PATCH /api/v1/drafts/:id`; `igplan approve` in the
+  terminal takes the saved time over. Approval and publishing are still not
+  reachable from the web UI.
+- "Neuer Beitrag" creates a draft from existing **local** images (with an
+  optional time); it never picks from the Instagram archive.
+- When the Graph connection and the `online_followers` permission exist,
+  best hours are shown; otherwise the grid says honestly that no Insights
+  are available and uses neutral slots.
+- Images of already published media are fetched from Instagram's CDN via the
+  Graph API on demand and cached under the private data directory
+  (`media-cache/`, 8 MiB per file, 256 MiB in total with the oldest files
+  evicted, Instagram/Meta hosts only). Failed lookups are remembered for one
+  minute instead of retried on every render. They are never committed to the
+  repository; a failed fetch shows a placeholder.
+
 ## 4. Website posts as draft proposals
 
 `pnpm cli sources fetch --url https://example.test/feed.xml` (or
@@ -639,6 +670,12 @@ stderr are `<code>: <message>`; API errors are
   safe areas are approximations; sRGB cannot be verified locally; Instagram
   history is limited to the most recent ~10k media and stories to ~24h;
   containers expire after 24h and quotas come from the API.
+- **One deliberate exception to "no external assets" (#102):** images of
+  already published media are fetched from Instagram's CDN (the URL comes from
+  the Graph API for the connected account) and cached locally under the data
+  directory. The rule stays: local-first for the archive and the UI, no
+  asset host other than Instagram/Meta's CDN, no Instagram archive selection
+  for new posts. A failed fetch is a placeholder, never an error page.
 - **Costs and dependencies:** the OpenCode subscription runs the agent; the
   OpenTunnel relay is opened only for a due job or an interactive OAuth
   connect (relay minutes are the real variable cost); Meta API itself is free

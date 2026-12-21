@@ -284,6 +284,42 @@ tests, never as a deployment mode.
   for pre-existing uploads, never a way to silence a hold you do not
   understand.
 
+### Published media thumbnails (#102)
+
+- **Deliberate rule exception:** the profile preview shows the images of
+  already published media from the local archive. The bytes are fetched from
+  Instagram's CDN - the URL comes from the Graph API for the connected
+  account - and cached under `<dataDir>/media-cache/`. Local-first remains the
+  operating rule: the archive, the UI and every other asset stay local, no
+  host other than Instagram/Meta's CDN is contacted, and nothing is written
+  into the repository.
+- **Only known media:** `GET /api/v1/archive/media/:id/thumbnail` is a
+  human-session, viewer-readable route. It answers 404 unless the id exists in
+  `instagram_media`; the graph is never asked for an arbitrary id. Media ids
+  are numeric (`^[0-9]{1,64}$`) before they become a cache path, so no id can
+  escape the cache directory.
+- **Narrow transfer:** the CDN URL must be `https` on `cdninstagram.com` /
+  `fbcdn.net` (exact suffix check, no redirects), the request has a 15s
+  timeout and an 8 MiB cap (declared and actual size, enforced while
+  streaming), and only sniffed JPEG/PNG/WebP bytes are written. Cached files
+  are 0600 in a 0700 directory, written via a temporary file and rename; a
+  cached file is reused without any network call.
+- **Bounded cache:** at most 256 MiB in total (oldest files by mtime are
+  evicted, never the file just written), so a long-lived archive cannot fill
+  the disk. Failures are remembered per media id for one minute instead of
+  hammering the Graph API on every render; a success stays cached for an hour
+  (`Cache-Control: private, max-age=3600` on the route).
+- **Bounded preview:** the profile projection shows at most 12 published
+  archive items **per account** (the filter is applied before the limit), so a
+  busy account cannot push another account out of the preview.
+- **No secrets, no errors:** the access token stays in the Graph client
+  header, never in a URL or the page. Every failure (missing credential,
+  permission, network, oversized or foreign content) degrades to "no
+  thumbnail" and a placeholder - no raw Graph error reaches the browser.
+- **Read-only:** the route writes only the local cache file, never a draft,
+  job, target or Instagram state. Approval, publishing and scheduling
+  execution are unchanged terminal actions.
+
 ### A malicious or prompt-injected agent
 
 - Cannot expand sources, read original paths/names, access the SQLite/private

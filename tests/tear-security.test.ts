@@ -238,6 +238,10 @@ class TearGraph implements GraphClient {
     return { data: [{}] };
   }
 
+  async getNode(path: string): Promise<Record<string, unknown>> {
+    throw new Error(`unexpected node read: ${path}`);
+  }
+
   async post(path: string, _form: Record<string, string>): Promise<Record<string, unknown>> {
     this.calls += 1;
     if (path.endsWith("/media")) return { id: `cont_${this.calls}` };

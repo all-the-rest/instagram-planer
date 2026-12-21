@@ -78,6 +78,12 @@ export const CORE = `
     archiveLinks: [], archivePicks: [], sheetOpen: false,
     sheetDraft: null, sheetIssues: [], sheetSuggestions: [], sheetStale: false, sheetTrigger: null, agentTrigger: null,
     proposals: [],
+    // Profile preview (#102): account filter, reschedule dialog, compose form
+    // and the lazily loaded Insights best-times answer.
+    profile: {
+      account: "all", dialog: null, compose: null, insights: null,
+      insightsLoaded: false, insightsLoading: false, lastRefresh: Date.now(),
+    },
   };
 
   async function api(path, options = {}) {

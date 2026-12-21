@@ -16,6 +16,7 @@ import {
   activeImageSessionCount, listActiveImageSessions, stopAllImageSessions,
   type ActiveImageSession,
 } from "../transport/image-session.ts";
+import { deliveryEntries, type DeliveryEntry } from "./delivery.ts";
 
 // status_unknown is locked too: an uncertain outcome must never be resumed or
 // reconciled into a publish after an emergency stop.
@@ -71,6 +72,13 @@ export interface OperatorOverview {
     coveredTo: string | null; updatedAt: string | null;
   } | null;
   imageSessions: { active: number; routes: ActiveImageSession[] };
+  /**
+   * Read-only profile projection (issue #102): planned, delivered and failed
+   * drafts plus recent published archive media. Includes `published`, which
+   * the job/target lists above deliberately leave out. No error texts, URLs
+   * or secrets.
+   */
+  delivery: DeliveryEntry[];
 }
 
 function text(value: unknown): string | null {
@@ -138,5 +146,6 @@ export function operatorOverview(repo: Repository): OperatorOverview {
       active: activeImageSessionCount(),
       routes: listActiveImageSessions(),
     },
+    delivery: deliveryEntries(repo),
   };
 }

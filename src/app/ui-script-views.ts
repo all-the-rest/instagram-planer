@@ -273,5 +273,6 @@ export const VIEWS = `
       '<section><h4>Aktive Freigaben</h4><table><thead><tr><th>Entwurf</th><th>Rev.</th><th>Signer</th><th>Zeit</th></tr></thead><tbody>' + approvals + '</tbody></table></section>' +
       '<section><h4>Bildrouten & Archiv-Sync</h4><p>' + routes + '</p><p class="muted small">' + esc(syncText) + '</p></section>' +
       '<section><h4>Steuerung</h4><p class="muted small">Stopp, Freigabe und Export laufen im Terminal: igplan stop-all · igplan approve · igplan export</p></section></div>';
+    renderProfile();
   }
 `;
