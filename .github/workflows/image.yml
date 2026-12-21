@@ -1,0 +1,88 @@
+name: Image
+
+# Builds the container image from the root Dockerfile and publishes it to
+# GHCR (#104). `latest` is produced only after CI finished green on main - it
+# is the tag Watchtower follows on the VPS, and migrations run on container
+# start. Version tags and manual dispatches build directly but never move
+# `latest`; they produce immutable tags for deliberate pinning/rollback.
+# The build needs no secrets: the Dockerfile copies package.json, the lockfile,
+# tsconfig.json and src/ only (see .dockerignore).
+
+on:
+  # Gate for latest: runs when CI completes on main (the job below skips
+  # failures). Never triggered by pull requests.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# Serialize per ref instead of cancelling: a cancelled run could leave only
+# part of its tag set pushed, and the last run must leave `latest` on the
+# newest commit.
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/all-the-rest/instagram-planer
+
+jobs:
+  image:
+    # workflow_run has a write token even for runs started by a fork PR, so
+    # require a push CI on main (never check out untrusted PR code) and only
+    # its success. Tag pushes and dispatches are explicit operator actions.
+    if: >
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # In a workflow_run, github.sha is the current default-branch tip,
+          # not the commit CI tested.
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.ref }}
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # context: git takes ref/sha from the checkout instead of the event, so
+      # the sha tag, revision and version labels name the built commit.
+      # latest only from the CI-gated main run; sha-<full sha> always; semver
+      # for v* tags (v1.2.3 -> 1.2.3 and v1.2.3). flavor latest=false keeps
+      # metadata-action from adding latest to version tags automatically.
+      - uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        id: meta
+        with:
+          context: git
+          images: ${{ env.IMAGE }}
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=latest,enable=${{ github.event_name == 'workflow_run' }}
+            type=sha,format=long
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha
