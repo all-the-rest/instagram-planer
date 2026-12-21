@@ -120,7 +120,68 @@ export function classificationVersion(config: PhotoClassificationConfig): string
   return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
 }
 
+/**
+ * Format version of the eligibility policy string. It is part of every stored
+ * asset version, so bumping it invalidates older decisions:
+ * - 1: export-profile JSON (`1:<profile>@<version>`)
+ * - 2: SQLite classification config before the #75 matcher fixes (no XMP
+ *   label trim, no marker dash normalization)
+ * - 3: current matcher semantics
+ */
+export const ELIGIBILITY_FORMAT_VERSION = 3;
+
+/**
+ * The full eligibility version stored on every asset decision:
+ * `<semantics>:<classification hash>@<hold|open>`. The CLI shows both this
+ * and the bare hash, so an asset's stored version can be traced back to a
+ * config (`classification show`).
+ */
+export function eligibilityVersion(config: PhotoClassificationConfig, holdUnlabeled: boolean): string {
+  return `${ELIGIBILITY_FORMAT_VERSION}:${classificationVersion(config)}@${holdUnlabeled ? "hold" : "open"}`;
+}
+
+/** The eligibility version of the currently stored settings. */
+export function currentEligibilityVersion(repo: Repository): string {
+  const settings = loadClassificationSettings(repo);
+  return eligibilityVersion(settings.config, settings.holdUnlabeled);
+}
+
 // ------------------------------------------------------------------ settings
+
+export interface ClassificationSettings {
+  config: PhotoClassificationConfig;
+  holdUnlabeled: boolean;
+}
+
+/**
+ * Config and hold from ONE statement. Two separate reads could interleave
+ * with a concurrent `classification set` and yield a mixed policy snapshot
+ * (old config, new hold or vice versa).
+ */
+export function loadClassificationSettings(repo: Repository): ClassificationSettings {
+  const rows = repo.db
+    .prepare("SELECT key, value_json FROM settings WHERE key IN (?, ?)")
+    .all(CLASSIFICATION_CONFIG_KEY, CLASSIFICATION_HOLD_UNLABELED_KEY) as Record<string, unknown>[];
+  let configRaw: unknown = null;
+  let holdRaw: unknown = null;
+  for (const row of rows) {
+    const key = String(row["key"]);
+    let value: unknown;
+    try {
+      value = JSON.parse(String(row["value_json"]));
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      // Corrupted JSON: the config is a validation error, the hold stays closed.
+      if (key === CLASSIFICATION_CONFIG_KEY) throw invalid();
+      continue;
+    }
+    if (key === CLASSIFICATION_CONFIG_KEY) configRaw = value;
+    else holdRaw = value;
+  }
+  const config = configRaw === null ? parseClassification(DEFAULT_CLASSIFICATION) : parseClassification(configRaw);
+  // Only an explicit stored `false` opens the hold.
+  return { config, holdUnlabeled: holdRaw !== false };
+}
 
 /** Stored config, or the defaults while the setting is unset. */
 export function loadClassification(repo: Repository): PhotoClassificationConfig {
@@ -158,4 +219,63 @@ export function loadHoldUnlabeled(repo: Repository): boolean {
 
 export function saveHoldUnlabeled(repo: Repository, hold: boolean): void {
   repo.setSetting(CLASSIFICATION_HOLD_UNLABELED_KEY, hold);
+}
+
+/**
+ * Restore both settings atomically: a crash between the two writes must never
+ * leave the default config combined with a weaker `hold off`.
+ */
+export function resetClassification(repo: Repository): {
+  config: PhotoClassificationConfig;
+  holdUnlabeled: boolean;
+} {
+  return repo.transaction(() => {
+    const config = saveClassification(repo, DEFAULT_CLASSIFICATION);
+    saveHoldUnlabeled(repo, true);
+    return { config, holdUnlabeled: true };
+  });
+}
+
+// ----------------------------------------------------------------- document
+
+export interface ClassificationDocument {
+  config: PhotoClassificationConfig;
+  /** Present only when the document carried the hold setting. */
+  holdUnlabeled?: boolean;
+}
+
+const DOCUMENT_KEYS = new Set(["forbidden", "anonymous", "holdUnlabeled", "version", "policyVersion"]);
+
+/**
+ * Parse a `classification show --json` document for `classification set`.
+ * The display-only version fields are verified, never trusted: a file edited
+ * without updating them is refused instead of stored with a misleading
+ * version. `holdUnlabeled`, when present, is applied together with the config
+ * in one transaction by the caller.
+ */
+export function parseClassificationDocument(value: unknown, currentHold: boolean): ClassificationDocument {
+  if (!isPlainObject(value)) throw invalid();
+  if (Object.keys(value).some((key) => !DOCUMENT_KEYS.has(key))) throw invalid();
+  const config = parseClassification({
+    forbidden: value["forbidden"],
+    anonymous: value["anonymous"],
+  });
+  const holdRaw = value["holdUnlabeled"];
+  if (holdRaw !== undefined && typeof holdRaw !== "boolean") throw invalid();
+  const hold = holdRaw ?? currentHold;
+  const version = value["version"];
+  if (version !== undefined && version !== classificationVersion(config)) {
+    throw new AppError(
+      ERROR_CODES.validation,
+      "classification file version does not match its config; re-run classification show",
+    );
+  }
+  const policyVersion = value["policyVersion"];
+  if (policyVersion !== undefined && policyVersion !== eligibilityVersion(config, hold)) {
+    throw new AppError(
+      ERROR_CODES.validation,
+      "classification file policyVersion does not match its config and hold setting; re-run classification show",
+    );
+  }
+  return holdRaw === undefined ? { config } : { config, holdUnlabeled: holdRaw };
 }

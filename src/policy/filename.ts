@@ -16,21 +16,15 @@ export function normalizeFilename(filename: string): string {
   return filename.normalize("NFKC").toLowerCase().replace(DASH_VARIANTS, "-");
 }
 
-/** True when `marker` appears as its own token anywhere in the name. */
+/**
+ * True when `marker` appears as its own token anywhere in the name. Marker and
+ * name go through the same normalization, so a configured marker with a
+ * Unicode dash (`motiv–Rot`) matches exactly like the filename side does.
+ */
 export function hasNameMarker(filename: string, marker: string): boolean {
   const normalized = normalizeFilename(filename);
-  const token = marker.normalize("NFKC").toLowerCase();
+  const token = normalizeFilename(marker.trim());
   if (!token) return false;
   const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`, "u").test(normalized);
-}
-
-/** Filename-level red check: blocks no matter what metadata would say. */
-export function isRedName(filename: string): boolean {
-  return hasNameMarker(filename, "rot") || hasNameMarker(filename, "red");
-}
-
-/** Filename-level yellow check (only evaluated after red). */
-export function isYellowName(filename: string): boolean {
-  return hasNameMarker(filename, "gelb") || hasNameMarker(filename, "yellow");
 }

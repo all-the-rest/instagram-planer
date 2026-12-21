@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { hasNameMarker, isRedName, isYellowName } from "../src/policy/filename.ts";
+import { hasNameMarker } from "../src/policy/filename.ts";
 import { ReferenceProtectPlugin } from "../src/policy/reference-plugin.ts";
 import type { AssetCandidate } from "../src/policy/contract.ts";
 import { LIGHTROOM_LABEL, type PhotoClassificationConfig } from "../src/policy/classification.ts";
@@ -37,6 +37,9 @@ function decision(classification: EligibilityDecision["classification"], assetId
 
 // ---------------------------------------------------------------- filenames
 
+const redName = (name: string): boolean => hasNameMarker(name, "Rot") || hasNameMarker(name, "Red");
+const yellowName = (name: string): boolean => hasNameMarker(name, "Gelb") || hasNameMarker(name, "Yellow");
+
 test("red filename variants are detected", () => {
   for (const name of [
     "motiv-Rot.jpg",
@@ -46,20 +49,28 @@ test("red filename variants are detected", () => {
     "motiv-rot-extra.final.jpg",
     "Motiv‐ＲＯＴ‐01.jpg",
   ]) {
-    assert.equal(isRedName(name), true, name);
+    assert.equal(redName(name), true, name);
   }
 });
 
 test("substrings that are not a marker token do not block", () => {
-  assert.equal(isRedName("Brot.jpg"), false);
-  assert.equal(isRedName("Rotwein-01.jpg"), false);
-  assert.equal(isYellowName("Gelände.jpg"), false);
+  assert.equal(redName("Brot.jpg"), false);
+  assert.equal(redName("Rotwein-01.jpg"), false);
+  assert.equal(yellowName("Gelände.jpg"), false);
 });
 
 test("yellow filename detected, marker independent of extension", () => {
-  assert.equal(isYellowName("motiv-gelb-02.jpg"), true);
-  assert.equal(isYellowName("motiv-YELLOW.jpg"), true);
+  assert.equal(yellowName("motiv-gelb-02.jpg"), true);
+  assert.equal(yellowName("motiv-YELLOW.jpg"), true);
   assert.equal(hasNameMarker("a-Gelb-b-c.JPG", "gelb"), true);
+});
+
+test("a marker with a Unicode dash or padding matches like the filename side", () => {
+  assert.equal(hasNameMarker("motiv–rot–02.jpg", "Rot"), true);
+  assert.equal(hasNameMarker("–Rot–01.jpg", "–Rot"), true);
+  assert.equal(hasNameMarker("motiv-rot-02.jpg", "  Rot  "), true);
+  assert.equal(hasNameMarker("motiv-rot-02.jpg", "ＲＯＴ"), true);
+  assert.equal(hasNameMarker("motiv-rot-02.jpg", "  "), false);
 });
 
 // ------------------------------------------------------------------ plugin
@@ -91,6 +102,12 @@ test("the German minus-prefix convention and the English XMP label agree", () =>
 test("embedded red blocks even with neutral filename", () => {
   assert.equal(plugin().evaluate(asset("neutral.jpg", ["Red"])).classification, "red");
   assert.equal(plugin().evaluate(asset("neutral.jpg", ["rot"])).classification, "red");
+});
+
+test("XMP labels are trimmed before matching", () => {
+  assert.equal(plugin().evaluate(asset("neutral.jpg", [" Red "])).classification, "red");
+  assert.equal(plugin().evaluate(asset("neutral.jpg", ["Yellow\t"])).classification, "yellow");
+  assert.equal(plugin().evaluate(asset("neutral.jpg", ["  "])).classification, "green");
 });
 
 test("forbidden wins over anonymous in any combination", () => {

@@ -44,10 +44,16 @@ waiting; those exist only inside the publish pipeline for a run that is due.
 With `--volume-root <r>` the runner re-checks every draft image against its
 mounted source volume, path containment and stored content hash before any
 graph call or tunnel session (`run-due` passes the same hook to jobs and
-publish targets). A red, unknown, mismatched or ejected source fails the unit
-with a `source_revalidation_blocked` message; a green, unchanged draft publishes
-normally. The classification plugin and volume root stay in the CLI process and
-never reach the agent. Without the flag the behaviour is unchanged.
+publish targets). For a job the source is re-evaluated only when approval
+verification would otherwise refuse the stored decisions (policy changed since
+approval); a successful revalidation then avoids a second read in the pipeline.
+A red, unknown or mismatched source fails the unit with a
+`source_revalidation_blocked` message; a green, unchanged draft publishes
+normally. A source that is temporarily unavailable (ejected volume, unreadable
+file, throwing hook) only skips the pass: the job stays approved and is retried
+instead of being failed permanently. The classification plugin and volume root
+stay in the CLI process and never reach the agent. Without the flag the
+behaviour is unchanged.
 
 The installed trigger passes no volume root by default, so the operator has to
 add `--volume-root` to the plist, the systemd `ExecStart=` or the cron line for

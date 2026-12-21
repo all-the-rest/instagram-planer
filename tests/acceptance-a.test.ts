@@ -18,6 +18,7 @@ import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
 import { ReferenceProtectPlugin } from "../src/policy/reference-plugin.ts";
 import type { PhotoClassificationConfig } from "../src/policy/classification.ts";
+import { saveHoldUnlabeled } from "../src/policy/classification.ts";
 import { ingestFile, publicAssetView, revalidateAsset } from "../src/ingest/ingest.ts";
 import { diagnoseAssets, listPrivateAssets } from "../src/ingest/private-view.ts";
 import { checkDraftOffline, exportDraft } from "../src/export/offline.ts";
@@ -364,6 +365,10 @@ test("A: a source re-exported red after approval turns the asset red and blocks 
     const draft = s.repo.createDraft({ format: "feed", sourceKind: "folder", caption: "Ein Abend", accountId: "acc" });
     s.repo.addDraftImage(draft.id, assetId, { altText: "Alt" });
     grantRights(s.repo, [assetId]);
+    // The ingest plugin above ran with the hold off; record the same setting so
+    // the approval's current-policy check sees the version the asset was
+    // decided under (a real CLI ingest builds its plugin from these settings).
+    saveHoldUnlabeled(s.repo, false);
     const approval = createApproval(s.repo, s.config, draft.id, { accountId: "acc" });
     assert.equal(checkDraftOffline(s.repo, s.config, draft.id).ok, true);
 

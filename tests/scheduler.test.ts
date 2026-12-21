@@ -11,7 +11,9 @@ import { resolveConfig, type AppConfig } from "../src/core/config.ts";
 import { AppError } from "../src/core/errors.ts";
 import { scheduleWarnings } from "../src/core/time.ts";
 import { runPublishJob, type PublishDeps } from "../src/publish/pipeline.ts";
-import { acquireSchedulerLock, nextDue, runDueJobs, schedulerLockPath, type SchedulerDeps } from "../src/scheduler/run-due.ts";
+import { currentEligibilityVersion } from "../src/policy/classification.ts";
+import { acquireSchedulerLock, runDueJobs, schedulerLockPath, type SchedulerDeps } from "../src/scheduler/run-due.ts";
+import { nextDue } from "../src/scheduler/due-times.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
 import { SimulatedTunnelProvider } from "../src/transport/tunnel.ts";
@@ -142,7 +144,7 @@ function seed(f: Fixture, options: { scheduleLocal?: string | null; now?: Date }
     format: "feed", sourceKind: "article", caption: "Ein schöner Abend.", accountId: "acc",
   });
   const assetId = f.repo.registerAsset({
-    classification: "green", classificationVersion: "v1", contentHash: "hash-0",
+    classification: "green", classificationVersion: currentEligibilityVersion(f.repo), contentHash: "hash-0",
   });
   f.repo.addDraftImage(draft.id, assetId, { altText: "Alt 1" });
   mkdirSync(join(f.config.mediaDir, assetId), { recursive: true });
@@ -211,12 +213,17 @@ test("due job within tolerance publishes through the real child process", async 
     const s = seed(f, { scheduleLocal: SCHEDULE_LOCAL });
     const graph = new FakeGraph();
     graph.details["/media_1"] = { permalink: "perm-1", timestamp: "2026-01-10T11:20:00Z" };
+    let revalidations = 0;
     const result = await runDueJobs(schedulerDeps(f, new Date("2026-01-10T11:05:00Z"), {
       graph,
       igUserId: "ig-1",
       tunnelProvider: new SimulatedTunnelProvider(),
       accountId: "acc",
+      // A fresh approval needs no scheduler-side revalidation; the pipeline
+      // still does exactly one source check before publishing.
+      revalidateDraft: () => { revalidations += 1; return { ok: true }; },
     }));
+    assert.equal(revalidations, 1, "the source is read once, not twice");
     assert.deepEqual(result.ran.map((entry) => [entry.jobId, entry.outcome]), [[s.jobId, "published"]]);
     assert.deepEqual(result.missed, []);
     const job = f.repo.getJob(s.jobId);

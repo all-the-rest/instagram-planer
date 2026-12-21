@@ -20,6 +20,7 @@ import type { Classification, EligibilityDecision } from "../policy/contract.ts"
 import {
   evaluatePublishGate, type PersonTag, type PostView, type YellowConfirmation,
 } from "../policy/gate.ts";
+import { referencePluginFor } from "../policy/reference-plugin.ts";
 import { acknowledgedBlockers } from "../policy/rights.ts";
 import type { Approval, Draft, DraftImage, Repository } from "../store/repository.ts";
 import { fingerprintOfPublicKey, signerLabel, verifyWithPublicKey } from "./signer.ts";
@@ -176,16 +177,18 @@ function derivePolicyState(repo: Repository, draft: Draft): Approval["policyStat
   return draft.policyState;
 }
 
+/**
+ * assetId -> the version a decision must have to be current. Every asset is
+ * compared against the CURRENT eligibility plugin version, never against its
+ * own stored value: after `classification set`/`hold-unlabeled`, a matcher
+ * upgrade (format prefix) or a legacy decision without a comparable version,
+ * the decision is stale (blocked) until `ingest revalidate` re-evaluates it.
+ */
 function assetVersionsOf(repo: Repository, draftId: string): Record<string, string> {
+  const current = referencePluginFor(repo).version;
   const versions: Record<string, string> = {};
   for (const asset of repo.draftPolicyAssets(draftId)) {
-    let version = "unknown";
-    try {
-      version = repo.getAsset(asset.assetId).classificationVersion ?? "unknown";
-    } catch {
-      // An unregistered asset stays "unknown" and is blocked by the gate.
-    }
-    versions[asset.assetId] = version;
+    versions[asset.assetId] = current;
   }
   return versions;
 }
@@ -693,7 +696,14 @@ export function verifyApproval(
   if (approval.policyState !== payload.policyState || payload.policyState !== policyState) {
     reasons.push("policy state changed since approval");
   }
-  const versions = assetVersionsOf(repo, draft.id);
+  // An unreadable/edited classification setting must fail the verification,
+  // never crash the caller (run-due/publish ask for a verdict).
+  let versions: Record<string, string>;
+  try {
+    versions = assetVersionsOf(repo, draft.id);
+  } catch {
+    return { ok: false, reasons: ["classification policy is unreadable"] };
+  }
   if (payload.yellow !== null && JSON.stringify(versions) !== JSON.stringify(payload.yellow.assetVersions)) {
     reasons.push("policy versions changed since approval");
   }

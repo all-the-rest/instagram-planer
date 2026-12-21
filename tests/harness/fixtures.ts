@@ -9,6 +9,7 @@ import { resolveConfig, type AppConfig } from "../../src/core/config.ts";
 import type { PublishDeps } from "../../src/publish/pipeline.ts";
 import { openDatabase } from "../../src/store/db.ts";
 import { Repository, type DraftFormat } from "../../src/store/repository.ts";
+import { currentEligibilityVersion } from "../../src/policy/classification.ts";
 import type { ImageJobSession, StartImageJobSessionOptions } from "../../src/transport/image-session.ts";
 import { SimulatedTunnelProvider } from "../../src/transport/tunnel.ts";
 import { jpegFixture } from "../helpers/jpeg.ts";
@@ -101,7 +102,7 @@ export function repoFixture(options: RepoFixtureOptions = {}): RepoFixture {
   for (let index = 0; index < count; index++) {
     const assetId = repo.registerAsset({
       classification: "green",
-      classificationVersion: "v1",
+      classificationVersion: currentEligibilityVersion(repo),
       contentHash: `hash-${index}`,
     });
     repo.addDraftImage(draft.id, assetId, { altText: `Alt ${index + 1}` });
