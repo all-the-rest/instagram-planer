@@ -23,6 +23,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from "node:path";
 import type { AppConfig } from "../core/config.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
+import { readApprovalPrivateKey } from "./keystore.ts";
 import { archiveSignerPublicKey, recordCurrentSigner } from "./signer-archive.ts";
 import {
   fingerprintOfPublicKey, signerLabel,
@@ -175,9 +176,11 @@ export class KeychainApprovalSigner implements ApprovalSigner {
       throw missingItem();
     }
 
-    const privatePem = existsSync(plainPath)
-      ? readFileSync(plainPath, "utf8")
-      : generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    // The one migration read of the plain key uses the file signer's checked
+    // reader (owner-only mode, no symlink): a too-open key is refused before
+    // it is imported, not silently adopted and deleted.
+    const privatePem = readApprovalPrivateKey(plainPath)
+      ?? generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     // Validate before anything is stored or deleted.
     const signer = new KeychainApprovalSigner(privatePem);
     try {

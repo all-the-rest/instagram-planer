@@ -1,7 +1,8 @@
 # Template: systemd user service for one due-job pass (#69).
 # Install to ~/.config/systemd/user/igplan-scheduler.service, replace every
 # ABS/PATH placeholder, then pair it with igplan-scheduler.timer.
-# Never put secrets in this file: they belong in the 0600 EnvironmentFile.
+# Never put secrets in this file: they belong in the owner-only env file,
+# which the app reads (--scheduler-env-file) and checks itself (#82).
 [Unit]
 Description=Instagram-Planer due-job scheduler (one pass)
 # A failing pass is retried, but a crash loop is bounded.
@@ -11,10 +12,11 @@ StartLimitBurst=5
 [Service]
 Type=oneshot
 WorkingDirectory=/ABS/PATH/TO/instagram-planer
-EnvironmentFile=%h/.config/instagram-planer/scheduler.env
+# The env file is plain KEY=value, read and owner/mode-checked by the app -
+# not by systemd's EnvironmentFile= (one format for systemd and cron, #82).
 # Optional: add --volume-root /ABS/PATH/TO/photos to revalidate source images
 # before publishing (see docs/scheduler.md).
-ExecStart=/ABS/PATH/TO/node /ABS/PATH/TO/instagram-planer/src/cli.ts run-due --once --data-dir /ABS/PATH/TO/instagram-planer-data
+ExecStart=/ABS/PATH/TO/node /ABS/PATH/TO/instagram-planer/src/cli.ts run-due --once --scheduler-env-file %h/.config/instagram-planer/scheduler.env --data-dir /ABS/PATH/TO/instagram-planer-data
 # Retry a failed pass (lock conflict, network, Meta error) after 30s; the next
 # timer tick is merged while the unit is still running.
 Restart=on-failure

@@ -25,6 +25,7 @@ import {
   constants,
   existsSync,
   fsyncSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -56,7 +57,7 @@ const DIRECTORY_MODE = 0o700;
 export const TOKEN_KEY_UNAVAILABLE_MESSAGE =
   "token key file is missing, unreadable or not exactly 32 bytes";
 export const TOKEN_KEY_PERMISSIONS_MESSAGE =
-  "token key file must be owned by the current user with mode 0600";
+  "token key file must be owned by the current user and readable only by the owner (mode 0600 or stricter)";
 export const TOKEN_DECRYPT_FAILED_MESSAGE =
   "stored token could not be decrypted; reconnect the account or restore the token key";
 export const TOKEN_FILE_UNAVAILABLE_MESSAGE = "token file is unavailable";
@@ -157,15 +158,27 @@ export class EncryptedFileTokenStore implements TokenStore {
   }
 
   /**
-   * Reads the master key; every failure is a constant, key-free error. A key
-   * that group or others can read (or that belongs to another user) is refused
-   * instead of silently trusted; this check is also why `status()` stays a
-   * pure probe and never chmods the operator's file.
+   * Reads the master key through one descriptor; every failure is a constant,
+   * key-free error. `O_NOFOLLOW` refuses a symlink, `O_NONBLOCK` keeps a FIFO
+   * from blocking the open, and `fstat` checks the opened file itself (no
+   * stat -> read TOCTOU). A key that group or others can access (or that
+   * belongs to another user) is refused instead of silently trusted; this
+   * check is also why `status()` stays a pure probe and never chmods the
+   * operator's file.
    */
   private readKey(): Buffer {
+    let fd: number | undefined;
     let key: Buffer;
     try {
-      const info = statSync(this.keyFile);
+      fd = openSync(
+        this.keyFile,
+        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+      );
+    } catch {
+      throw keyUnavailable();
+    }
+    try {
+      const info = fstatSync(fd);
       if (!info.isFile()) throw keyUnavailable();
       if (process.platform !== "win32") {
         const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
@@ -176,10 +189,18 @@ export class EncryptedFileTokenStore implements TokenStore {
           throw new AppError(ERROR_CODES.unavailable, TOKEN_KEY_PERMISSIONS_MESSAGE);
         }
       }
-      key = readFileSync(this.keyFile);
+      key = readFileSync(fd);
     } catch (error) {
       if (error instanceof AppError) throw error;
       throw keyUnavailable();
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Keep the constant error surface; never leak an OS detail.
+        }
+      }
     }
     if (key.length !== KEY_BYTES) throw keyUnavailable();
     return key;

@@ -154,6 +154,23 @@ All notable changes to this project are documented here. Format based on
   is a real LRU (an update refreshes the eviction order), and the Agent
   API/MCP capability lists are typed against the single `AGENT_CAPABILITIES`
   source with a drift test.
+- **Linux approval/scheduler follow-ups (#82)**: a concurrent first start no
+  longer fails - the loser of the atomic key link loads the winner's key - and
+  a missing private key is recognized as "already recorded" from the
+  per-fingerprint archives too, not only the current public key/label. The
+  approval key is opened with `O_NOFOLLOW` and checked with `fstat` on that
+  descriptor, so a symlink or path swap is refused; the owner-only mode check
+  (0600 or stricter) applies on macOS too (deliberately, documented) and the
+  error text no longer claims exactly 0600. The encrypted token store's key is
+  opened the same way: any final symlink - also an external one to a
+  correctly-moded key - now counts as `unsupported`, not only a symlink into
+  the data directory. The scheduler env file is no
+  longer sourced by a shell: the CLI reads it with `--scheduler-env-file` as literal
+  `KEY=value` and refuses a file that is not owner-only, so systemd and cron
+  share one format and one check. Node's own `--env-file` and
+  `--env-file-if-exists` are refused in every spelling, because Node would load
+  the file before the app's check. The docs describe macOS and Linux triggers
+  symmetrically.
 
 ### Added
 

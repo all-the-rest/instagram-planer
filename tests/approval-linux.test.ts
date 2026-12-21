@@ -1,6 +1,7 @@
 /** #69: the file approval signer is the Linux default and fails closed safely. */
 
 import { strict as assert } from "node:assert";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import {
   chmodSync,
@@ -9,18 +10,23 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import {
   APPROVAL_KEY_MISSING_MESSAGE,
   APPROVAL_KEY_PERMISSIONS_MESSAGE,
   APPROVAL_KEY_UNAVAILABLE_MESSAGE,
+  createKeyAtomically,
   FileKeyStore,
+  loadOrCreatePrivateKey,
 } from "../src/approval/keystore.ts";
 import { approvalKeychainMarkerPath, type KeychainExec } from "../src/approval/keychain-signer.ts";
 import { loadApprovalSigner } from "../src/approval/signer-factory.ts";
@@ -81,6 +87,34 @@ test("the file signer round-trips sign/verify and reuses the same key", () => {
   }
 });
 
+test("a too-open keys directory is tightened to 0700", () => {
+  const f = fixture();
+  try {
+    FileKeyStore.fromDataDir(f.dataDir);
+    chmodSync(join(f.dataDir, "keys"), 0o755);
+    FileKeyStore.fromDataDir(f.dataDir);
+    assert.equal(statSync(join(f.dataDir, "keys")).mode & 0o777, 0o700);
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a key file that is a symlink is refused instead of followed", { skip: process.platform === "win32" }, () => {
+  const f = fixture();
+  try {
+    FileKeyStore.fromDataDir(f.dataDir);
+    const real = join(f.root, "real-approval.key.pem");
+    renameSync(keyPath(f), real);
+    symlinkSync(real, keyPath(f));
+    assert.throws(
+      () => FileKeyStore.fromDataDir(f.dataDir),
+      isFailure(APPROVAL_KEY_UNAVAILABLE_MESSAGE),
+    );
+  } finally {
+    cleanup(f);
+  }
+});
+
 test("a group/world-readable key is refused, never silently chmodded", () => {
   const f = fixture();
   try {
@@ -132,6 +166,121 @@ test("a missing key with a recorded signer fails closed and is not recreated", (
     );
     assert.equal(existsSync(keyPath(f)), false, "no replacement identity is minted");
     assert.equal(existsSync(join(f.dataDir, "keys", "approval.pub.pem")), true, "the archive is intact");
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("archived per-fingerprint keys also block minting a new identity", () => {
+  const f = fixture();
+  try {
+    const signer = FileKeyStore.fromDataDir(f.dataDir);
+    const keysDir = join(f.dataDir, "keys");
+    // Current pair and private key gone, only the fingerprint archive remains.
+    rmSync(keyPath(f));
+    rmSync(join(keysDir, "approval.pub.pem"));
+    rmSync(join(keysDir, "approval.signer"));
+    assert.ok(existsSync(join(keysDir, `${signer.fingerprint}.pub.pem`)));
+    assert.throws(
+      () => FileKeyStore.fromDataDir(f.dataDir),
+      isFailure(APPROVAL_KEY_MISSING_MESSAGE),
+    );
+    assert.equal(existsSync(keyPath(f)), false, "no replacement identity is minted");
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a concurrent first start keeps the winner's key and leaves no temporary file", () => {
+  const f = fixture();
+  try {
+    const winner = FileKeyStore.fromDataDir(f.dataDir);
+    const keysDir = join(f.dataDir, "keys");
+    const before = readFileSync(keyPath(f), "utf8");
+    const loserPem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    // The loser's hard link fails with EEXIST: it reports the race instead of
+    // throwing and never replaces the published key.
+    assert.equal(createKeyAtomically(keysDir, keyPath(f), loserPem), false);
+    assert.equal(readFileSync(keyPath(f), "utf8"), before);
+    assert.deepEqual(readdirSync(keysDir).filter((name) => name.startsWith(".tmp-")), []);
+    assert.equal(FileKeyStore.fromDataDir(f.dataDir).fingerprint, winner.fingerprint);
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a failed first write removes its temporary file and publishes nothing", () => {
+  const f = fixture();
+  try {
+    const keysDir = join(f.dataDir, "keys");
+    mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+    const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    // The link target lives in a missing directory: the failure happens after
+    // the temporary file was written and fsynced.
+    assert.throws(
+      () => createKeyAtomically(keysDir, join(keysDir, "missing", "key.pem"), pem),
+      isFailure(APPROVAL_KEY_UNAVAILABLE_MESSAGE),
+    );
+    assert.deepEqual(readdirSync(keysDir).filter((name) => name.startsWith(".tmp-")), []);
+    assert.equal(existsSync(join(keysDir, "missing")), false);
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("the EEXIST loser reloads the winner and fails closed when it vanished", () => {
+  const f = fixture();
+  try {
+    const keysDir = join(f.dataDir, "keys");
+    mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+    const winnerPem = generateKeyPairSync("ed25519").privateKey
+      .export({ type: "pkcs8", format: "pem" }).toString();
+    // The publish seam loses the race after a winner appeared on disk.
+    const loaded = loadOrCreatePrivateKey(f.dataDir, keysDir, keyPath(f), (_dir, path) => {
+      writeFileSync(path, winnerPem, { mode: 0o600 });
+      return false;
+    });
+    assert.equal(loaded, winnerPem);
+    // Losing to a winner that vanished in between stays a constant failure.
+    rmSync(keyPath(f));
+    assert.throws(
+      () => loadOrCreatePrivateKey(f.dataDir, keysDir, keyPath(f), () => false),
+      isFailure(APPROVAL_KEY_UNAVAILABLE_MESSAGE),
+    );
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a publish that claims success without a readable key fails closed", () => {
+  const f = fixture();
+  try {
+    const keysDir = join(f.dataDir, "keys");
+    mkdirSync(keysDir, { recursive: true, mode: 0o700 });
+    assert.throws(
+      () => loadOrCreatePrivateKey(f.dataDir, keysDir, keyPath(f), () => true),
+      isFailure(APPROVAL_KEY_UNAVAILABLE_MESSAGE),
+    );
+    assert.equal(existsSync(keyPath(f)), false, "no unpublished identity is handed out");
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a FIFO at the key path fails immediately instead of blocking the open", { skip: process.platform === "win32" }, () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.dataDir, "keys"), { recursive: true, mode: 0o700 });
+    execFileSync("mkfifo", [keyPath(f)]);
+    const moduleUrl = pathToFileURL(join(import.meta.dirname, "..", "src", "approval", "keystore.ts")).href;
+    const script = `import(${JSON.stringify(moduleUrl)}).then(({ FileKeyStore }) => {
+      try { FileKeyStore.fromDataDir(${JSON.stringify(f.dataDir)}); process.exit(0); }
+      catch (error) { process.exit(error && error.code === "unavailable" ? 7 : 8); }
+    });`;
+    // The child carries the timeout: a blocking open would freeze the runner.
+    const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 10_000 });
+    assert.equal(result.error, undefined, "the FIFO open must not block");
+    assert.equal(result.status, 7, result.stderr);
   } finally {
     cleanup(f);
   }

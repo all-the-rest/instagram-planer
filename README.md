@@ -35,13 +35,13 @@ from synthetic fixtures, and checked-in projection goldens.
 
 ```mermaid
 flowchart LR
-  subgraph Mac["Operator Mac — trusted host"]
+  subgraph Mac["Operator host (macOS / Linux) — trusted host"]
     CLI["CLI / private terminal<br/>ingest · approve · export · stop-all"]
     UI["Loopback UI 127.0.0.1<br/>Entwürfe · Archiv · Vorschau · Kommentare"]
     CORE["Core + policy gate<br/>red / yellow / green / unknown"]
     DB[("SQLite + media derivatives<br/>Application Support")]
     APPROVE["Signed approval<br/>bound to revision + hashes"]
-    SCHED["launchd → run-due<br/>one trigger, missed-run guard"]
+    SCHED["scheduler trigger → run-due<br/>launchd / systemd / cron, missed-run guard"]
     IMG["Temporary image listener<br/>allowlisted JPEG bytes only"]
   end
   AGENT["OpenCode agent<br/>capability token"] -->|"suggestions / comments"| UI
@@ -157,8 +157,10 @@ pnpm cli help                    # all commands, including accounts, rights, con
 pnpm cli consent list
 ```
 
-On macOS, data lives in `~/Library/Application Support/instagram-planer/`
-(override with `--data-dir`). See the guide for setup, backup and daily flow.
+Data lives in `~/Library/Application Support/instagram-planer/` (override with
+`--data-dir`; on Linux an absolute `XDG_DATA_HOME` moves it under
+`$XDG_DATA_HOME/instagram-planer`). See the guide for setup, backup and daily
+flow.
 
 ## Docs
 
@@ -167,7 +169,7 @@ On macOS, data lives in `~/Library/Application Support/instagram-planer/`
 - [Architecture](docs/architecture.md) — components, data flow, stages
 - [Security model](docs/security-model.md) — trust boundaries and invariants
 - [Acceptance matrix](docs/acceptance.md) — what is simulated vs real-tested
-- [Scheduler](docs/scheduler.md) — launchd install, DST, missed runs
+- [Scheduler](docs/scheduler.md) — launchd/systemd/cron install, env file, DST, missed runs
 - [Decisions](docs/decisions.md) — settled choices and open points
 
 ## Limits

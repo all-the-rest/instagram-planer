@@ -1,6 +1,7 @@
 /** #69: platform-neutral encrypted token file store (AES-256-GCM). */
 
 import { strict as assert } from "node:assert";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -18,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { AppError } from "../src/core/errors.ts";
 import {
   createTokenStore,
@@ -321,6 +323,38 @@ test("a group/world-readable key is refused instead of silently used", async () 
     assert.equal(await f.store.status(), "available");
     await f.store.set("ac_1", sampleToken());
     assert.deepEqual(await f.store.get("ac_1"), sampleToken());
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a symlinked key file is refused instead of followed", { skip: process.platform === "win32" }, async () => {
+  const f = fixture();
+  try {
+    const link = join(f.root, "linked.key");
+    symlinkSync(f.keyFile, link);
+    const store = new EncryptedFileTokenStore({ directory: f.dataDir, keyFile: link });
+    assert.equal(await store.status(), "unsupported");
+    await assert.rejects(store.set("ac_1", sampleToken()), isConstantFailure(TOKEN_KEY_UNAVAILABLE_MESSAGE));
+  } finally {
+    cleanup(f);
+  }
+});
+
+test("a FIFO key fails immediately instead of blocking the open", { skip: process.platform === "win32" }, () => {
+  const f = fixture();
+  try {
+    const fifo = join(f.root, "token.fifo");
+    execFileSync("mkfifo", [fifo]);
+    const moduleUrl = pathToFileURL(join(import.meta.dirname, "..", "src", "accounts", "token-store-file.ts")).href;
+    const script = `import(${JSON.stringify(moduleUrl)}).then(({ EncryptedFileTokenStore }) => {
+      const store = new EncryptedFileTokenStore({ directory: ${JSON.stringify(f.dataDir)}, keyFile: ${JSON.stringify(fifo)} });
+      store.status().then((status) => process.exit(status === "unsupported" ? 7 : 8), () => process.exit(8));
+    });`;
+    // The child carries the timeout: a blocking open would freeze the runner.
+    const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 10_000 });
+    assert.equal(result.error, undefined, "the FIFO open must not block");
+    assert.equal(result.status, 7, result.stderr);
   } finally {
     cleanup(f);
   }
