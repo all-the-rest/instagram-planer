@@ -14,3 +14,10 @@ test-results/
 
 # tear property-test failure database (local only)
 .tear-failures/
+
+# Docker deployment state (docs/deployment.md): the VPS checkout holds the
+# SQLite data, the token key and the rsync staging directory.
+/data/
+/secrets/
+/data.incoming/
+/data.failed-*/

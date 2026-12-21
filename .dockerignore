@@ -1,0 +1,38 @@
+# Keep the build context to what the image needs (package.json, lockfile,
+# tsconfig.json, src/). Everything private or local stays out.
+.git
+.github
+.githooks
+.opencode
+node_modules
+coverage
+playwright-report
+test-results
+.tear-failures
+
+# Secrets and local state
+.env
+.env.*
+secrets
+*.key
+*.pem
+*.tgz
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+.data
+data
+data.incoming
+backups
+
+# Machine-specific and planning files
+instagram-planer.commit.json
+.DS_Store
+docs
+ops
+scripts
+tests
+
+# The Dockerfile itself does not need to be in the context, but keeping it
+# costs nothing and makes local context inspection less surprising.

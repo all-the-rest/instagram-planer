@@ -15,6 +15,17 @@ All notable changes to this project are documented here. Format based on
   key with a recorded signer fails closed. `ops/systemd/` and `ops/cron/`
   contain scheduler templates (systemd user service + timer, cron example)
   with install, log and removal instructions in `docs/scheduler.md`.
+- **Docker deployment (#69)**: a multi-stage `Dockerfile` (Node 24, no compile
+  step, non-root `igplan` uid/gid 10001, `/api/health` healthcheck) and
+  `.dockerignore`; `ops/docker/` holds a compose file (host networking, data
+  and read-only token-key mounts, read-only root filesystem) and an env
+  template without secrets; `ops/systemd/igplan-scheduler-docker.*` trigger
+  `run-due` in the container. `docs/deployment.md` documents VPS operation,
+  the Caddy hand-off and a Mac -> VPS migration runbook. `serve` gained
+  `--port`/`IGPLAN_PORT` for a fixed loopback port; it still never binds a
+  non-loopback address, which is why the container uses host networking
+  instead of a published port. The Docker template runs serve on 8091 so the
+  UI OAuth callback keeps its default 8090; port 0 is rejected.
 - **Persistent agent/MCP tokens (#66)**: opaque bearer tokens are stored in
   SQLite (migration V10, `agent_tokens`) as SHA-256 hashes only and managed in
   the terminal with `agent token create|list|rotate|revoke`; the plaintext is

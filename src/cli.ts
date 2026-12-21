@@ -169,6 +169,10 @@ Options
                         Test-only store; requires IGPLAN_ALLOW_MEMORY_TOKENS=1
 
 serve flags
+  --port <n>           Fixed loopback port 1-65535 (default: OS-assigned;
+                        also IGPLAN_PORT). serve never binds a non-loopback
+                        address, so this is the port a container or proxy
+                        forwards to on 127.0.0.1
   --public-host <hosts>
                         Comma-separated public hostnames accepted besides loopback
                         (opt-in reverse-proxy mode; also IGPLAN_PUBLIC_HOSTS)
@@ -279,6 +283,26 @@ function optionalStringFlag(args: ParsedArgs, name: string): string | undefined 
   if (value === undefined) return undefined;
   if (typeof value !== "string" || value === "") {
     throw new AppError(ERROR_CODES.usage, `--${name} requires a value`);
+  }
+  return value;
+}
+
+/**
+ * Fixed loopback port for `serve`. An empty environment value means "not set",
+ * like the other optional settings, and keeps the OS-assigned default; 0 is
+ * rejected because a container healthcheck or proxy cannot discover an
+ * OS-assigned port. A malformed value fails at startup instead of silently
+ * listening elsewhere.
+ */
+function servePort(args: ParsedArgs): number | undefined {
+  const raw = optionalStringFlag(args, "port") ?? process.env["IGPLAN_PORT"];
+  if (raw === undefined || raw === "") return undefined;
+  if (!/^[0-9]+$/u.test(raw)) {
+    throw new AppError(ERROR_CODES.usage, "--port/IGPLAN_PORT must be a TCP port (1-65535)");
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value === 0 || value > 65_535) {
+    throw new AppError(ERROR_CODES.usage, "--port/IGPLAN_PORT must be a TCP port (1-65535)");
   }
   return value;
 }
@@ -467,6 +491,7 @@ async function main(argv: string[]): Promise<number> {
   switch (args.command) {
     case "serve": {
       const dataDir = dataDirFlag(args);
+      const port = servePort(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       const agentTokens = agentTokensFromEnv();
       const igUserId = process.env["IGPLAN_IG_USER_ID"];
@@ -492,6 +517,7 @@ async function main(argv: string[]): Promise<number> {
       };
       const running = await startAppServer({
         config,
+        ...(port === undefined ? {} : { port }),
         repo,
         agentTokens,
         agentTokenStore,

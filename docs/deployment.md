@@ -23,7 +23,9 @@ remote UI is a client of that process, not a second instance.
 
 - macOS or Linux on the publishing host, Node >= 24, pnpm. On Linux the
   encrypted token store needs `IGPLAN_TOKEN_KEY_FILE` and the scheduler runs
-  as a systemd user timer or cron (see [scheduler.md](scheduler.md)).
+  as a systemd user timer or cron (see [scheduler.md](scheduler.md)). On the
+  VPS the app can also run as a Docker container (see "Docker on the VPS"
+  below); the token-store and scheduler rules are the same.
 - A verified classification config (`pnpm cli classification show`; turn
   `hold-unlabeled` off only after you checked red, yellow and unmarked
   exports).
@@ -91,11 +93,89 @@ Same order, with these differences:
 - **UI:** `serve` stays on loopback; Caddy/Authentik is the loopback proxy
   peer, so no reverse tunnel is needed for the UI.
 
+### Docker on the VPS (#69)
+
+The container replaces the native Node install on the VPS; the Mac keeps its
+native setup. Docker Engine with the Compose plugin is enough - Node and pnpm
+stay inside the image.
+
+| Path | Purpose |
+| --- | --- |
+| `Dockerfile`, `.dockerignore` | Multi-stage image: Node 24, non-root `igplan` (uid/gid 10001), `/api/health` healthcheck, no compile step (Node runs the TypeScript sources directly). |
+| `ops/docker/docker-compose.yml` | Host networking, data and token-key mounts, read-only root filesystem, fixed user. |
+| `ops/docker/.env.docker.example` | Template for `ops/docker/.env` (fill in on the host, never commit). |
+| `ops/systemd/igplan-scheduler-docker.service` / `.timer` | Systemd trigger for `run-due` inside the container. |
+
+**Why host networking and not `ports:`** - `serve` accepts a request only when
+its TCP peer is loopback ([security model](security-model.md), invariant I8):
+the loopback peer is the reverse-proxy trust boundary. A published Docker port
+is DNAT'ed, so the container sees the bridge gateway as its peer and the app
+answers 421 - even for a browser on the host. With `network_mode: host`,
+`serve` binds `127.0.0.1:8091` on the host itself: Caddy stays the loopback
+peer and nothing is exposed on a network interface. Do not replace this with a
+port mapping.
+
+**Two loopback ports.** `serve` uses `8091` (`IGPLAN_PORT` in
+`.env.docker.example`); the UI login ("Instagram verbinden") binds the fixed
+OAuth callback port `8090` (`DEFAULT_OAUTH_CALLBACK_PORT`). Keep them distinct:
+with both on 8090 the callback fails with `EADDRINUSE`. The callback stays at
+8090 so the proxy can forward the public callback path there (see
+[guide](guide.md)); only the serve port moved. Never leave `IGPLAN_PORT` empty
+in the container - serve would take an OS-assigned port that the healthcheck
+cannot find (`0` is rejected as a usage error for the same reason).
+
+1. **Build and configure.**
+   ```sh
+   git clone <repo> /srv/instagram-planer && cd /srv/instagram-planer/ops/docker
+   cp .env.docker.example .env && chmod 600 .env   # edit hosts, port, proxy, Meta values
+   docker compose build
+   ```
+2. **Host directories.** The container runs as uid/gid 10001, so ownership is
+   fixed:
+   ```sh
+   install -d -m 0700 -o 10001 -g 10001 /srv/instagram-planer/data
+   install -d -m 0700 /srv/instagram-planer/secrets
+   umask 077; head -c 32 /dev/urandom > /srv/instagram-planer/secrets/token.key
+   chown 10001:10001 /srv/instagram-planer/secrets/token.key
+   chmod 600 /srv/instagram-planer/secrets/token.key
+   ```
+   To keep existing encrypted account tokens, copy the Mac's key file instead
+   of generating a new one (see "Migration Mac -> VPS").
+3. **Start and verify.**
+   ```sh
+   docker compose up -d
+   docker compose ps          # health becomes healthy after ~30s
+   docker compose logs -f igplan
+   docker compose exec -T igplan node src/cli.ts status --data-dir /data
+   curl -fsS http://127.0.0.1:8091/api/health
+   ```
+4. **Scheduler.** Install exactly one trigger. Copy
+   `igplan-scheduler-docker.service` and `.timer` to `/etc/systemd/system/`,
+   replace the placeholder path, then:
+   ```sh
+   systemctl daemon-reload
+   systemctl enable --now igplan-scheduler-docker.timer
+   ```
+   Do not install the native systemd, cron or launchd trigger in parallel.
+5. **Caddy (last step, not configured by this repo).** Forward the public site
+   to `127.0.0.1:8091` and the OAuth callback path to `127.0.0.1:8090`, and run
+   Authentik forward auth there. Caddy must reach
+   the app over host loopback - run Caddy with host networking (or on the host);
+   a Caddy container on a bridge network is not a loopback peer. Set
+   `IGPLAN_PUBLIC_HOSTS` to exactly the forwarded host and enable
+   `IGPLAN_TRUST_PROXY` plus the identity/groups headers in `.env` (section 3).
+
+Operation: upgrade with `git pull && docker compose build && docker compose up -d`
+(backup first); logs with `docker compose logs -f igplan`; terminal actions
+stay `docker compose exec -T igplan node src/cli.ts <command> --data-dir /data`;
+stop with `docker compose down` (data and keys stay on the host).
+
 ## 4. Operations
 
 - **Backup:** stop `serve` and the scheduler trigger (LaunchAgent, systemd
   timer or cron), then copy the data directory
-  (or `VACUUM INTO` + `media/`). Keep `keys/` private. Restore with the same
+  (or `VACUUM INTO` + `media/`). Keep `keys/` private; a `tar` archive gets
+  `umask 077` because it contains keys and tokens. Restore with the same
   ownership and 0700 modes and verify with `pnpm cli status` +
   `pnpm cli check --offline`.
 - **Upgrade:** `git pull`, `pnpm install`, `pnpm check`, restart `serve` and the
@@ -136,3 +216,117 @@ Same order, with these differences:
       with a private target.
 - [ ] Scheduler installed and a scheduled job observed in a dry run.
 - [ ] Restart clears sessions (everyone re-authenticates).
+
+## 7. Migration Mac -> VPS
+
+This moves the publisher host, not just files. Prepare and test the VPS
+deployment with an empty data directory first ("Docker on the VPS"), and keep
+the Mac installation untouched until the VPS is verified.
+
+1. **Stop the writers on the Mac.** Ctrl-C `serve`, unload the scheduler
+   (`launchctl bootout gui/$UID/com.all-the-rest.instagram-planer.scheduler`),
+   and wait until no `run-due` process is left (`pgrep -fl run-due`). Never copy
+   a database that is still being written.
+2. **Back up on the Mac.**
+   ```sh
+   DATA="$HOME/Library/Application Support/instagram-planer"   # or --data-dir
+   umask 077                    # the archive contains keys and tokens
+   tar -czf ~/igplan-backup-$(date +%F).tgz -C "$DATA" .
+   if [ -n "${IGPLAN_TOKEN_KEY_FILE:-}" ]; then
+     cp "$IGPLAN_TOKEN_KEY_FILE" ~/igplan-token.key
+   else
+     echo "no IGPLAN_TOKEN_KEY_FILE (Keychain token store): nothing to copy"
+   fi
+   ls -l "$DATA/keys"           # approval.keychain => Keychain approval key
+   ```
+   The archive contains the approval key (file case: `keys/approval.key.pem`),
+   the account token files and the database - keep it private (`umask 077`
+   gives mode 0600). The token key lives outside the data directory and must be
+   backed up separately; without it the encrypted token files are unreadable.
+
+   Two macOS Keychain cases are not in the backup:
+   - **Token key** (`IGPLAN_TOKEN_KEY_FILE` empty: the default Keychain token
+     store). There is no key file and no Keychain export, so skip the `cp`.
+     The encrypted token files in the backup stay unreadable on the VPS;
+     reconnect the account there (`accounts connect`).
+   - **Approval key** (`keys/approval.keychain` exists: opt-in
+     `IGPLAN_APPROVAL_KEYCHAIN=1`). The private key lives only in the login
+     Keychain, never in the backup. On the VPS the file signer sees the
+     archived signer in `keys/` but no private key and refuses to start (fail
+     closed) - it does not silently mint a new identity. Deleting the recorded
+     signer would create a new file identity and invalidate every existing
+     approval, so decide deliberately: keep approving on the Mac, or
+     re-approve after the migration. Approvals signed with the Keychain key
+     cannot be verified on the VPS.
+3. **Stop the VPS writers, then transfer into a staging directory** (not over
+   the live one), and the token key separately:
+   ```sh
+   ssh vps 'cd /srv/instagram-planer/ops/docker && docker compose stop'  # no-op if nothing runs
+   rsync -a --delete "$DATA/" vps:/srv/instagram-planer/data.incoming/
+   scp ~/igplan-token.key vps:/srv/instagram-planer/secrets/token.key    # only with a key file
+   ```
+   Never put the token key inside the data directory (the store refuses it).
+   Without a Mac key file (Keychain token store) skip the `scp`: the VPS key
+   from the initial setup stays and the account is reconnected after the
+   container starts - the backed-up token files were encrypted with the
+   Keychain key and stay unreadable.
+   Keep the container stopped until step 5 is green: serve and the scheduler
+   are the writers, and `rsync --delete` or a key swap under a running
+   container can corrupt the database or the token store.
+4. **Ownership and modes on the VPS** (container uid/gid 10001):
+   ```sh
+   install -d -m 0700 -o 10001 -g 10001 /srv/instagram-planer/data
+   rsync -a --delete /srv/instagram-planer/data.incoming/ /srv/instagram-planer/data/
+   chown -R 10001:10001 /srv/instagram-planer/data
+   chmod -R u=rwX,go= /srv/instagram-planer/data
+   chown 10001:10001 /srv/instagram-planer/secrets/token.key
+   chmod 600 /srv/instagram-planer/secrets/token.key
+   rm -rf /srv/instagram-planer/data.incoming
+   ```
+5. **Verify inside the container before starting it.**
+   ```sh
+   cd /srv/instagram-planer/ops/docker
+   docker compose run --rm -T igplan status --data-dir /data
+   docker compose run --rm -T igplan check --offline --data-dir /data
+   docker compose run --rm -T igplan accounts status --data-dir /data
+   ```
+   `run --rm` starts a one-off container with the same image, environment and
+   mounts while serve stays down: the checks see exactly the migrated data and
+   there is no second writer. `status` and `check --offline` must be green with
+   the real data. `accounts status` shows whether the token store is
+   `available` and whether the active account's token can be read; a token
+   copied from a Keychain-backed Mac is unreadable and needs `accounts
+   connect` on the VPS.
+
+   Only then start serve:
+   ```sh
+   docker compose up -d
+   docker compose ps            # health becomes healthy after ~30s
+   curl -fsS http://127.0.0.1:8091/api/health
+   ```
+   `docker compose up -d` does not restart an unchanged, already running
+   container; after `stop` it just starts it again. A changed `.env` or image
+   needs `docker compose up -d --force-recreate` (a process-only restart is
+   `docker compose restart igplan`). Do not expect a plain `up -d` to pick up
+   code or environment changes.
+6. **Switch over.** Only after step 5 is green: enable the Docker scheduler
+   timer and keep the Mac trigger unloaded. Approval and publishing remain
+   terminal actions over SSH (`approve`, `run-due`, `stop-all` in the
+   container).
+7. **Rollback.** Disable the Docker trigger first, then stop the container and
+   move its data aside:
+   ```sh
+   systemctl disable --now igplan-scheduler-docker.timer    # on the VPS
+   cd /srv/instagram-planer/ops/docker && docker compose down
+   mv /srv/instagram-planer/data /srv/instagram-planer/data.failed-$(date +%F)
+   ```
+   Restore the backup on the Mac with its original ownership and modes
+   (`chmod -R u=rwX,go= "$DATA"`, owned by the Mac user), reload the Mac
+   scheduler and start `serve`. The Mac's original token key was never touched
+   by the migration, so keep using it. Do not delete the VPS data directory on
+   rollback; keep it as a private copy until the Mac works again.
+
+The Meta account and the file-backed keys stay in the data directory and are
+part of the backup; Keychain-held keys are not (see step 2). Do not regenerate
+the approval key or the token key during migration: a new key invalidates
+approvals or stored tokens.

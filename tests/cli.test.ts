@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -304,6 +305,79 @@ test("serve enforces a configured upload size limit and rejects invalid values",
     const env = await cli(["serve", "--data-dir", join(dir, "data")], { IGPLAN_UPLOAD_MAX_BYTES: "0" });
     assert.equal(env.code, 2);
     assert.match(env.stderr, /IGPLAN_UPLOAD_MAX_BYTES/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("serve validates --port/IGPLAN_PORT before listening", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-serve-port-"));
+  try {
+    const dataDir = join(dir, "data");
+    const malformedFlag = await cli(["serve", "--data-dir", dataDir, "--port", "8MiB"]);
+    assert.equal(malformedFlag.code, 2);
+    assert.match(malformedFlag.stderr, /TCP port/u);
+
+    const outOfRange = await cli(["serve", "--data-dir", dataDir], { IGPLAN_PORT: "70000" });
+    assert.equal(outOfRange.code, 2);
+    assert.match(outOfRange.stderr, /IGPLAN_PORT/u);
+
+    const missingValue = await cli(["serve", "--data-dir", dataDir, "--port"]);
+    assert.equal(missingValue.code, 2);
+    assert.match(missingValue.stderr, /requires a value/u);
+
+    // 0 would mean an OS-assigned port the healthcheck cannot discover.
+    const zeroFlag = await cli(["serve", "--data-dir", dataDir, "--port", "0"]);
+    assert.equal(zeroFlag.code, 2);
+    assert.match(zeroFlag.stderr, /TCP port/u);
+    const zeroEnv = await cli(["serve", "--data-dir", dataDir], { IGPLAN_PORT: "0" });
+    assert.equal(zeroEnv.code, 2);
+    assert.match(zeroEnv.stderr, /IGPLAN_PORT/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A free loopback port from the OS (small race between close and bind is fine here). */
+async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  return port;
+}
+
+test("serve binds the configured port; --port wins over IGPLAN_PORT", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "igplan-serve-port-bind-"));
+  try {
+    const envPort = await freePort();
+    let flagPort = await freePort();
+    while (flagPort === envPort) flagPort = await freePort();
+
+    const fromEnv = await startServe(["--data-dir", join(dir, "data-a")], { IGPLAN_PORT: String(envPort) });
+    try {
+      assert.equal(new URL(fromEnv.url).port, String(envPort));
+    } finally {
+      await fromEnv.stop();
+    }
+
+    const fromFlag = await startServe(
+      ["--data-dir", join(dir, "data-b"), "--port", String(flagPort)],
+      { IGPLAN_PORT: String(envPort) },
+    );
+    try {
+      assert.equal(new URL(fromFlag.url).port, String(flagPort));
+    } finally {
+      await fromFlag.stop();
+    }
+
+    // An empty environment value counts as unset: the OS assigns the port.
+    const unset = await startServe(["--data-dir", join(dir, "data-c")], { IGPLAN_PORT: "" });
+    try {
+      assert.ok(Number(new URL(unset.url).port) > 0);
+    } finally {
+      await unset.stop();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -131,6 +131,32 @@ start limit and a 15-minute start timeout; the timer fires every minute and is
 `Persistent=true`, so after downtime one pass runs instead of replaying every
 missed minute (the tolerance decides publish vs `missed`).
 
+## Install on Linux (systemd system timer, Docker deployment)
+
+When the app runs as a container (`ops/docker/`), the trigger runs one pass in
+that container instead of a native Node install:
+
+1. Copy `ops/systemd/igplan-scheduler-docker.service` and `.timer` to
+   `/etc/systemd/system/` (system units: Docker access means root or the
+   `docker` group).
+2. Replace the `ABS/PATH` placeholder with the compose directory
+   (`/srv/instagram-planer/ops/docker`). The unit runs
+   `docker compose exec -T igplan node src/cli.ts run-due --once --data-dir /data`;
+   a commented alternative uses `docker compose run --rm` when `serve` may be
+   down.
+3. Enable exactly one trigger:
+
+   ```sh
+   systemctl daemon-reload
+   systemctl enable --now igplan-scheduler-docker.timer
+   systemctl list-timers igplan-scheduler-docker.timer
+   journalctl -u igplan-scheduler-docker.service -n 50 --no-pager
+   ```
+
+Secrets come from `ops/docker/.env` through the container environment, not from
+a separate scheduler env file. Never install this together with the native
+systemd, cron or launchd trigger.
+
 ## Install on Linux (cron)
 
 Cron is the fallback when systemd user services are not available. Use exactly
