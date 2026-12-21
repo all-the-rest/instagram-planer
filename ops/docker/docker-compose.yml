@@ -2,8 +2,11 @@
 #
 # Usage from this directory:
 #   cp .env.docker.example .env   # then edit, keep it 0600
-#   docker compose build
+#   docker compose pull
 #   docker compose up -d
+#
+# The image comes from GHCR (built by .github/workflows/image.yml). The local
+# build is a commented fallback below.
 #
 # Host networking is deliberate. The app accepts a request only when its TCP
 # peer is loopback (see docs/security-model.md, invariant I8), because the
@@ -30,10 +33,14 @@ name: instagram-planer
 
 services:
   igplan:
-    build:
-      context: ../..
-      dockerfile: Dockerfile
-    image: instagram-planer:local
+    # Published image (#104). latest is what Watchtower follows; pin a
+    # sha-<commit> or vX.Y.Z tag in .env for a deliberate rollback.
+    image: ghcr.io/all-the-rest/instagram-planer:${IGPLAN_IMAGE_TAG:-latest}
+    # Local fallback without GHCR access: uncomment the build block, set
+    # IGPLAN_IMAGE_TAG=local in .env and run `docker compose build`.
+    # build:
+    #   context: ../..
+    #   dockerfile: Dockerfile
     container_name: igplan
     restart: unless-stopped
     network_mode: host

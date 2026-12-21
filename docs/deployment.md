@@ -104,10 +104,63 @@ stay inside the image.
 
 | Path | Purpose |
 | --- | --- |
-| `Dockerfile`, `.dockerignore` | Multi-stage image: Node 24, non-root `igplan` (uid/gid 10001), `/api/health` healthcheck, no compile step (Node runs the TypeScript sources directly). |
-| `ops/docker/docker-compose.yml` | Host networking, data and token-key mounts, read-only root filesystem, fixed user. |
+| `Dockerfile`, `.dockerignore` | Multi-stage image: Node 24, non-root `igplan` (uid/gid 10001), `/api/health` healthcheck, no compile step (Node runs the TypeScript sources directly). Builds from the repo alone - no `.env` or host files. |
+| `.github/workflows/image.yml` | Builds the image after a green CI run on `main` (the `latest` channel), for `v*` tags and manual dispatch; pushes to GHCR. |
+| `ops/docker/docker-compose.yml` | Host networking, data and token-key mounts, read-only root filesystem, fixed user; pulls `ghcr.io/all-the-rest/instagram-planer:${IGPLAN_IMAGE_TAG:-latest}`. |
 | `ops/docker/.env.docker.example` | Template for `ops/docker/.env` (fill in on the host, never commit). |
 | `ops/systemd/igplan-scheduler-docker.service` / `.timer` | Systemd trigger for `run-due` inside the container. |
+
+**Image from GHCR (#104).** The VPS pulls the image instead of building it.
+`.github/workflows/image.yml` builds the root `Dockerfile` with Buildx and
+pushes to `ghcr.io/all-the-rest/instagram-planer` with `contents: read` +
+`packages: write`; the only credential is the workflow's `GITHUB_TOKEN` for the
+push, and no secret enters the build. It never runs for pull requests, and
+`latest` is produced only through the `workflow_run` gate: when the `CI`
+workflow finished successfully for a push on `main`, the image job checks out
+that exact commit. A red commit therefore never moves `latest` - and Watchtower
+deploys `latest` automatically, while migrations run on container start. `v*`
+tags and manual dispatches build directly: they are deliberate operator actions
+and produce immutable tags, so they cannot move `latest` either. Runs are
+serialized per ref (`cancel-in-progress: false`): an in-progress push is never
+cancelled (no half-pushed tag set), and the last run leaves `latest` on the
+newest commit.
+
+| Image tag | Created | Use |
+| --- | --- | --- |
+| `latest` | green CI on `main` | default; Watchtower follows it |
+| `sha-<full commit>` | every build | exact pin/rollback |
+| `X.Y.Z`, `vX.Y.Z` | git tag `vX.Y.Z` | releases |
+
+`IGPLAN_IMAGE_TAG` in `.env` selects the tag (`latest` by default).
+`docker compose pull && docker compose up -d` applies it (add
+`--force-recreate` if Compose keeps the old container); keep a backup before
+every upgrade, since migrations run on start.
+
+- **Watchtower:** it watches running containers and pulls when the registry
+  digest for their tag changes, then recreates the container with the same
+  mounts and environment. With `latest` a new `main` build arrives
+  automatically; a pinned `sha-`/version tag never moves on its own, so
+  Watchtower leaves it alone. It does not prune old images unless cleanup is
+  configured.
+- **Public package:** after the first push the GHCR package is **private**.
+  Make it public once (GitHub -> Packages -> `instagram-planer` -> Package
+  settings -> Change visibility -> Public); then pulls need no login. If it
+  stays private, log in on the VPS with a PAT that can read packages
+  (`docker login ghcr.io -u <user>`; classic PAT scope `read:packages`, or a
+  fine-grained PAT with "Packages: read", plus SSO authorization when the org
+  enforces SAML SSO). `docker login` stores the PAT base64-encoded - not
+  encrypted - in `~/.docker/config.json` (or in a configured credential
+  helper): treat that file as a secret (0600). Watchtower uses the same Docker
+  credentials; a containerized Watchtower needs the config mounted read-only
+  (e.g. `-v /root/.docker/config.json:/config.json:ro -e DOCKER_CONFIG=/`), or
+  it cannot pull a private image.
+- **Rollback:** set `IGPLAN_IMAGE_TAG` to the last good `sha-...` or version
+  tag, then `docker compose pull && docker compose up -d --force-recreate`.
+  Pin it until the next deliberate upgrade. For a digest instead of a tag,
+  replace the `image:` line temporarily with
+  `ghcr.io/all-the-rest/instagram-planer@sha256:<digest>` (see
+  `docker buildx imagetools inspect ghcr.io/all-the-rest/instagram-planer:sha-<commit>`).
+  Restore the data backup when the rollback crosses a migration.
 
 **Why host networking and not `ports:`** - `serve` accepts a request only when
 its TCP peer is loopback ([security model](security-model.md), invariant I8):
@@ -194,11 +247,11 @@ The callback still requires the exact `/callback` path, a Host that equals the
 redirect URI's host, and the 256-bit `state` in constant time. Only the
 transport changed.
 
-1. **Build and configure.**
+1. **Configure and pull.**
    ```sh
    git clone <repo> /srv/instagram-planer && cd /srv/instagram-planer/ops/docker
    cp .env.docker.example .env && chmod 600 .env   # edit hosts, port, proxy, Meta values
-   docker compose build
+   docker compose pull
    ```
 2. **Host directories.** The container runs as uid/gid 10001, so ownership is
    fixed:
@@ -239,8 +292,9 @@ transport changed.
    `IGPLAN_TRUST_PROXY` plus the identity/groups headers in `.env`
    (section 3).
 
-Operation: upgrade with `git pull && docker compose build && docker compose up -d`
-(backup first); logs with `docker compose logs -f igplan`; terminal actions
+Operation: upgrade with `git pull && docker compose pull && docker compose up -d`
+(backup first; `--force-recreate` if Compose keeps the old container); logs with
+`docker compose logs -f igplan`; terminal actions
 stay `docker compose exec -T igplan node src/cli.ts <command> --data-dir /data`;
 stop with `docker compose down` (data and keys stay on the host).
 
