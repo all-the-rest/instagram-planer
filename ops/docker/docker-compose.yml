@@ -18,6 +18,13 @@
 # them distinct - the same port means "Instagram verbinden" fails with
 # EADDRINUSE. The proxy forwards the site to 8091 and the public callback path
 # to 8090.
+#
+# Alternative (#86): when the proxy runs in a bridge network it cannot reach
+# host loopback. Then set IGPLAN_UNIX_SOCKET=/run/igplan/igplan.sock (see
+# .env.docker.example) and mount one shared host directory into this service
+# and the proxy (the commented volume below). The socket is the trust
+# boundary, so keep the directory 0755/0750 (traversable, not group-writable)
+# and give the proxy group access to the 0660 socket.
 
 name: instagram-planer
 
@@ -41,6 +48,11 @@ services:
     volumes:
       - ${IGPLAN_DATA_DIR_HOST:-/srv/instagram-planer/data}:/data
       - ${IGPLAN_TOKEN_KEY_HOST:-/srv/instagram-planer/secrets/token.key}:/run/secrets/token.key:ro
+      # Optional (#86): only with IGPLAN_UNIX_SOCKET=/run/igplan/igplan.sock.
+      # Mount the same host directory into the proxy container so it can open
+      # the socket. Create it with
+      #   install -d -m 0750 -o 10001 -g 10001 /srv/instagram-planer/run
+      # - ${IGPLAN_RUN_DIR_HOST:-/srv/instagram-planer/run}:/run/igplan
     # Fixed non-root identity; the host directories must be owned by it.
     user: "10001:10001"
     read_only: true

@@ -124,6 +124,38 @@ with both on 8090 the callback fails with `EADDRINUSE`. The callback stays at
 in the container - serve would take an OS-assigned port that the healthcheck
 cannot find (`0` is rejected as a usage error for the same reason).
 
+**Alternative: Caddy over a Unix socket (#86).** A Caddy that runs in a
+bridge network cannot reach host loopback either; instead of host networking
+for `igplan`, `serve` can listen on a Unix-domain socket:
+
+- Set `IGPLAN_UNIX_SOCKET=/run/igplan/igplan.sock` in `.env` and mount a
+  shared directory into both containers - for example
+  `/srv/instagram-planer/run:/run/igplan` for igplan and the same host
+  directory at `/etc/caddy/run` for Caddy.
+- The socket is created by uid 10001 with mode `0660` (under a `0077` umask).
+  The Caddy process must therefore have the supplementary group `10001`
+  (`group_add: ["10001"]` in Compose) or the socket's group must be a shared
+  one. The directory only needs traversal for Caddy and write access for uid
+  10001, e.g. `install -d -m 0750 -o 10001 -g 10001 /srv/instagram-planer/run`
+  (`0755` when Caddy runs in another group). Do not make it group- or
+  world-writable (`0770`/`0777`): directory write access allows replacing the
+  socket, and the socket permissions are the boundary.
+- Caddy then proxies `reverse_proxy unix//etc/caddy/run/igplan.sock`.
+- With a socket configured, `--port`/`IGPLAN_PORT` are ignored (serve prints a
+  notice) and the Docker healthcheck probes the socket instead of the port.
+- On start, serve replaces a stale socket left by a crash, but never deletes a
+  socket that still has a listener or any non-socket file - it refuses to
+  start instead.
+- Access model: any process that can open the socket is host-local, like a
+  loopback client. `IGPLAN_TRUST_PROXY=1` plus the identity/groups headers is
+  still required for Caddy's forwarded identity; without it, a socket client
+  is the local operator. Socket and directory permissions are the boundary
+  (see [security model](security-model.md)).
+- The OAuth callback ("Instagram verbinden") stays a separate TCP listener on
+  loopback port 8090 - the socket does not cover it. If Caddy cannot reach
+  host loopback, the phone callback needs another path; the terminal
+  `accounts connect` keeps working.
+
 1. **Build and configure.**
    ```sh
    git clone <repo> /srv/instagram-planer && cd /srv/instagram-planer/ops/docker
@@ -159,11 +191,13 @@ cannot find (`0` is rejected as a usage error for the same reason).
    Do not install the native systemd, cron or launchd trigger in parallel.
 5. **Caddy (last step, not configured by this repo).** Forward the public site
    to `127.0.0.1:8091` and the OAuth callback path to `127.0.0.1:8090`, and run
-   Authentik forward auth there. Caddy must reach
-   the app over host loopback - run Caddy with host networking (or on the host);
-   a Caddy container on a bridge network is not a loopback peer. Set
-   `IGPLAN_PUBLIC_HOSTS` to exactly the forwarded host and enable
-   `IGPLAN_TRUST_PROXY` plus the identity/groups headers in `.env` (section 3).
+   Authentik forward auth there. Caddy must reach the app over host loopback -
+   run Caddy with host networking (or on the host); a Caddy container on a
+   bridge network is not a loopback peer. In that case use the Unix socket
+   variant above (`reverse_proxy unix//etc/caddy/run/igplan.sock`) and remember
+   that the OAuth callback port 8090 is still TCP. Set `IGPLAN_PUBLIC_HOSTS` to
+   exactly the forwarded host and enable `IGPLAN_TRUST_PROXY` plus the
+   identity/groups headers in `.env` (section 3).
 
 Operation: upgrade with `git pull && docker compose build && docker compose up -d`
 (backup first); logs with `docker compose logs -f igplan`; terminal actions

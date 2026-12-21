@@ -4,9 +4,10 @@ import { roleForGroups, type Role } from "./roles.ts";
 /**
  * Request access for the opt-in reverse-proxy mode (#51).
  *
- * Default: loopback only, Host must be a loopback name.
+ * Default: local peers only (loopback TCP or a Unix-domain socket, #86), Host
+ * must be a loopback name.
  * Opt-in: an exact allowlist of public hostnames, plus trusted forwarded
- * headers - but only from a loopback peer (the proxy on this machine).
+ * headers - but only from a local peer (the proxy on this machine).
  * Forwarding headers are never authentication; they only select the effective
  * host/scheme and the proxy-asserted identity.
  */
@@ -14,7 +15,7 @@ import { roleForGroups, type Role } from "./roles.ts";
 export interface AccessOptions {
   /** Exact public hostnames (optionally host:port) accepted besides loopback. */
   publicHosts?: readonly string[];
-  /** Honour X-Forwarded-* and identity headers, only from a loopback peer. */
+  /** Honour X-Forwarded-* and identity headers, only from a local peer (loopback or Unix socket). */
   trustProxy?: boolean;
   /** Forward-auth identity header (default: Authentik's username header). */
   identityHeader?: string;
@@ -33,7 +34,7 @@ export interface RequestAccess {
   origin: string;
   /** Whether the Host (effective) is loopback or on the public allowlist. */
   hostAllowed: boolean;
-  /** Whether the request may be served at all (loopback peer + allowed host). */
+  /** Whether the request may be served at all (local peer + allowed host). */
   allowed: boolean;
   /** Proxy-asserted identity; null unless the proxy is trusted. */
   identity: string | null;
@@ -44,7 +45,7 @@ export interface RequestAccess {
    * asserts no identity. Never stored in the session.
    */
   role: Role | null;
-  /** True when forwarded headers were honoured (loopback peer + opt-in). */
+  /** True when forwarded headers were honoured (local peer + opt-in). */
   trustedProxy: boolean;
 }
 
@@ -85,6 +86,24 @@ export function isLoopbackAddress(address: string | undefined): boolean {
   return normalized === "127.0.0.1" || normalized === "::1";
 }
 
+/** The socket facts needed to classify the peer; TCP sockets always carry an address. */
+export interface PeerSocket {
+  remoteAddress?: string | undefined;
+  remoteFamily?: string | undefined;
+}
+
+/**
+ * A peer is local when it is loopback or has no IP address at all (#86).
+ * Unix-domain sockets (and other local IPC transports) report neither a
+ * remote address nor a family; reaching one already requires local access to
+ * the socket file, so it is host-local like loopback - never remote.
+ */
+export function isLocalPeer(socket: PeerSocket | undefined): boolean {
+  if (socket === undefined) return false;
+  if (isLoopbackAddress(socket.remoteAddress)) return true;
+  return socket.remoteAddress === undefined && socket.remoteFamily === undefined;
+}
+
 /** First comma-separated value, or null when absent or empty. */
 function firstHeader(value: string | string[] | undefined): string | null {
   const raw = Array.isArray(value) ? value[0] : value;
@@ -118,9 +137,9 @@ function allValues(value: string | string[] | undefined): string[] {
 }
 
 export function resolveRequestAccess(req: IncomingMessage, options: AccessOptions = {}): RequestAccess {
-  const peerLoopback = isLoopbackAddress(req.socket?.remoteAddress);
+  const peerLocal = isLocalPeer(req.socket);
   const publicHosts = new Set((options.publicHosts ?? []).map(normalizeHost).filter((host) => host !== ""));
-  const trust = options.trustProxy === true && peerLoopback;
+  const trust = options.trustProxy === true && peerLocal;
   const identityHeader = (options.identityHeader ?? DEFAULT_IDENTITY_HEADER).toLowerCase();
   const groupsHeader = (options.groupsHeader ?? DEFAULT_GROUPS_HEADER).toLowerCase();
 
@@ -161,9 +180,9 @@ export function resolveRequestAccess(req: IncomingMessage, options: AccessOption
     secure,
     origin: `${secure ? "https" : "http"}://${host}`,
     hostAllowed,
-    // A non-loopback peer can never be the local proxy; reject it even when
-    // its Host header claims a loopback or allowlisted name.
-    allowed: peerLoopback && hostAllowed,
+    // A non-local peer can never be the local proxy; reject it even when its
+    // Host header claims a loopback or allowlisted name.
+    allowed: peerLocal && hostAllowed,
     identity,
     groups,
     role,

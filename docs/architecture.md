@@ -384,19 +384,21 @@ public entry point for this callback.
 - **Remote UI is an explicit opt-in (#51):** with `--public-host` (exact
   allowlist) and `--trust-proxy`, a reverse proxy on the same machine (for
   example Authentik forward auth) may reach the loopback listener. Forwarded
-  host/scheme/identity headers count only from a loopback peer and never
-  authenticate by themselves; a proxied request without an identity gets no
-  session. Human sessions are server-side, one per proxy identity, bound to
-  that identity, `HttpOnly`/`SameSite=Strict`/`Secure` (over HTTPS), with a
-  per-session CSRF token for cookie-authenticated mutations. Default behaviour
-  without the flags is unchanged. Roles are resolved per request from the
-  proxy groups and a group mapping (#53): viewer < editor < operator, unmapped
-  = viewer, with an append-only audit trail of mutations. Approval and
-  publishing stay CLI-only on the Mac for every role.
+  host/scheme/identity headers count only from a local peer (loopback or Unix
+  socket) and never authenticate by themselves; a proxied request without an
+  identity gets no session. Human sessions are server-side, one per proxy
+  identity, bound to that identity, `HttpOnly`/`SameSite=Strict`/`Secure`
+  (over HTTPS), with a per-session CSRF token for cookie-authenticated
+  mutations. Default behaviour without the flags is unchanged. Roles are
+  resolved per request from the proxy groups and a group mapping (#53):
+  viewer < editor < operator, unmapped = viewer, with an append-only audit
+  trail of mutations. Approval and publishing stay CLI-only on the Mac for
+  every role.
 - **MCP is a transport adapter, not a second API (#54, #66):** `POST /mcp`
   speaks MCP Streamable HTTP with the same bearer capability tokens (stored
   hashed in SQLite or from the environment); `tools/list` is filtered by
-  capabilities and every `tools/call` is forwarded to the loopback Agent API.
+  capabilities and every `tools/call` is forwarded to the local Agent API
+  (loopback or the serving Unix socket).
   Only read/comment/suggest tools exist - no approval, publish, scheduling,
   settings or source expansion. Tokens are revocable without a restart, the
   endpoint is throttled and locked out per source, and every call is audited

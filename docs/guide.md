@@ -35,10 +35,11 @@ private filenames, paths or tokens appear here.
   pnpm start                 # same as: node src/cli.ts serve
   ```
 
-- `serve` prints `Local review: http://127.0.0.1:<port>`. The control/UI/agent
-  API is loopback-only and is never routed through the tunnel. Stop it with
-  Ctrl-C. An optional `.app` launcher is not shipped; for macOS scheduling use
-  the `launchd` template in [scheduler.md](scheduler.md).
+- `serve` prints `Local review: http://127.0.0.1:<port>` (or `unix:<path>` with
+  `--unix-socket`). The control/UI/agent API is loopback-only (or a local Unix
+  socket) and is never routed through the tunnel. Stop it with Ctrl-C. An
+  optional `.app` launcher is not shipped; for macOS scheduling use the
+  `launchd` template in [scheduler.md](scheduler.md).
 - **Data locations** (default `~/Library/Application Support/instagram-planer/`,
   override with `--data-dir <path>`; on non-macOS `XDG_DATA_HOME` is honoured):
 
@@ -68,11 +69,12 @@ private filenames, paths or tokens appear here.
   Deletion is irreversible and never touches originals on your source volumes.
 
 - **Docker / VPS.** The planner can run as a container on the Linux VPS
-  (`Dockerfile`, `ops/docker/`). The image runs `serve` on loopback only and
-  uses host networking, because a published Docker port would appear as a
-  non-loopback peer and be rejected. Build, migration and the Caddy hand-off
-  are in [deployment.md](deployment.md); the container scheduler trigger is in
-  [scheduler.md](scheduler.md).
+  (`Dockerfile`, `ops/docker/`). The image runs `serve` on loopback by default
+  and uses host networking, because a published Docker port would appear as a
+  non-loopback peer and be rejected. A proxy in a bridge network can instead
+  connect over a Unix socket (`IGPLAN_UNIX_SOCKET`). Build, migration and the
+  Caddy hand-off are in [deployment.md](deployment.md); the container
+  scheduler trigger is in [scheduler.md](scheduler.md).
 
 ## 2. First run
 
@@ -190,8 +192,9 @@ pnpm cli serve --public-host planer.example --trust-proxy \
   other `Host` is still rejected with 421, and a malformed `Host` (userinfo,
   path, broken brackets) is rejected instead of being interpreted.
 - `--trust-proxy` makes the server honour `X-Forwarded-Proto/Host` and the
-  identity header, but only from a loopback peer. A request from anywhere else
-  is refused even if it spoofs those headers. The proxy must overwrite
+  identity header, but only from a local peer - loopback or a Unix socket
+  (#86). A request from anywhere else is refused even if it spoofs those
+  headers. The proxy must overwrite
   (never append to) incoming `X-Forwarded-*` and identity headers; a
   multi-valued identity header counts as no identity.
 - The proxy must forward to `127.0.0.1:<printed port>`, should set the
@@ -207,6 +210,16 @@ pnpm cli serve --public-host planer.example --trust-proxy \
   another, and cookie-authenticated mutations need the per-session CSRF token
   the page carries (the UI sends it automatically).
 - The server keeps binding loopback; never expose its port directly.
+- If the proxy cannot reach host loopback (Caddy in a Docker bridge network),
+  use a Unix socket instead of TCP: `serve --unix-socket <path>` or
+  `IGPLAN_UNIX_SOCKET=<path>`. The socket is created mode 0660, so the proxy
+  process must share the serving group (and the directory must be traversable
+  for it - `0755`, or `0750` with a shared group, never group-writable). A
+  Unix-socket peer counts as host-local, exactly like loopback:
+  forwarded and identity headers are still honoured only with `--trust-proxy`,
+  and the `Host` allowlist still applies. `--port`/`IGPLAN_PORT` are ignored in
+  this mode (serve prints a notice). See [deployment.md](deployment.md) for the
+  Caddy hand-off.
 - For the account login from a phone, register a public HTTPS redirect URI
   (`IGPLAN_OAUTH_REDIRECT_URI`) and let the proxy forward that callback path to
   the Mac's loopback callback port (8090 by default). Otherwise the phone

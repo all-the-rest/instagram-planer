@@ -8,7 +8,7 @@ import { AppError, EXIT_CODES, ERROR_CODES } from "./core/errors.ts";
 import { resolveConfig } from "./core/config.ts";
 import { GRAPH_API_BASE } from "./core/meta.ts";
 import { DEFAULT_TIMEZONE, scheduleWarnings } from "./core/time.ts";
-import { startAppServer } from "./app/server.ts";
+import { startAppServer, UNIX_SOCKET_MODE } from "./app/server.ts";
 import type { AgentToken } from "./app/routes.ts";
 import type { AccessOptions } from "./app/access.ts";
 import { parseRoleMap } from "./app/roles.ts";
@@ -61,7 +61,8 @@ import { nextDue, nextDueTarget, runDueJobs } from "./scheduler/run-due.ts";
 const USAGE = `Usage: igplan <command> [options]
 
 Commands
-  serve                          Start the local preview/API server (loopback only)
+  serve                          Start the local preview/API server (loopback or
+                                 Unix socket only)
   ingest --path <p> --volume-root <r> --volume-label <l>
                                  Check, sanitize and register assets (host only)
   ingest revalidate --asset <id> --volume-root <r>
@@ -169,6 +170,11 @@ Options
                         Test-only store; requires IGPLAN_ALLOW_MEMORY_TOKENS=1
 
 serve flags
+  --unix-socket <path>
+                        Listen on a Unix-domain socket instead of TCP
+                        (also IGPLAN_UNIX_SOCKET); the socket is 0660 and
+                        the proxy must share the serving group. --port/
+                        IGPLAN_PORT are then ignored (not an error)
   --port <n>           Fixed loopback port 1-65535 (default: OS-assigned;
                         also IGPLAN_PORT). serve never binds a non-loopback
                         address, so this is the port a container or proxy
@@ -177,7 +183,8 @@ serve flags
                         Comma-separated public hostnames accepted besides loopback
                         (opt-in reverse-proxy mode; also IGPLAN_PUBLIC_HOSTS)
   --trust-proxy         Honour X-Forwarded-Proto/Host and identity headers, but
-                        only from a loopback proxy (also IGPLAN_TRUST_PROXY=1)
+                        only from a local proxy - loopback TCP or Unix socket
+                        (also IGPLAN_TRUST_PROXY=1)
   --identity-header <name>
                         Forward-auth identity header (default
                         x-authentik-username; also IGPLAN_IDENTITY_HEADER)
@@ -193,6 +200,9 @@ serve flags
                         also IGPLAN_UPLOAD_MAX_BYTES)
 
 serve environment (values are operator secrets, never logged)
+  IGPLAN_UNIX_SOCKET      Unix socket path; replaces the TCP listener (a
+                           Unix-socket peer counts as host-local, like
+                           loopback). IGPLAN_PORT is then ignored
   IGPLAN_AGENT_TOKEN       One bearer token with all seven agent capabilities
   IGPLAN_AGENT_TOKENS      JSON object mapping bearer tokens to capability arrays;
                            takes precedence over IGPLAN_AGENT_TOKEN
@@ -288,6 +298,17 @@ function optionalStringFlag(args: ParsedArgs, name: string): string | undefined 
 }
 
 /**
+ * Environment value with "" treated as unset. Shell defaults (`FOO=""`) and
+ * env templates that spell out optional variables must not turn into a
+ * "present but empty" setting - the Docker template used to do exactly that
+ * for IGPLAN_APP_ID/SECRET (#86).
+ */
+function envValue(name: string): string | undefined {
+  const value = process.env[name];
+  return value === undefined || value === "" ? undefined : value;
+}
+
+/**
  * Fixed loopback port for `serve`. An empty environment value means "not set",
  * like the other optional settings, and keeps the OS-assigned default; 0 is
  * rejected because a container healthcheck or proxy cannot discover an
@@ -295,8 +316,8 @@ function optionalStringFlag(args: ParsedArgs, name: string): string | undefined 
  * listening elsewhere.
  */
 function servePort(args: ParsedArgs): number | undefined {
-  const raw = optionalStringFlag(args, "port") ?? process.env["IGPLAN_PORT"];
-  if (raw === undefined || raw === "") return undefined;
+  const raw = optionalStringFlag(args, "port") ?? envValue("IGPLAN_PORT");
+  if (raw === undefined) return undefined;
   if (!/^[0-9]+$/u.test(raw)) {
     throw new AppError(ERROR_CODES.usage, "--port/IGPLAN_PORT must be a TCP port (1-65535)");
   }
@@ -305,6 +326,16 @@ function servePort(args: ParsedArgs): number | undefined {
     throw new AppError(ERROR_CODES.usage, "--port/IGPLAN_PORT must be a TCP port (1-65535)");
   }
   return value;
+}
+
+/**
+ * Unix-domain socket for `serve` (#86), from the flag or the environment.
+ * An empty value means "not set". When a socket is configured the TCP port is
+ * ignored rather than rejected: the Docker image ships IGPLAN_PORT=8091, and
+ * a stale port must not stop the socket deployment; serve prints a notice.
+ */
+function serveUnixSocket(args: ParsedArgs): string | undefined {
+  return optionalStringFlag(args, "unix-socket") ?? envValue("IGPLAN_UNIX_SOCKET");
 }
 
 /**
@@ -341,7 +372,7 @@ const ALL_AGENT_CAPABILITIES = [...AGENT_CAPABILITIES];
 
 /** Operator-issued capability tokens. Never logs token values, even on error. */
 function agentTokensFromEnv(): Map<string, AgentToken> {
-  const json = process.env["IGPLAN_AGENT_TOKENS"];
+  const json = envValue("IGPLAN_AGENT_TOKENS");
   if (json !== undefined) {
     let parsed: unknown;
     try {
@@ -373,13 +404,16 @@ function agentTokensFromEnv(): Map<string, AgentToken> {
  * Missing app id/secret keeps the UI login disabled instead of failing.
  */
 function oauthSettingsFromEnv(): AccountOAuthSettings | undefined {
-  const appId = process.env["IGPLAN_APP_ID"];
-  const appSecret = process.env["IGPLAN_APP_SECRET"];
+  // Empty values count as unset (#86): a template line `IGPLAN_APP_ID=` must
+  // not turn into "half configured". One real value and one empty still fails
+  // - the pair stays both-or-neither.
+  const appId = envValue("IGPLAN_APP_ID");
+  const appSecret = envValue("IGPLAN_APP_SECRET");
   if (appId === undefined && appSecret === undefined) return undefined;
-  if (!appId || !appSecret) {
+  if (appId === undefined || appSecret === undefined) {
     throw new AppError(ERROR_CODES.usage, "IGPLAN_APP_ID and IGPLAN_APP_SECRET must both be set (or both unset)");
   }
-  const rawMethod = process.env["IGPLAN_OAUTH_LOGIN_METHOD"] ?? "instagram_login";
+  const rawMethod = envValue("IGPLAN_OAUTH_LOGIN_METHOD") ?? "instagram_login";
   if (!(LOGIN_METHODS as readonly string[]).includes(rawMethod)) {
     throw new AppError(ERROR_CODES.usage, `unknown IGPLAN_OAUTH_LOGIN_METHOD: ${rawMethod}`);
   }
@@ -439,12 +473,12 @@ function cliTokenStore(args: ParsedArgs, dataDir: string): TokenStore {
 
 /** Opt-in reverse-proxy access (#51). No flag/env = the loopback-only default. */
 function proxyAccessFromArgs(args: ParsedArgs): AccessOptions | undefined {
-  const hostsRaw = optionalStringFlag(args, "public-host") ?? process.env["IGPLAN_PUBLIC_HOSTS"];
+  const hostsRaw = optionalStringFlag(args, "public-host") ?? envValue("IGPLAN_PUBLIC_HOSTS");
   const trustEnv = process.env["IGPLAN_TRUST_PROXY"];
   const trustProxy = args.flags.get("trust-proxy") === true || trustEnv === "1" || trustEnv === "true";
-  const identityHeader = optionalStringFlag(args, "identity-header") ?? process.env["IGPLAN_IDENTITY_HEADER"];
-  const groupsHeader = optionalStringFlag(args, "groups-header") ?? process.env["IGPLAN_GROUPS_HEADER"];
-  const roleMap = parseRoleMap(optionalStringFlag(args, "role-map") ?? process.env["IGPLAN_ROLE_MAP"]);
+  const identityHeader = optionalStringFlag(args, "identity-header") ?? envValue("IGPLAN_IDENTITY_HEADER");
+  const groupsHeader = optionalStringFlag(args, "groups-header") ?? envValue("IGPLAN_GROUPS_HEADER");
+  const roleMap = parseRoleMap(optionalStringFlag(args, "role-map") ?? envValue("IGPLAN_ROLE_MAP"));
   const publicHosts = (hostsRaw ?? "")
     .split(",")
     .map((entry) => entry.trim().toLowerCase())
@@ -491,11 +525,17 @@ async function main(argv: string[]): Promise<number> {
   switch (args.command) {
     case "serve": {
       const dataDir = dataDirFlag(args);
-      const port = servePort(args);
+      const unixSocket = serveUnixSocket(args);
+      // A Unix socket replaces the TCP listener (#86). A leftover --port or
+      // the image's IGPLAN_PORT default is ignored - not rejected - so the
+      // same env file can serve both transports; the notice below keeps it
+      // visible instead of silent.
+      const port = unixSocket === undefined ? servePort(args) : undefined;
+      const portIgnored = unixSocket !== undefined && (args.flags.has("port") || envValue("IGPLAN_PORT") !== undefined);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
       const agentTokens = agentTokensFromEnv();
-      const igUserId = process.env["IGPLAN_IG_USER_ID"];
-      const metaToken = process.env["IGPLAN_META_ACCESS_TOKEN"];
+      const igUserId = envValue("IGPLAN_IG_USER_ID");
+      const metaToken = envValue("IGPLAN_META_ACCESS_TOKEN");
       const graph = igUserId && metaToken
         ? new HttpGraphClient(GRAPH_API_BASE, metaToken)
         : undefined;
@@ -517,6 +557,7 @@ async function main(argv: string[]): Promise<number> {
       };
       const running = await startAppServer({
         config,
+        ...(unixSocket === undefined ? {} : { unixSocket }),
         ...(port === undefined ? {} : { port }),
         repo,
         agentTokens,
@@ -526,13 +567,18 @@ async function main(argv: string[]): Promise<number> {
         ...(access === undefined ? {} : { access }),
         upload,
         ...(graph === undefined || igUserId === undefined ? {} : { graph, igUserId }),
-        accountId: process.env["IGPLAN_ACCOUNT_ID"] ?? "default",
+        accountId: envValue("IGPLAN_ACCOUNT_ID") ?? "default",
       });
       process.stdout.write(`Local review: ${running.url}\n`);
+      if (unixSocket !== undefined) {
+        process.stdout.write(
+          `Unix socket: ${unixSocket} (mode 0${UNIX_SOCKET_MODE.toString(8)}${portIgnored ? "; --port/IGPLAN_PORT ignored" : ""})\n`,
+        );
+      }
       if (access?.publicHosts?.length) {
         process.stdout.write(
           `Reverse proxy: ${access.publicHosts.map((host) => `https://${host}`).join(", ")}` +
-          `${access.trustProxy ? " (trusted loopback proxy)" : " (no forwarded headers trusted)"}\n`,
+          `${access.trustProxy ? " (trusted local proxy)" : " (no forwarded headers trusted)"}\n`,
         );
       }
       if (oauth === undefined) {

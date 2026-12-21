@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { AgentToken } from "../app/routes.ts";
@@ -19,13 +19,19 @@ import { findTool, toolsForCapabilities, type McpTool } from "./tools.ts";
  * beyond the request. `Mcp-Session-Id` is accepted but not required or echoed.
  */
 
+/**
+ * How the MCP adapter reaches the Agent API of the server that hosts it: the
+ * loopback TCP port, or the Unix socket the request arrived on (#86).
+ */
+export type McpAgentApiTarget = { port: number } | { socketPath: string };
+
 export interface McpContext {
   agentTokens?: Map<string, AgentToken>;
   /** Persistent tokens from SQLite; resolved after the environment map. */
   agentTokenStore?: AgentTokenStore;
   access: RequestAccess;
-  /** Loopback port of this server, for forwarding to the Agent API. */
-  port: number;
+  /** This server's own Agent API, for forwarding tool calls. */
+  agentApi: McpAgentApiTarget;
   /** In-memory throttle/lockout; one instance per server process. */
   guard?: McpGuard;
   /** One non-secret audit row per `tools/call`; never receives arguments. */
@@ -186,14 +192,37 @@ async function forward(
   bearer: string,
   request: { method: "GET" | "POST"; path: string; body?: unknown },
 ): Promise<{ ok: boolean; status: number; text: string }> {
-  // Loopback only: the public proxy path never re-enters here. The token is
-  // forwarded as a header and never logged or returned.
-  const response = await fetch(`http://127.0.0.1:${ctx.port}${request.path}`, {
-    method: request.method,
-    headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
-    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+  // Local only: the public proxy path never re-enters here. The token is
+  // forwarded as a header and never logged or returned. Over a Unix socket the
+  // inner request goes to the same socket the MCP request arrived on, so the
+  // peer stays host-local instead of pretending to be TCP 127.0.0.1 (#86).
+  const payload = request.body === undefined ? undefined : JSON.stringify(request.body);
+  const headers: Record<string, string | number> = {
+    authorization: `Bearer ${bearer}`,
+    "content-type": "application/json",
+  };
+  if (payload !== undefined) headers["content-length"] = Buffer.byteLength(payload);
+  return new Promise((resolveForward, rejectForward) => {
+    const inner = httpRequest({
+      method: request.method,
+      path: request.path,
+      headers,
+      ...("socketPath" in ctx.agentApi
+        ? { socketPath: ctx.agentApi.socketPath }
+        : { host: "127.0.0.1", port: ctx.agentApi.port }),
+    }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => resolveForward({
+        ok: (response.statusCode ?? 0) >= 200 && (response.statusCode ?? 0) < 300,
+        status: response.statusCode ?? 0,
+        text: Buffer.concat(chunks).toString("utf8"),
+      }));
+      response.on("error", rejectForward);
+    });
+    inner.on("error", rejectForward);
+    inner.end(payload);
   });
-  return { ok: response.ok, status: response.status, text: await response.text() };
 }
 
 function toolDefinitions(tools: McpTool[]): Record<string, unknown>[] {
