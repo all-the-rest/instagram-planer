@@ -283,11 +283,48 @@ export function revalidateAsset(options: IngestOptions, request: RevalidateReque
       };
     }
     if (asset.classification !== "unknown") {
+      // An accepted upload must not stay accepted after the policy got
+      // stricter: re-check the stored original name against the current
+      // plugin. Only a red result acts here - applying the full decision
+      // would hold unmarked uploads under the default hold although their
+      // bytes never changed.
+      let current: EligibilityDecision | null = null;
+      try {
+        current = options.plugin.evaluate({
+          assetId: asset.id,
+          filename: asset.originalName ?? "upload.jpg",
+          metadataLabels: () => inspectJpeg(inspected.bytes).xmpLabels,
+          provenanceKnown: true,
+        });
+      } catch {
+        current = null;
+      }
+      if (current === null) return hold("policy_unavailable");
+      if (current.classification === "red") {
+        record("red", current.reasonCode, current.policyVersion, asset.contentHash);
+        return {
+          assetId: asset.id,
+          status: "reclassified",
+          classification: "red",
+          reasonCode: current.reasonCode,
+          derivativeRevoked: false,
+        };
+      }
+      // Not red: the accepted state stays (a hold or yellow must not downgrade
+      // it), but the current policy version is stored. The approval gate
+      // compares the stored asset version with the current plugin version, so
+      // without this refresh every draft with the upload would stay
+      // `stale_policy` forever.
+      const sameClass = current.classification === asset.classification;
+      const reason = sameClass ? current.reasonCode : (asset.classificationReason ?? "derivative_unchanged");
+      if (asset.classificationVersion !== current.policyVersion || asset.classificationReason !== reason) {
+        record(asset.classification, reason, current.policyVersion, asset.contentHash);
+      }
       return {
         assetId: asset.id,
         status: "unchanged",
         classification: asset.classification,
-        reasonCode: asset.classificationReason ?? "derivative_unchanged",
+        reasonCode: reason,
         derivativeRevoked: false,
       };
     }
@@ -324,7 +361,10 @@ export function revalidateAsset(options: IngestOptions, request: RevalidateReque
     // weaker history the current decision wins, so reason and policy version
     // always describe the classification that was actually set.
     if (previous !== null && CLASSIFICATION_RANK[previous.classification] > CLASSIFICATION_RANK[decision.classification]) {
-      const reason = previous.reason ?? "derivative_unchanged";
+      // A legacy history row may carry no reason. "derivative_unchanged"
+      // would describe the bytes, not the restored decision, so say what
+      // actually happened.
+      const reason = previous.reason ?? "history_restored";
       record(previous.classification, reason, previous.classificationVersion, asset.contentHash);
       return {
         assetId: asset.id,

@@ -245,6 +245,15 @@ tests, never as a deployment mode.
   directory itself must resolve to the expected place (no symlink), exactly one
   `.jpg` may exist, and the file is checked and read through one fd
   (`fstat` + `read`), so a swap between check and read cannot win.
+- Revalidating an accepted (green/yellow) upload also runs the policy plugin
+  on the stored original name (the sanitized derivative carries no labels).
+  Only a red result changes the classification: it is recorded and blocks
+  preview/export/publish, while the derivative is kept because it is the only
+  copy. Any non-red result - including yellow and the default hold - keeps the
+  accepted classification, but its current policy version is stored: the
+  approval gate compares the stored asset version with the current plugin
+  version, so without that refresh a draft with the upload would stay
+  `stale_policy` forever. A plugin failure is a hold, never a pass.
 - A held upload with an intact derivative recovers its last non-hold decision
   from the private asset history; without history the policy plugin runs again
   on the original name and the derivative's labels. Recovery follows the
@@ -252,7 +261,8 @@ tests, never as a deployment mode.
   is restored only when it is strictly stricter than the current plugin
   decision, otherwise the current decision wins - so a hold stays a hold, a
   current yellow is never downgraded to a historical green, and red always
-  wins.
+  wins. On a tie the current reason and policy version win; a restored legacy
+  row without a reason is reported as `history_restored`.
 - **Legacy upload hashes (one-time repair):** uploads registered before this
   scheme stored the hash of the original bytes. `ingest repair-uploads
   [--dry-run]` is a human-only CLI command that recomputes the hash from the

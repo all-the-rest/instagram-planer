@@ -52,6 +52,7 @@ test("the PWA shell serves a manifest and icon, and the page links the manifest"
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.match(html, /<link rel="manifest" href="\/manifest.webmanifest">/);
+    assert.match(html, /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png">/);
 
     const manifestResponse = await fetch(`${running.url}/manifest.webmanifest`);
     assert.equal(manifestResponse.status, 200);
@@ -75,6 +76,17 @@ test("the PWA shell serves a manifest and icon, and the page links the manifest"
     assert.equal(icon.status, 200);
     assert.equal(icon.headers.get("content-type"), "image/svg+xml; charset=utf-8");
     assert.match(await icon.text(), /<svg/u);
+
+    // iOS needs a PNG touch icon; the manifest SVG is ignored there.
+    const touchIcon = await fetch(`${running.url}/apple-touch-icon.png`);
+    assert.equal(touchIcon.status, 200);
+    assert.equal(touchIcon.headers.get("content-type"), "image/png");
+    const png = new Uint8Array(await touchIcon.arrayBuffer());
+    assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    // IHDR width/height, so the asset really is the 180x180 it claims to be.
+    const view = new DataView(png.buffer);
+    assert.equal(view.getUint32(16), 180);
+    assert.equal(view.getUint32(20), 180);
   } finally {
     await running.close();
   }

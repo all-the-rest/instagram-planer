@@ -8,9 +8,11 @@ import type { Classification, EligibilityPlugin } from "../src/policy/contract.t
 import { revalidateAsset, revalidationAllowsPublish, type RevalidateOutcome } from "../src/ingest/ingest.ts";
 import { sanitizeJpeg } from "../src/ingest/jpeg.ts";
 import { repairUploads } from "../src/ingest/upload-derivative.ts";
+import { evaluatePublishGate } from "../src/policy/gate.ts";
+import { ReferenceProtectPlugin } from "../src/policy/reference-plugin.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository } from "../src/store/repository.ts";
-import { jpegFixture } from "./helpers/jpeg.ts";
+import { jpegFixture, testClassification } from "./helpers/jpeg.ts";
 
 /**
  * Upload recovery (#70, finding N1): a held upload may come back from history,
@@ -79,6 +81,20 @@ function hold(s: Pick<UploadFixture, "repo" | "assetId" | "volumeId" | "contentH
     contentHash: s.contentHash,
     classification: "unknown",
     classificationReason: "held_for_test",
+    classificationVersion: "test:1",
+  });
+}
+
+/** Re-register the fixture as an accepted (green) upload. */
+function accept(s: Pick<UploadFixture, "repo" | "assetId" | "volumeId" | "contentHash">): void {
+  s.repo.registerAsset({
+    id: s.assetId,
+    sourceVolumeId: s.volumeId,
+    relativePath: null,
+    originalName: "szene.jpg",
+    contentHash: s.contentHash,
+    classification: "green",
+    classificationReason: "no_labels",
     classificationVersion: "test:1",
   });
 }
@@ -196,6 +212,200 @@ test("a historical red is restored over a current green", () => {
     assert.equal(outcome.classification, "red");
     assert.equal(outcome.reasonCode, "historical_red");
     assert.equal(s.repo.getAsset(s.assetId).classification, "red");
+  } finally {
+    s.cleanup();
+  }
+});
+
+// ------------------------------------------------------------------ ties
+// On equal strictness the current decision wins, so the stored reason and
+// policy version always describe the classification that was actually set.
+
+test("a yellow tie keeps the current decision, not the stored one", () => {
+  const s = setupUpload();
+  try {
+    seedHistory(s, "yellow", "historical_yellow", "history:1");
+    hold(s);
+    const outcome = revalidate(s, fixedPlugin("yellow", "current_yellow", "stub:2"));
+    assert.equal(outcome.status, "reclassified");
+    assert.equal(outcome.classification, "yellow");
+    assert.equal(outcome.reasonCode, "current_yellow");
+    const asset = s.repo.getAsset(s.assetId);
+    assert.equal(asset.classificationReason, "current_yellow");
+    assert.equal(asset.classificationVersion, "stub:2", "the current policy version wins over the stored one");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("a green tie refreshes the stored policy version", () => {
+  const s = setupUpload();
+  try {
+    seedHistory(s, "green", "historical_green", "history:1");
+    hold(s);
+    const outcome = revalidate(s, fixedPlugin("green", "current_green", "stub:2"));
+    assert.equal(outcome.classification, "green");
+    assert.equal(outcome.reasonCode, "current_green");
+    assert.equal(s.repo.getAsset(s.assetId).classificationVersion, "stub:2");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("a red tie keeps the current red reason", () => {
+  const s = setupUpload();
+  try {
+    seedHistory(s, "red", "historical_red", "history:1");
+    hold(s);
+    const outcome = revalidate(s, fixedPlugin("red", "current_red", "stub:2"));
+    assert.equal(outcome.classification, "red");
+    assert.equal(outcome.reasonCode, "current_red");
+    assert.equal(s.repo.getAsset(s.assetId).classificationVersion, "stub:2");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("a restored history entry without a reason is not called derivative_unchanged", () => {
+  const s = setupUpload();
+  try {
+    // A stricter historical yellow whose legacy row carries no reason.
+    s.repo.registerAsset({
+      id: s.assetId,
+      sourceVolumeId: s.volumeId,
+      relativePath: null,
+      originalName: "szene.jpg",
+      contentHash: s.contentHash,
+      classification: "yellow",
+      classificationVersion: "history:1",
+    });
+    hold(s);
+    const outcome = revalidate(s, fixedPlugin("green"));
+    assert.equal(outcome.classification, "yellow");
+    assert.equal(outcome.reasonCode, "history_restored");
+  } finally {
+    s.cleanup();
+  }
+});
+
+// ------------------------------------------------------ current policy (#78)
+
+test("a stricter policy re-checks an accepted upload by its stored name", () => {
+  const s = setupUpload();
+  try {
+    accept(s);
+    const stricter = {
+      ...testClassification,
+      forbidden: { ...testClassification.forbidden, filename: ["szene"] },
+    };
+    const outcome = revalidate(s, new ReferenceProtectPlugin(stricter, false));
+    assert.equal(outcome.status, "reclassified");
+    assert.equal(outcome.classification, "red");
+    assert.equal(outcome.reasonCode, "filename_forbidden");
+    const asset = s.repo.getAsset(s.assetId);
+    assert.equal(asset.classification, "red");
+    assert.equal(asset.classificationReason, "filename_forbidden");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("an unmarked accepted upload stays accepted under the default hold", () => {
+  const s = setupUpload();
+  try {
+    accept(s);
+    // A full plugin decision would now be unknown (unlabeled_held); the
+    // red-only re-check must not hold an otherwise unchanged upload.
+    const plugin = new ReferenceProtectPlugin(testClassification, true);
+    const outcome = revalidate(s, plugin);
+    assert.equal(outcome.status, "unchanged");
+    assert.equal(outcome.classification, "green");
+    const asset = s.repo.getAsset(s.assetId);
+    assert.equal(asset.classification, "green");
+    assert.equal(asset.classificationVersion, plugin.version, "the current version is stored without a hold");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("a yellow re-check is ignored for an accepted upload", () => {
+  const s = setupUpload();
+  try {
+    accept(s);
+    const anonymous = {
+      ...testClassification,
+      anonymous: { ...testClassification.anonymous, filename: ["szene"] },
+    };
+    const plugin = new ReferenceProtectPlugin(anonymous, false);
+    const outcome = revalidate(s, plugin);
+    assert.equal(outcome.status, "unchanged");
+    assert.equal(outcome.classification, "green", "only red acts on an accepted upload");
+    const asset = s.repo.getAsset(s.assetId);
+    assert.equal(asset.classification, "green");
+    assert.equal(asset.classificationVersion, plugin.version, "the version is refreshed");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("a revalidated upload no longer leaves the gate stale after a policy change", () => {
+  const s = setupUpload();
+  try {
+    accept(s);
+    const draft = s.repo.createDraft({ format: "feed", sourceKind: "folder", caption: "Abend" });
+    s.repo.addDraftImage(draft.id, s.assetId, { altText: "" });
+    // A policy change without a new forbidden marker: the upload stays green.
+    const changed = {
+      ...testClassification,
+      forbidden: { ...testClassification.forbidden, lightroomLabel: ["Red"] },
+    };
+    const plugin = new ReferenceProtectPlugin(changed, false);
+    const gateFor = () => {
+      const assets = s.repo.draftPolicyAssets(draft.id);
+      const expectedVersions: Record<string, string> = {};
+      for (const asset of assets) expectedVersions[asset.assetId] = plugin.version;
+      return evaluatePublishGate({
+        decisions: assets.map((asset) => ({
+          assetId: asset.assetId,
+          classification: asset.classification as Classification,
+          reasonCode: "approved-asset",
+          policyVersion: s.repo.getAsset(asset.assetId).classificationVersion ?? "unknown",
+          pluginId: "trusted-checker",
+        })),
+        expectedVersions,
+        post: { draftId: draft.id, revision: draft.revision, caption: draft.caption, altTexts: [], personTags: [] },
+      });
+    };
+
+    const before = gateFor();
+    assert.equal(before.allowed, false);
+    assert.ok(before.blockers.some((blocker) => blocker.code === "stale_policy"), "the old asset version is stale");
+
+    revalidate(s, plugin);
+
+    const after = gateFor();
+    assert.equal(after.allowed, true);
+    assert.equal(after.blockers.some((blocker) => blocker.code === "stale_policy"), false);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("a failing plugin holds an accepted upload instead of passing it", () => {
+  const s = setupUpload();
+  try {
+    accept(s);
+    const broken: EligibilityPlugin = {
+      id: "broken",
+      version: "1",
+      evaluate: () => {
+        throw new Error("plugin failed");
+      },
+    };
+    const outcome = revalidate(s, broken);
+    assert.equal(outcome.status, "held");
+    assert.equal(outcome.reasonCode, "policy_unavailable");
+    assert.equal(s.repo.getAsset(s.assetId).classification, "unknown");
   } finally {
     s.cleanup();
   }
