@@ -9,6 +9,7 @@ import { resolveConfig, type AppConfig } from "../../src/core/config.ts";
 import type { PublishDeps } from "../../src/publish/pipeline.ts";
 import { openDatabase } from "../../src/store/db.ts";
 import { Repository, type DraftFormat } from "../../src/store/repository.ts";
+import type { ImageJobSession, StartImageJobSessionOptions } from "../../src/transport/image-session.ts";
 import { SimulatedTunnelProvider } from "../../src/transport/tunnel.ts";
 import { jpegFixture } from "../helpers/jpeg.ts";
 
@@ -156,6 +157,7 @@ export function publishDeps(
     config: fixture.config,
     graph,
     tunnelProvider: new SimulatedTunnelProvider(),
+    // Fast tests opt in explicitly; production (no sessionOptions) uses the child.
     sessionOptions: { inProcess: true },
     igUserId: "ig-1",
     accountId: "acc",
@@ -165,5 +167,20 @@ export function publishDeps(
     maxPollMs: 60_000,
     leaseOwner: "owner-1",
     ...overrides,
+  };
+}
+
+/** Minimal ImageJobSession for tests that only observe the start options. */
+export function fakeImageSession(options: StartImageJobSessionOptions): ImageJobSession {
+  return {
+    routeName: "igp-fake",
+    imageCount: options.images.length,
+    publicUrls: options.images.map((_, index) => `http://127.0.0.1:1/m/fake-${index}.jpg`),
+    port: 1,
+    deadlineAt: new Date("2026-01-10T13:00:00Z"),
+    preflightId: "preflight-fake",
+    stats: () => ({ requestsServed: 0, bytesServed: 0, rejected: 0 }),
+    preflight: async () => {},
+    stop: async () => {},
   };
 }

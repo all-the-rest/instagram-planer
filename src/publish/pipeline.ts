@@ -79,7 +79,10 @@ export interface PublishDeps {
   tunnelProvider: TunnelProvider;
   igUserId: string;
   accountId: string;
+  /** Test-only opt-in: `inProcess: true` keeps the listener in this process (never in production). */
   sessionOptions?: { inProcess?: boolean } | undefined;
+  /** Test seam; defaults to the sandboxed child via startImageJobSession. */
+  startSession?: typeof startImageJobSession | undefined;
   now?: (() => Date) | undefined;
   sleep?: ((ms: number) => Promise<void>) | undefined;
   pollIntervalMs?: number | undefined;
@@ -411,10 +414,10 @@ export async function runPublishJob(jobId: string, deps: PublishDeps): Promise<P
       }
     });
     try {
-      session = await startImageJobSession({
+      session = await (deps.startSession ?? startImageJobSession)({
         images: bytes,
         provider: deps.tunnelProvider,
-        inProcess: deps.sessionOptions?.inProcess ?? true,
+        inProcess: deps.sessionOptions?.inProcess ?? false,
         ttlMs: SESSION_TTL_MS,
         dataDir: deps.config.dataDir,
       });

@@ -258,6 +258,13 @@ All notable changes to this project are documented here. Format based on
 
 ### Fixed
 
+- **Image isolation in production (#85)**: the publish job and target
+  pipelines now default to the sandboxed image child (`sandbox-exec` on macOS,
+  bubblewrap on Linux). `inProcess: true` is an explicit test-only opt-in and
+  no production caller sets it. The old default was in-process, so `run-due`
+  and the CLI target pass bypassed the child isolation that the docs and
+  `image-session.ts` already claimed. Both pipelines gained a `startSession`
+  test seam that pins the production default.
 - **Unified Login identity for user tokens (#90)**: `accounts connect` no
   longer insists on exactly one assigned Instagram account. `--ig-user-id
   <id>` (default `IGPLAN_IG_USER_ID`, the flag wins; digits only) reads the

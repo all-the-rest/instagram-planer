@@ -220,7 +220,11 @@ export interface StartImageJobSessionOptions {
   ttlMs?: number;
   maxRequests?: number;
   maxBytes?: number;
-  /** In-process mode is for fast tests; production always uses the child. */
+  /**
+   * Explicit test opt-in: keeps the listener in the calling process. The
+   * publish pipelines never set it in production, where the sandboxed child
+   * is always used.
+   */
   inProcess?: boolean;
   /** Injectable clock for deadline tests. */
   now?: () => Date;

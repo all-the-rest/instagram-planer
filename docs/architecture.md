@@ -308,7 +308,8 @@ The server intentionally uses the smallest possible surface (Node's core
   OpenTunnel; the control/preview/API port is never routed;
 - a separate short-lived child process holds only the approved JPEG byte
   buffers for that run — no filesystem paths, no Meta tokens, no agent tokens
-  and no general app code;
+  and no general app code; the in-process listener is a test-only opt-in
+  (`sessionOptions.inProcess`) that production never enables (#85);
 - one cryptographically random, per-file identifier (≥32 random bytes) maps to
   exactly one immutable export; path shape `/m/{opaque}.jpg` with no names,
   people or slugs; not one-time because Meta may retry/parallel-fetch;

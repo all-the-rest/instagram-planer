@@ -62,7 +62,10 @@ export interface TargetPublishDeps {
   /** Graph client for a target: system-user token (Instagram) or Page token. */
   graphFor: (target: PublishTarget) => GraphClient | Promise<GraphClient>;
   tunnelProvider: TunnelProvider;
+  /** Test-only opt-in: `inProcess: true` keeps the listener in this process (never in production). */
   sessionOptions?: { inProcess?: boolean } | undefined;
+  /** Test seam; defaults to the sandboxed child via startImageJobSession. */
+  startSession?: typeof startImageJobSession | undefined;
   now?: (() => Date) | undefined;
   sleep?: ((ms: number) => Promise<void>) | undefined;
   pollIntervalMs?: number | undefined;
@@ -312,10 +315,10 @@ export async function runPublishTarget(targetId: string, deps: TargetPublishDeps
     // --------------------------------------------------------------- session
     const bytes = prepared.exported.files.map((name) => readExported(prepared.exported.dir, name));
     try {
-      session = await startImageJobSession({
+      session = await (deps.startSession ?? startImageJobSession)({
         images: bytes,
         provider: deps.tunnelProvider,
-        inProcess: deps.sessionOptions?.inProcess ?? true,
+        inProcess: deps.sessionOptions?.inProcess ?? false,
         ttlMs: SESSION_TTL_MS,
         dataDir: deps.config.dataDir,
       });

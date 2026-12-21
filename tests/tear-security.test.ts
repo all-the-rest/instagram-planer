@@ -300,6 +300,8 @@ propTest("a target only publishes through its own lease and a verified approval"
     config: f.config,
     graphFor: () => new TearGraph(),
     tunnelProvider: new SimulatedTunnelProvider(),
+    // Fast tests opt in explicitly; production (no sessionOptions) uses the child.
+    sessionOptions: { inProcess: true },
     now: () => new Date("2026-01-10T12:00:00Z"),
     sleep: async () => {},
     pollIntervalMs: 1,

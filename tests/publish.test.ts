@@ -16,8 +16,9 @@ import {
 } from "../src/publish/pipeline.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { Repository, type DraftFormat, type PublishJob } from "../src/store/repository.ts";
+import type { StartImageJobSessionOptions } from "../src/transport/image-session.ts";
 import { SimulatedTunnelProvider, type TunnelProvider } from "../src/transport/tunnel.ts";
-import { grantRights } from "./harness/fixtures.ts";
+import { fakeImageSession, grantRights } from "./harness/fixtures.ts";
 import { jpegFixture } from "./helpers/jpeg.ts";
 
 interface Call {
@@ -242,6 +243,8 @@ function deps(s: SeedFixture, graph: FakeGraph, overrides: Partial<PublishDeps> 
     config: s.config,
     graph,
     tunnelProvider: new SimulatedTunnelProvider(),
+    // Fast tests opt in explicitly; production (no sessionOptions) uses the child.
+    sessionOptions: { inProcess: true },
     igUserId: "ig-1",
     accountId: "acc",
     now: () => new Date("2026-01-10T12:00:00Z"),
@@ -258,6 +261,26 @@ function stepsOf(job: { stepsJson: string }): PublishSteps {
 }
 
 // ------------------------------------------------------------------ happy paths
+
+test("without a session opt-in the pipeline starts the isolated child", async () => {
+  const s = seed({ sourceRef: "ar_1" });
+  const graph = new FakeGraph();
+  try {
+    const seen: StartImageJobSessionOptions[] = [];
+    const job = await runPublishJob(s.jobId, deps(s, graph, {
+      sessionOptions: undefined,
+      startSession: async (options) => {
+        seen.push(options);
+        return fakeImageSession(options);
+      },
+    }));
+    assert.equal(job.state, "published");
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.inProcess, false, "production default must use the sandboxed child");
+  } finally {
+    s.close();
+  }
+});
 
 test("feed happy path: one container, poll->publish, archive links, session stopped", async () => {
   // Tags exist BEFORE approval so the signed payload binds them.
