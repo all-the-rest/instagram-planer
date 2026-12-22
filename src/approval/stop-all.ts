@@ -75,8 +75,8 @@ export interface OperatorOverview {
   /**
    * Read-only profile projection (issue #102): planned, delivered and failed
    * drafts plus recent published archive media. Includes `published`, which
-   * the job/target lists above deliberately leave out. No error texts, URLs
-   * or secrets.
+   * the job/target lists above deliberately leave out. No error texts or
+   * secrets; the only URLs are stored public permalinks (http/https only).
    */
   delivery: DeliveryEntry[];
 }

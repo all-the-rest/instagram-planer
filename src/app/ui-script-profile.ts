@@ -33,8 +33,9 @@ export const PROFILE = SLOTS + `
   function showProfileSection() { const node = $("#profile-section"); if (node) node.classList.remove("hidden"); }
   function profileEntries() { return (state.operator && state.operator.delivery) || []; }
   function profileVisible() {
-    const account = state.profile.account;
-    return account === "all" ? profileEntries() : profileEntries().filter((entry) => entry.accountId === account);
+    const account = state.profile.account, format = state.profile.format || "all";
+    return profileEntries().filter((entry) => (account === "all" || entry.accountId === account)
+      && (format === "all" || entry.format === format));
   }
   function profilePosts() { return profileVisible().filter((entry) => entry.kind !== "story"); }
   function profileStories() { return profileVisible().filter((entry) => entry.kind === "story"); }
@@ -262,35 +263,33 @@ export const PROFILE = SLOTS + `
     const host = $("#profile-content");
     if (!host) return;
     if (!skipCapture) captureProfileForm();
+    const focusKey = profileFocusKey(document.activeElement, host);
     if (!state.operator) {
       host.innerHTML = '<p class="muted small">Profil-Vorschau wird geladen …</p>';
+      profileRestoreFocus(host, focusKey);
       return;
     }
     const accounts = profileAccounts();
+    profileSyncFilters(accounts);
     const posts = profilePosts();
     const stories = profileStories();
-    const chips = accounts.length > 1
-      ? '<div class="profile-chips" role="group" aria-label="Konto-Filter">' +
-        [{ id: "all", username: "Alle Konten" }, ...accounts].map((account) =>
-          '<button class="chip' + (state.profile.account === account.id ? " active" : "") +
-          '" data-profile-account="' + esc(account.id) + '" aria-pressed="' +
-          (state.profile.account === account.id ? "true" : "false") + '">@' +
-          esc(account.username) + '</button>').join("") + '</div>'
-      : "";
-    host.innerHTML = '<div class="profile-toolbar">' + chips +
+    const chips = profileAccountChips(accounts);
+    host.innerHTML = '<div class="profile-toolbar">' + chips + profileFormatChips() + profileGroupChip(accounts) +
       '<div class="row"><button class="btn small-btn" data-profile-refresh>Neu laden</button>' +
       (canEdit ? '<button class="btn small-btn" data-new-post>Neuer Beitrag</button>' : "") + '</div></div>' +
-      profileInsightsLine() +
+      profileInsightsLine() + profileTimeline() +
       profileCompose() +
       '<div class="profile-grid-wrap"><div class="grid-3 profile-grid">' +
-      (posts.length ? posts.map(profileCell).join("")
+      (posts.length ? profileGridBody(posts)
         : '<div class="profile-empty muted"><strong>Noch nichts eingeplant</strong>' +
           '<span>Geplante Beiträge erscheinen hier als Profil-Vorschau – auch bereits veröffentlichte aus dem Archiv.</span></div>') +
       '</div></div>' +
+      profileLastPublished() +
       '<h3 class="profile-subhead">Stories</h3>' +
-      (stories.length ? '<ul class="story-list">' + stories.map(storyRow).join("") + '</ul>'
+      (stories.length ? '<ul class="story-list" role="list">' + stories.map(storyRow).join("") + '</ul>'
         : '<p class="muted small">Noch keine Stories eingeplant.</p>') +
       profileDialog();
+    profileRestoreFocus(host, focusKey); profileStatusUpdate();
   }
 
   async function openProfileEntry(draftId, mediaId) {
@@ -542,7 +541,7 @@ export const PROFILE = SLOTS + `
     const el = event.target;
     if (!el || typeof el.closest !== "function") return;
     const accountButton = el.closest("[data-profile-account]");
-    if (accountButton) { state.profile.account = accountButton.dataset.profileAccount; renderProfile(); return; }
+    if (accountButton) { selectProfileAccount(accountButton.dataset.profileAccount); return; }
     if (el.closest("[data-profile-refresh]")) { void refreshProfile(true); return; }
     if (el.closest("[data-new-post]")) { openCompose(); return; }
     if (el.closest("[data-compose-close]")) { state.profile.compose = null; renderProfile(); return; }

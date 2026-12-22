@@ -67,6 +67,52 @@ export const PROFILE_STYLES = `
   .profile-compose-head { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
   .profile-compose-media { border: 1px solid var(--line); border-radius: 8px; padding: .4rem .6rem;
     display: flex; gap: .4rem; flex-wrap: wrap; max-height: 220px; overflow: auto; }
+  /* stage 2 (#110): timeline, filters, contact sheet, published strip, stepper */
+  /* Scoped to the profile chips: the header account chip has its own initials. */
+  .profile-chips .chip-initials { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+    margin-right: .3rem; background: var(--muted); color: #fff; font-size: .6rem; font-weight: 700; vertical-align: middle; }
+  .profile-status { margin: .2rem 0 0; min-height: 1em; }
+  .profile-chip-avatar { width: 18px; height: 18px; border-radius: 50%; object-fit: cover;
+    margin-right: .3rem; vertical-align: middle; }
+  .profile-strip { margin-top: .8rem; }
+  .profile-timeline { list-style: none; margin: 0; padding: .2rem 0 .4rem; display: flex; gap: .4rem; overflow-x: auto; }
+  .timeline-day { flex: 0 0 96px; border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+    padding: .35rem; display: flex; flex-direction: column; gap: .3rem; min-height: 78px; }
+  .timeline-day-head { font-size: .68rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
+  .timeline-item { display: flex; gap: .3rem; align-items: center; border: 0; background: none; color: inherit;
+    padding: 0; cursor: pointer; font: inherit; text-align: left; border-radius: 6px; }
+  .timeline-item:hover, .timeline-item:focus-visible { background: var(--accent-soft); }
+  .timeline-thumb { position: relative; flex: none; width: 34px; height: 34px; border-radius: 6px;
+    overflow: hidden; display: block; background: #e4e8ec; }
+  .timeline-thumb .profile-thumb { position: absolute; inset: 0; }
+  .timeline-thumb .profile-placeholder { font-size: .5rem; padding: 0; }
+  .timeline-meta { display: flex; flex-direction: column; min-width: 0; font-size: .68rem; line-height: 1.2; }
+  .timeline-meta strong { font-size: .72rem; }
+  .timeline-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .profile-published { list-style: none; margin: 0; padding: 0; display: flex; gap: .45rem; overflow-x: auto; }
+  .published-item { flex: 0 0 190px; display: flex; gap: .4rem; align-items: flex-start;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: .35rem; }
+  .published-meta { display: flex; flex-direction: column; gap: .1rem; min-width: 0; font-size: .72rem; }
+  .published-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .profile-sheet { position: absolute; left: 4px; bottom: 32px; display: flex; gap: 2px; z-index: 1; }
+  .profile-sheet img { width: 18px; height: 18px; object-fit: cover; border-radius: 3px;
+    border: 1px solid #fff; background: #e4e8ec; }
+  .profile-sheet-more { font-size: .58rem; text-align: center; background: #ffffffdd; border-radius: 3px; }
+  .profile-group-head { grid-column: 1 / -1; margin: .5rem 0 .1rem; }
+  .profile-stepper { border: 1px solid var(--line); border-radius: 10px; background: var(--card);
+    padding: .45rem .6rem; margin: .6rem 0; max-width: 720px; }
+  .profile-stepper ol { list-style: none; margin: 0; padding: 0; display: flex; gap: .3rem; flex-wrap: wrap; }
+  .stepper-step { display: flex; gap: .35rem; align-items: center; flex: 1 1 130px;
+    border-radius: 8px; padding: .25rem .4rem; border: 1px solid transparent; }
+  .stepper-step + .stepper-step { border-left: 1px dashed var(--line); }
+  .stepper-step.done .stepper-symbol { background: var(--green); color: #fff; }
+  .stepper-step.warn { border-color: var(--yellow); background: var(--yellow-soft); }
+  .stepper-step.warn .stepper-symbol { background: var(--yellow); color: #fff; }
+  .stepper-step.open .stepper-symbol { background: var(--paper); color: var(--muted); border: 1px solid var(--line); }
+  .stepper-symbol { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid;
+    place-items: center; font-size: .68rem; font-weight: 700; }
+  .stepper-text { display: flex; flex-direction: column; line-height: 1.15; min-width: 0; }
+  .stepper-text strong { font-size: .72rem; }
   @media (max-width: 980px) {
     .profile-section { margin: 0 .8rem 1rem; }
     .profile-grid-wrap, .story-list { max-width: none; }

@@ -476,7 +476,7 @@ capability).
    `missed`, `status_unknown`, `failed`, `stopped` and `manual_finish`; a
    `status_unknown` post is never retried automatically.
 
-### Profile preview in the drafts tab (#102)
+### Profile preview in the drafts tab (#102, #110)
 
 The drafts tab shows a read-only profile preview above the gallery: a
 3-column grid with 1:1 center-cropped tiles (like the real Instagram profile),
@@ -486,6 +486,19 @@ than one account is connected. Stories appear separately as ring avatars with
 date/time and thumbnail; clicking a tile opens the draft (stories open the
 story preview). Published posts from the local archive appear too (up to 12
 per account) - their images are loaded from Instagram and cached (see below).
+
+Stage 2 (#110) adds more read-only views on the same delivery data: a
+seven-day "Demnächst" timeline (only future, still-actionable states - a
+failed or stopped entry with a future time is terminal and stays out), format
+chips next to the account filter, an optional "Nach Konto gruppieren" toggle,
+a per-draft progress stepper (images, people, caption, approval terminal), a
+"Zuletzt veröffentlicht" strip with neutral permalink labels, and a mini
+contact sheet on tiles backed by several local draft images. Archive tiles
+keep their single cover, because each extra archive thumbnail would hit the
+on-demand thumbnail route (and possibly a Graph call); no extra query is made
+per entry. Filtering re-renders keep keyboard focus on the equivalent chip and
+announce the result through a polite live region. Nothing here approves,
+schedules or publishes.
 
 - Rescheduling is the only write path: drag a future tile onto another (or
   use the ◷ button / the `t` key) to open the dialog. It offers the new time

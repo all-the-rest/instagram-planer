@@ -1,3 +1,4 @@
+import { publicSourceRef } from "../core/public-ref.ts";
 import type { Repository } from "../store/repository.ts";
 
 /**
@@ -5,8 +6,9 @@ import type { Repository } from "../store/repository.ts";
  *
  * One entry per draft that is planned, scheduled or delivered, plus the most
  * recent published archive media. It only reads: no state is written, no job
- * or target is touched. Raw error texts, URLs and opaque media-session ids are
- * deliberately absent - the UI needs a state, a time and a thumbnail, not the
+ * or target is touched. Raw error texts, secrets and opaque media-session ids
+ * are deliberately absent; the only URLs are stored public permalinks. The UI
+ * needs a state, a time, a thumbnail and at most a public permalink - not the
  * failure details of the publish pipeline.
  */
 
@@ -40,6 +42,17 @@ export interface DeliveryEntry {
   mediaId: string | null;
   /** Short, non-secret title for tooltips and the story list. */
   title: string;
+  /** Stored public permalink (http/https only); never a token or local path. */
+  permalink: string | null;
+  /** Series/article reference from the draft source, never a filesystem path. */
+  seriesRef: string | null;
+  /** Up to four local preview ids for the mini contact sheet (draft images). */
+  contactAssetIds: string[];
+  /**
+   * Total images behind the entry, shown in the tile identity. The mini
+   * contact sheet adds its "+n" only for entries with local preview ids.
+   */
+  imageCount: number;
 }
 
 /** How many published archive items the preview shows per account; the archive itself is untouched. */
@@ -142,11 +155,35 @@ function asText(value: unknown): string | null {
   return value === undefined || value === null || value === "" ? null : String(value);
 }
 
+/** Only http(s) links reach the UI; a stored value could be anything. */
+function httpUrl(value: unknown): string | null {
+  const text = asText(value);
+  return text !== null && /^https?:\/\//i.test(text) ? text : null;
+}
+
+/** Same public-reference rule as the draft projection, on untyped DB values. */
+function publicRef(value: unknown): string | null {
+  return publicSourceRef(asText(value));
+}
+
+/**
+ * Archive rows use the draft format vocabulary. instagram_media stores the
+ * Graph media_type/product_type: a reel is product_type REEL, a carousel is a
+ * CAROUSEL_ALBUM parent. Everything else (single image or video, stories are
+ * skipped above) is a feed post - no format is invented.
+ */
+function archiveFormat(row: Record<string, unknown>): string {
+  if (String(row["product_type"] ?? "") === "REEL") return "reel";
+  if (String(row["media_type"] ?? "") === "CAROUSEL_ALBUM") return "carousel";
+  return "feed";
+}
+
 interface Candidate {
   state: DeliveryState;
   scheduledUtc: string | null;
   dueAt: string | null;
   publishedAt: string | null;
+  permalink: string | null;
 }
 
 /**
@@ -196,6 +233,7 @@ export function deliveryEntries(
         scheduledUtc: job.scheduledUtc,
         dueAt: null,
         publishedAt: job.publishedAt,
+        permalink: httpUrl(job.permalink),
       });
     }
     for (const target of targets) {
@@ -205,6 +243,7 @@ export function deliveryEntries(
         scheduledUtc: null,
         dueAt: target.dueAt,
         publishedAt: target.publishedAt,
+        permalink: httpUrl(target.permalink),
       });
     }
     if (candidates.length === 0) {
@@ -214,6 +253,7 @@ export function deliveryEntries(
         scheduledUtc: draft.scheduleUtc,
         dueAt: null,
         publishedAt: null,
+        permalink: null,
       });
     }
     const chosen = pickCandidate(candidates);
@@ -225,10 +265,17 @@ export function deliveryEntries(
       chosen.state === "scheduled" && scheduledUtc === null && chosen.dueAt === null
         ? "planned"
         : chosen.state;
-    const cover = repo
-      .listDraftImages(draft.id)
+    // One image query per draft already existed for the cover; the mini
+    // contact sheet reuses that list instead of adding a query per tile.
+    const images = repo.listDraftImages(draft.id);
+    const cover = images
       .filter((image) => image.role === "main")
       .sort((a, b) => a.position - b.position)[0];
+    // Only main images are part of the post; alternatives stay out of the
+    // sheet and the count.
+    const mainImages = images.filter((image) => image.role === "main");
+    const permalink =
+      chosen.permalink ?? candidates.find((candidate) => candidate.permalink !== null)?.permalink ?? null;
     const entry: DeliveryEntry = {
       draftId: draft.id,
       kind: draft.format === "story" ? "story" : "post",
@@ -241,6 +288,10 @@ export function deliveryEntries(
       thumbnailAssetId: cover ? cover.assetId : null,
       mediaId: null,
       title: shortTitle(draft.caption, "Entwurf ohne Caption"),
+      permalink,
+      seriesRef: publicRef(draft.sourceRef),
+      contactAssetIds: mainImages.slice(0, 4).map((image) => image.assetId),
+      imageCount: mainImages.length,
     };
     entries.push(entry);
     for (const mediaId of publishedMedia) deliveredMedia.set(mediaId, entry);
@@ -252,8 +303,17 @@ export function deliveryEntries(
   // can never cut away an older account's media behind a global limit.
   if (archiveLimit > 0) {
     const perAccount = new Map<string, Record<string, unknown>[]>();
+    // Carousel children come from the same single listMedia pass; grouping
+    // them here keeps the per-entry image count free of extra queries.
+    const childrenByParent = new Map<string, Record<string, unknown>[]>();
     for (const row of repo.listMedia({ origin: "own" })) {
-      if (row["parent_id"] !== null && row["parent_id"] !== undefined) continue;
+      const parentId = asText(row["parent_id"]);
+      if (parentId !== null) {
+        const children = childrenByParent.get(parentId) ?? [];
+        children.push(row);
+        childrenByParent.set(parentId, children);
+        continue;
+      }
       if (String(row["product_type"] ?? "") === "STORY") continue;
       const mediaId = asText(row["id"]);
       if (mediaId === null) continue;
@@ -279,10 +339,12 @@ export function deliveryEntries(
     for (const row of rows) {
       const mediaId = asText(row["id"]);
       if (mediaId === null) continue;
+      const children = (childrenByParent.get(mediaId) ?? [])
+        .sort((a, b) => Number(a["child_position"] ?? 0) - Number(b["child_position"] ?? 0));
       entries.push({
         draftId: null,
         kind: "post",
-        format: "feed",
+        format: archiveFormat(row),
         accountId: asText(row["account_id"]),
         state: "published",
         scheduledUtc: null,
@@ -291,6 +353,10 @@ export function deliveryEntries(
         thumbnailAssetId: null,
         mediaId,
         title: shortTitle(row["caption"], "Instagram-Beitrag"),
+        permalink: httpUrl(row["permalink"]),
+        seriesRef: null,
+        contactAssetIds: [],
+        imageCount: Math.max(1, children.length),
       });
     }
   }

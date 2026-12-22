@@ -80,9 +80,10 @@ ${PROFILE_STYLES}
     <section id="agent-inline" class="agent-inline" aria-label="Mit deinem Agenten arbeiten"></section>
     <section id="profile-section" class="profile-section" aria-labelledby="profile-heading">
       <div class="profile-head">
-        <h2 id="profile-heading">Profil-Vorschau</h2>
+        <h2 id="profile-heading" tabindex="-1">Profil-Vorschau</h2>
         <span class="muted small">Nur Vorschau · Freigabe, Terminierung und Veröffentlichung bleiben Terminal-Aktionen</span>
       </div>
+      <p id="profile-status" class="profile-status muted small" role="status"></p>
       <div id="profile-content" class="profile-content"><p class="muted small">Profil-Vorschau wird geladen …</p></div>
     </section>
     <section id="gallery-section" class="gallery-section" aria-labelledby="gallery-heading">

@@ -13,6 +13,7 @@ import { DRAFTS } from "./ui-script-drafts.ts";
 import { PROPOSALS } from "./ui-script-proposals.ts";
 import { PROFILE } from "./ui-script-profile.ts";
 import { PROFILE_GRID } from "./ui-script-profile-grid.ts";
+import { PROFILE_STAGE2 } from "./ui-script-profile-stage2.ts";
 import { EVENTS } from "./ui-script-events.ts";
 
-export const CLIENT_SCRIPT = [CORE, RENDER, DECISIONS, ARCHIVE, INFRA, VIEWS, DRAFTS, PROPOSALS, PROFILE, PROFILE_GRID, EVENTS].join("\n");
+export const CLIENT_SCRIPT = [CORE, RENDER, DECISIONS, ARCHIVE, INFRA, VIEWS, DRAFTS, PROPOSALS, PROFILE, PROFILE_GRID, PROFILE_STAGE2, EVENTS].join("\n");

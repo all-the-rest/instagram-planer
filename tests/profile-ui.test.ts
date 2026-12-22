@@ -1,144 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import type { DeliveryEntry } from "../src/approval/delivery.ts";
-import { PROFILE } from "../src/app/ui-script-profile.ts";
-import { PROFILE_GRID } from "../src/app/ui-script-profile-grid.ts";
 import { PROFILE_STYLES } from "../src/app/ui-styles-profile.ts";
 import { STYLES } from "../src/app/ui-styles.ts";
-
-interface SandboxDialog {
-  order: string[];
-  anchorId: string;
-  slots: { days: number[]; time: string }[];
-  preview: string[];
-  manualTime: string;
-  error: string | null;
-  saving: boolean;
-  slotTimes?: string | null;
-  position?: string | number | null;
-}
-
-interface SandboxCompose {
-  assetIds: string[];
-  format: string;
-  time: string;
-  accountId: string;
-  error: string | null;
-  creating: boolean;
-  createdId?: string;
-  createdRevision?: number;
-}
-
-interface SandboxState {
-  operator: { accounts: { id: string; username: string }[]; delivery: DeliveryEntry[] } | null;
-  drafts: { id: string; revision: number }[];
-  draft: { id: string; revision: number } | null;
-  archiveLinks: unknown[];
-  sheetOpen: boolean;
-  profile: {
-    account: string;
-    dialog: SandboxDialog | null;
-    compose: SandboxCompose | null;
-    insights: { available: boolean; reason?: string; hours: unknown[]; best: number[] } | null;
-    insightsLoaded: boolean;
-    insightsLoading: boolean;
-    lastRefresh: number;
-  };
-}
-
-interface SandboxApi {
-  profileCell: (entry: DeliveryEntry) => string;
-  profilePosts: () => DeliveryEntry[];
-  profileStories: () => DeliveryEntry[];
-  renderProfile: () => void;
-  allocateSlots: (start: string, slots: unknown, count: number) => string[];
-  slotsLabel: (slots: unknown) => string;
-  normalizeSlots: (slots: unknown) => { days: number[]; time: string }[];
-  slotsFromHours: (hours: number[]) => { days: number[]; time: string }[];
-  applyScheduleChanges: (changes: { id: string; scheduleLocal: string }[], slots: unknown) => Promise<void>;
-  futureProfileEntries: () => DeliveryEntry[];
-  closeProfileDialog: () => void;
-  moveAnchorToPosition: (position: number) => void;
-  createFromProfile: () => Promise<void>;
-  useInsightSlots: () => void;
-  beginReschedule: (anchorId: string, targetId: string | null) => void;
-  openCompose: () => void;
-  escapeDialog: (event: { key: string; preventDefault: () => void }) => boolean;
-  draggableTile: (node: unknown) => unknown;
-  trapDialogFocus: (event: { key: string; shiftKey: boolean; preventDefault: () => void }) => boolean;
-  keepDialogFocus: (event: { target: unknown }) => void;
-  PROFILE_STATES: Record<string, { symbol: string; text: string; tone: string }>;
-}
-
-const escapeHtml = (value: unknown): string =>
-  String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char);
-
-function entry(patch: Partial<DeliveryEntry> = {}): DeliveryEntry {
-  return {
-    draftId: "dr_1", kind: "post", format: "feed", accountId: "acc", state: "scheduled",
-    scheduledUtc: "2099-01-02T10:00:00.000Z", dueAt: null, publishedAt: null,
-    thumbnailAssetId: "as_1", mediaId: null, title: "Beitrag A", ...patch,
-  };
-}
-
-function sandbox(overrides: Record<string, unknown> = {}): SandboxApi & { host: { innerHTML: string }; state: SandboxState } {
-  const host = { innerHTML: "" };
-  const documentStub = {
-    hidden: false,
-    addEventListener: () => {},
-    querySelector: (selector: string) => (selector === "#profile-content" ? host : null),
-    querySelectorAll: () => [],
-  };
-  const state: SandboxState = {
-    operator: { accounts: [], delivery: [] },
-    drafts: [],
-    draft: null,
-    archiveLinks: [],
-    sheetOpen: false,
-    profile: {
-      account: "all", dialog: null, compose: null,
-      insights: { available: false, reason: "not_configured", hours: [], best: [] },
-      insightsLoaded: true, insightsLoading: false, lastRefresh: 0,
-    },
-  };
-  const base: Record<string, unknown> = {
-    state,
-    esc: escapeHtml,
-    label: (map: Record<string, string>, value: string) => map[value] ?? String(value ?? ""),
-    LABELS: { format: { feed: "Feed", story: "Story", carousel: "Karussell", reel: "Reel" } },
-    fmtDateTime: (iso: string) => "DT:" + iso,
-    previewUrl: (assetId: string) => "/api/v1/media/" + assetId + "/preview",
-    accountById: (id: string | null) => state.operator?.accounts.find((account) => account.id === id) ?? null,
-    canEdit: true,
-    $: (selector: string) => documentStub.querySelector(selector),
-    $$: () => [],
-    document: documentStub,
-    window: { addEventListener: () => {} },
-    localStorage: { getItem: () => null, setItem: () => {} },
-    api: async () => ({}),
-    loadOperator: async () => {},
-    loadDrafts: async () => {},
-    reloadDraft: async () => {},
-    openDraft: async () => {},
-    renderProfile: () => {},
-    renderEditor: () => {},
-    switchView: () => {},
-    availableAssetIds: () => [],
-    toast: () => {},
-    setStatus: () => {},
-  };
-  const merged = { ...base, ...overrides };
-  const names = Object.keys(merged);
-  const factory = new Function(
-    ...names,
-    PROFILE + PROFILE_GRID + `; return { profileCell, profilePosts, profileStories, renderProfile, allocateSlots,
-      slotsLabel, normalizeSlots, slotsFromHours, applyScheduleChanges, futureProfileEntries,
-      closeProfileDialog, moveAnchorToPosition, createFromProfile, PROFILE_STATES,
-      useInsightSlots, beginReschedule, openCompose, escapeDialog, draggableTile, trapDialogFocus,
-      keepDialogFocus };`,
-  ) as (...args: unknown[]) => SandboxApi;
-  return { ...factory(...Object.values(merged)), host, state };
-}
+import { entry, sandbox } from "./harness/profile-ui-sandbox.ts";
 
 test("profile grid and story preview use 1:1 center crop and 9:16 stories", () => {
   assert.match(STYLES, /\.grid-cell \{[^}]*aspect-ratio: 1/u);
@@ -150,6 +14,10 @@ test("profile grid and story preview use 1:1 center crop and 9:16 stories", () =
   assert.match(PROFILE_STYLES, /\.story-ring-9x16 \{[^}]*aspect-ratio: 9 \/ 16/u);
   assert.match(PROFILE_STYLES, /\.story-ring-9x16 \{[^}]*height: 144px/u);
   assert.match(PROFILE_STYLES, /\.story-ring-9x16 \.profile-thumb img \{[^}]*object-fit: cover/u);
+  // The chip initials are scoped to the profile chips: the header account chip
+  // keeps its own look.
+  assert.doesNotMatch(PROFILE_STYLES, /(^|\n)\s*\.chip-initials\s*\{/u);
+  assert.match(PROFILE_STYLES, /\.profile-chips \.chip-initials \{[^}]*width: 18px/u);
 });
 
 test("every delivery badge has a symbol and a text, never colour alone", () => {
@@ -184,7 +52,7 @@ test("the profile grid renders planned posts with badge, day and time, stories s
   assert.match(html, /DT:2099-01-02T10:00:00.000Z/u);
   assert.match(html, /data-profile-account="all"/u);
   assert.match(html, /data-profile-account="acc2"/u);
-  assert.match(html, /class="story-list"/u);
+  assert.match(html, /class="story-list" role="list"/u);
   assert.match(html, /story-ring story-ring-9x16/u);
   assert.equal(box.profilePosts().length, 1);
   assert.equal(box.profileStories().length, 1);

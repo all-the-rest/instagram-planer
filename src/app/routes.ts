@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { operatorOverview } from "../approval/stop-all.ts";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import type { AppConfig } from "../core/config.ts";
+import { publicSourceRef } from "../core/public-ref.ts";
 import { localToUtc } from "../core/time.ts";
 import type { Draft, Repository } from "../store/repository.ts";
 import { acceptSuggestion, startDraft } from "../editor/workspace.ts";
@@ -299,13 +300,6 @@ function draftProjection(repo: Repository, id: string): Record<string, unknown> 
       warnings,
     },
   };
-}
-
-/** A reference is only public if it cannot be a filesystem path. */
-export function publicSourceRef(value: string | null): string | null {
-  if (value === null) return null;
-  if (value.includes("/") || value.includes("\\") || value.startsWith("~") || /^[A-Za-z]:/.test(value)) return null;
-  return value;
 }
 
 function requireDraft(repo: Repository, id: string): void {

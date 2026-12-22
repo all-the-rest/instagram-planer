@@ -11,7 +11,7 @@ export const PROFILE_GRID = `
   }
   function profileThumb(entry) {
     const src = entry.mediaId
-      ? "/api/v1/archive/media/" + encodeURIComponent(entry.mediaId) + "/thumbnail"
+      ? archiveThumbUrl(entry.mediaId)
       : entry.thumbnailAssetId ? previewUrl(entry.thumbnailAssetId) : "";
     return '<span class="profile-thumb"><span class="profile-placeholder" aria-hidden="true">Kein Bild</span>' +
       (src ? '<img src="' + esc(src) + '" alt="" loading="lazy" onerror="this.remove()">' : "") + '</span>';
@@ -24,6 +24,7 @@ export const PROFILE_GRID = `
   function profileIdentity(entry) {
     const account = accountById(entry.accountId);
     const parts = [entry.title || "Beitrag", profileStateMeta(entry).text, profileTime(entry)];
+    if (entry.imageCount > 1) parts.push(entry.imageCount + " Bilder");
     if (account) parts.push("@" + account.username);
     return parts.join(" · ");
   }
@@ -37,7 +38,7 @@ export const PROFILE_GRID = `
     return '<div class="profile-tile"><div class="grid-cell profile-cell' + (entry.draftId ? " clickable" : "") + '"' + key +
       ' role="button" tabindex="0" aria-label="' + esc(profileIdentity(entry)) + '"' +
       (draggable ? ' draggable="true"' : "") + ' title="' + esc(profileIdentity(entry)) + '">' +
-      profileThumb(entry) +
+      profileThumb(entry) + profileContactSheet(entry) +
       '<span class="profile-badges">' + profileBadge(entry) + '</span>' +
       '<span class="profile-meta"><strong>' + esc(format) + '</strong><span>' + esc(profileTime(entry)) + '</span></span>' +
       '</div>' +

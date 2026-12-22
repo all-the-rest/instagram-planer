@@ -49,6 +49,7 @@ test("delivery projection includes planned, failed and published entries without
     f.repo.setPublishTargetState(target.id, "published", {
       publishedAt: "2026-12-02T11:00:00.000Z",
       postId: "17999999999999999",
+      permalink: "https://www.instagram.com/p/abc/",
       lastError: "another raw error",
     });
     f.repo.upsertMedia({
@@ -57,6 +58,7 @@ test("delivery projection includes planned, failed and published entries without
       mediaType: "IMAGE",
       caption: "Archiv-Beitrag",
       timestampUtc: "2026-11-30T09:00:00.000Z",
+      permalink: "https://www.instagram.com/p/arch/",
       origin: "own",
     });
 
@@ -68,17 +70,32 @@ test("delivery projection includes planned, failed and published entries without
     assert.equal(entry.publishedAt, "2026-12-02T11:00:00.000Z");
     assert.equal(entry.thumbnailAssetId, f.assetIds[0]);
     assert.equal(entry.kind, "post");
+    // The stored target permalink is exposed; the raw error text is not.
+    assert.equal(entry.permalink, "https://www.instagram.com/p/abc/");
+    assert.deepEqual(entry.contactAssetIds, f.assetIds.slice(0, 4));
+    assert.equal(entry.imageCount, f.assetIds.length);
 
     const archive = overview.delivery.find((item) => item.mediaId === "17900000000000001");
     assert.ok(archive !== undefined);
     assert.equal(archive.draftId, null);
     assert.equal(archive.state, "published");
+    assert.equal(archive.format, "feed");
     assert.equal(archive.thumbnailAssetId, null);
+    assert.equal(archive.permalink, "https://www.instagram.com/p/arch/");
 
     const json = JSON.stringify(overview.delivery);
-    for (const forbidden of ["secret.jpg", "token=abc", "raw failure text", "another raw error", "http"]) {
+    for (const forbidden of ["secret.jpg", "token=abc", "raw failure text", "another raw error"]) {
       assert.equal(json.includes(forbidden), false, forbidden);
     }
+    // Only the stored public permalinks may be URLs in the projection: strip
+    // them and no other URL may remain anywhere in the JSON.
+    const permalinks = overview.delivery.flatMap((item) => (item.permalink ? [item.permalink] : []));
+    assert.deepEqual([...permalinks].sort(), [
+      "https://www.instagram.com/p/abc/",
+      "https://www.instagram.com/p/arch/",
+    ]);
+    const withoutPermalinks = permalinks.reduce((text, permalink) => text.split(permalink).join(""), json);
+    assert.doesNotMatch(withoutPermalinks, /https?:\/\//u);
     // Read-only: nothing was transitioned or added by the projection.
     assert.equal(f.repo.getJob("pj_published").state, "published");
     assert.equal(f.repo.getJob("pj_failed").state, "failed");
@@ -114,6 +131,7 @@ test("delivery projection keeps a story a story and orders delivered before plan
     const sample = (state: DeliveryEntry["state"], at: string): DeliveryEntry => ({
       draftId: "d", kind: "post", format: "feed", accountId: "acc", state,
       scheduledUtc: at, dueAt: null, publishedAt: null, thumbnailAssetId: null, mediaId: null, title: "t",
+      permalink: null, seriesRef: null, contactAssetIds: [], imageCount: 1,
     });
     const sorted = [
       sample("scheduled", "2099-01-01T10:00:00.000Z"),
@@ -182,6 +200,52 @@ test("archive entries are per account, deduplicated and only timed entries are t
     const after = deliveryEntries(f.repo);
     assert.equal(after.find((item) => item.draftId === orphan.id)?.accountId, "acc2");
     assert.equal(after.some((item) => item.mediaId === "3001"), false);
+  } finally {
+    f.close();
+  }
+});
+
+test("delivery projection extends with existing stored references and carousel children", () => {
+  const f = repoFixture({ format: "carousel" });
+  try {
+    // Children of one carousel come from the same single listMedia pass.
+    f.repo.upsertMedia({
+      id: "parent", accountId: "acc", mediaType: "CAROUSEL_ALBUM", caption: "Serie",
+      timestampUtc: "2026-05-01T10:00:00.000Z", origin: "own",
+    });
+    for (let index = 0; index < 5; index++) {
+      f.repo.upsertMedia({
+        id: "child-" + index, accountId: "acc", mediaType: "IMAGE",
+        timestampUtc: "2026-05-01T10:00:0" + index + ".000Z", origin: "own",
+        parentId: "parent", childPosition: index,
+      });
+    }
+    const parent = deliveryEntries(f.repo).find((item) => item.mediaId === "parent");
+    assert.ok(parent !== undefined);
+    assert.equal(parent.imageCount, 5);
+    // The stored Graph type maps onto the draft format vocabulary.
+    assert.equal(parent.format, "carousel");
+    f.repo.upsertMedia({
+      id: "reel-1", accountId: "acc", mediaType: "VIDEO", productType: "REEL",
+      timestampUtc: "2026-05-02T10:00:00.000Z", origin: "own",
+    });
+    assert.equal(deliveryEntries(f.repo).find((item) => item.mediaId === "reel-1")?.format, "reel");
+
+    // Series reference comes from the draft source; a private path never leaks.
+    const series = f.repo.createDraft({ format: "feed", sourceKind: "article", sourceRef: "art_1", caption: "Serie" });
+    insertJob(f.repo, "pj_series", series.id, "approved", { scheduledUtc: "2099-02-01T10:00:00.000Z" });
+    const privateDraft = f.repo.createDraft({ format: "feed", sourceKind: "folder", sourceRef: "/Users/someone/secret", caption: "Privat" });
+    insertJob(f.repo, "pj_private", privateDraft.id, "approved", { scheduledUtc: "2099-02-02T10:00:00.000Z" });
+    const entries = deliveryEntries(f.repo);
+    assert.equal(entries.find((item) => item.draftId === series.id)?.seriesRef, "art_1");
+    assert.equal(entries.find((item) => item.draftId === privateDraft.id)?.seriesRef, null);
+
+    // A non-http permalink is dropped instead of becoming an href.
+    f.repo.upsertMedia({
+      id: "bad-link", accountId: "acc", mediaType: "IMAGE",
+      timestampUtc: "2026-06-01T10:00:00.000Z", permalink: "javascript:alert(1)", origin: "own",
+    });
+    assert.equal(deliveryEntries(f.repo).find((item) => item.mediaId === "bad-link")?.permalink, null);
   } finally {
     f.close();
   }

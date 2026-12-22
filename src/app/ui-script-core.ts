@@ -81,7 +81,7 @@ export const CORE = `
     // Profile preview (#102): account filter, reschedule dialog, compose form
     // and the lazily loaded Insights best-times answer.
     profile: {
-      account: "all", dialog: null, compose: null, insights: null,
+      account: "all", format: "all", group: false, dialog: null, compose: null, insights: null,
       insightsLoaded: false, insightsLoading: false, lastRefresh: Date.now(),
     },
   };
@@ -144,6 +144,7 @@ export const CORE = `
   }
 
   function previewUrl(assetId) { return "/api/v1/media/" + encodeURIComponent(assetId) + "/preview"; }
+  function archiveThumbUrl(mediaId) { return "/api/v1/archive/media/" + encodeURIComponent(mediaId) + "/thumbnail"; }
 
   // One pending caption edit, shared by the debounce timer and explicit flushes.
   let captionTimer = null;

@@ -307,7 +307,7 @@ export const RENDER = `
       '<button class="btn" id="mode-close" ' + (state.reviewMode ? '' : 'disabled') + '>Schließen</button></div>' +
       '<button class="btn" id="sheet-open">Freigabeabzug ansehen</button></div>' +
       '<div id="agent-inline-editor" class="agent-inline"></div>' +
-      '<div id="conflict-banner" class="banner hidden"></div>' + warnings +
+      '<div id="conflict-banner" class="banner hidden"></div>' + warnings + profileStepper(draft) +
       '<div class="editor-columns"><div class="center-col">' + center + renderLightTable() + '</div>' +
       '<aside id="inspector" class="inspector"></aside></div>';
     renderConflict();
