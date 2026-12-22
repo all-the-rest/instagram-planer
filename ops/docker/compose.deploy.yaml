@@ -6,8 +6,8 @@
 #  - the host run directory shared with the proxy stack,
 #  - everything else exactly as in docker-compose.yml.
 #
-# The deploy-agent writes this file to /opt/stacks/igplan/compose.yaml and
-# runs `docker compose -p igplan -f compose.yaml pull && up -d --wait`.
+# The deploy-agent writes this file to /opt/stacks/all-the-rest_instagram-planer/compose.yaml and
+# runs `docker compose -p all-the-rest_instagram-planer -f compose.yaml pull && up -d --wait`.
 # It injects DEPLOY_IMAGE_TAG for every deploy (the explicit `image_tag` of the
 # request, else `latest`) - do NOT rename it to IGPLAN_IMAGE_TAG: the agent
 # never sets that variable and the explicit tag would be silently ignored.

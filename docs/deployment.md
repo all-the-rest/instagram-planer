@@ -132,7 +132,8 @@ newest commit.
 | `X.Y.Z`, `vX.Y.Z` | git tag `vX.Y.Z` | releases |
 
 `IGPLAN_IMAGE_TAG` in `.env` selects the tag (`latest` by default) for the
-manual host compose. The deployed stack under `/opt/stacks/igplan` does not
+manual host compose. The deployed stack under
+`/opt/stacks/all-the-rest_instagram-planer` does not
 use it: the deploy-agent always injects `DEPLOY_IMAGE_TAG` (the explicit
 `image_tag` of a `workflow_dispatch`, else `latest`) and
 `ops/docker/compose.deploy.yaml` references exactly that variable.
