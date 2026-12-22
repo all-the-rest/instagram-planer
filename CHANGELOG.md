@@ -167,6 +167,12 @@ All notable changes to this project are documented here. Format based on
 
 ### Fixed
 
+- **Deploy pinning (#112)**: `ops/docker/compose.deploy.yaml` referenced
+  `IGPLAN_IMAGE_TAG`, but the deploy-agent injects `DEPLOY_IMAGE_TAG` for
+  every deploy - an explicit `image_tag` in a Deploy dispatch was silently
+  ignored and the stack always pulled `latest`. The production compose now
+  uses `${DEPLOY_IMAGE_TAG:-latest}`, matching the deploy-agent contract; the
+  manual host compose keeps `IGPLAN_IMAGE_TAG` from its `.env`.
 - **MCP token follow-ups (#80)**: a successful credential no longer erases a
   source's failure history, so a caller holding one valid token can no longer
   interleave bad guesses and dodge the lockout. Loopback peers normalize to

@@ -131,7 +131,11 @@ newest commit.
 | `sha-<full commit>` | every build | exact pin/rollback |
 | `X.Y.Z`, `vX.Y.Z` | git tag `vX.Y.Z` | releases |
 
-`IGPLAN_IMAGE_TAG` in `.env` selects the tag (`latest` by default).
+`IGPLAN_IMAGE_TAG` in `.env` selects the tag (`latest` by default) for the
+manual host compose. The deployed stack under `/opt/stacks/igplan` does not
+use it: the deploy-agent always injects `DEPLOY_IMAGE_TAG` (the explicit
+`image_tag` of a `workflow_dispatch`, else `latest`) and
+`ops/docker/compose.deploy.yaml` references exactly that variable.
 `docker compose pull && docker compose up -d` applies it (add
 `--force-recreate` if Compose keeps the old container); keep a backup before
 every upgrade, since migrations run on start.
@@ -154,9 +158,12 @@ every upgrade, since migrations run on start.
   credentials; a containerized Watchtower needs the config mounted read-only
   (e.g. `-v /root/.docker/config.json:/config.json:ro -e DOCKER_CONFIG=/`), or
   it cannot pull a private image.
-- **Rollback:** set `IGPLAN_IMAGE_TAG` to the last good `sha-...` or version
-  tag, then `docker compose pull && docker compose up -d --force-recreate`.
-  Pin it until the next deliberate upgrade. For a digest instead of a tag,
+- **Rollback:** for the manual host compose, set `IGPLAN_IMAGE_TAG` to the
+  last good `sha-...` or version tag, then `docker compose pull && docker
+  compose up -d --force-recreate`. For the deploy-agent stack, dispatch the
+  Deploy workflow with that tag as `image_tag` - the agent then pins
+  `DEPLOY_IMAGE_TAG` for the run (a later `latest` deploy or Watchtower can
+  move it again). Pin it until the next deliberate upgrade. For a digest instead of a tag,
   replace the `image:` line temporarily with
   `ghcr.io/all-the-rest/instagram-planer@sha256:<digest>` (see
   `docker buildx imagetools inspect ghcr.io/all-the-rest/instagram-planer:sha-<commit>`).

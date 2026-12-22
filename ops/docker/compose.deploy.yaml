@@ -8,13 +8,16 @@
 #
 # The deploy-agent writes this file to /opt/stacks/igplan/compose.yaml and
 # runs `docker compose -p igplan -f compose.yaml pull && up -d --wait`.
+# It injects DEPLOY_IMAGE_TAG for every deploy (the explicit `image_tag` of the
+# request, else `latest`) - do NOT rename it to IGPLAN_IMAGE_TAG: the agent
+# never sets that variable and the explicit tag would be silently ignored.
 # The host .env (secrets, host paths, ports) stays operator-managed.
 
 name: instagram-planer
 
 services:
   igplan:
-    image: ghcr.io/all-the-rest/instagram-planer:${IGPLAN_IMAGE_TAG:-latest}
+    image: ghcr.io/all-the-rest/instagram-planer:${DEPLOY_IMAGE_TAG:-latest}
     container_name: igplan
     restart: unless-stopped
     network_mode: host
