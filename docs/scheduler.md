@@ -276,6 +276,10 @@ the earlier one is the default and `scheduleWarnings` lists both. At a DST gap
 it. Warnings appear in `run-due` and `status`; `next-due` reports the earliest
 job and target without warnings. Conversion metadata never enters public post fields.
 
+The full time-zone model, the two-hour lateness tolerance and the finding on
+native Instagram scheduling are documented in
+[scheduling.md](scheduling.md).
+
 ## Known limitations
 
 - The lock is an atomic `mkdir` directory with a token-checked owner file, not

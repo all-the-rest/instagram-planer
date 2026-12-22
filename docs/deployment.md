@@ -326,6 +326,9 @@ stop with `docker compose down` (data and keys stay on the host).
 - Viewers can read the audit trail and previews by design.
 - The proxy is trusted to assert identities; TLS ends there.
 - Approval and publishing are never available from a browser.
+- Scheduled delivery is time-boxed: a job found more than two hours late is
+  parked as `missed` (never published) and needs a fresh approval - see
+  [scheduling.md](scheduling.md).
 
 ## 6. Go-live checklist
 

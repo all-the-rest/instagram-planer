@@ -170,6 +170,7 @@ flow.
 - [Security model](docs/security-model.md) — trust boundaries and invariants
 - [Acceptance matrix](docs/acceptance.md) — what is simulated vs real-tested
 - [Scheduler](docs/scheduler.md) — launchd/systemd/cron install, env file, DST, missed runs
+- [Scheduling](docs/scheduling.md) — time zones, lateness tolerance, native Instagram scheduling
 - [Decisions](docs/decisions.md) — settled choices and open points
 
 ## Limits
