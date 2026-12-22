@@ -1,6 +1,6 @@
 {
   "name": "instagram-planer",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Local-first Instagram planning, preview, approval and scheduled publishing toolkit",
   "type": "module",

@@ -3,10 +3,26 @@
 All notable changes to this project are documented here. Format based on
 [Keep a Changelog](https://keepachangelog.com/), versions follow semver.
 
-## [Unreleased]
+## [0.1.3] - 2026-12-22
 
 ### Added
 
+- **Profile stage 2 (#110)**: the profile preview gains a 7-day upcoming
+  timeline, format filter chips and an account-grouping toggle, a per-draft
+  progress stepper in the editor, a "Zuletzt veröffentlicht" strip with
+  permalink/series reference and a mini contact sheet on cards. Everything is
+  read-only: the operator projection gains additive fields (stored public
+  permalinks only, one bounded query) and no approval, publish or scheduling
+  action is reachable from the UI.
+- **Automated deployment via GitHub (#104, #112, #113)**: the Image workflow
+  builds the container image from the root Dockerfile and publishes it to
+  GHCR (`sha-<sha>`, `latest` only after green CI on main, semver tags for
+  `v*` tags); the Deploy workflow requests an OIDC token and asks the Strato
+  VPS deploy-agent for stack `igplan` to run `docker compose up -d --wait`,
+  with no SSH key or long-lived secret. `ops/docker/compose.deploy.yaml` is the
+  production compose file mirrored on the host.
+- **Dependabot for GitHub Actions (#108)**: a weekly, grouped pull request
+  keeps the pinned action SHAs current.
 - **OAuth callback over a Unix socket (#88)**: the interactive Meta login
   callback (`startLoopbackCallback`) can listen on a Unix-domain socket instead
   of TCP `127.0.0.1:8090` - via `IGPLAN_OAUTH_CALLBACK_SOCKET` for `serve` or
@@ -72,6 +88,17 @@ All notable changes to this project are documented here. Format based on
 
 ### Changed
 
+- **Scheduling documentation (#111)**: `docs/scheduling.md` documents the
+  time-zone model (UTC decides due-ness, drafts keep local wall time plus an
+  IANA zone, DST gap/fold handling), the 2-hour lateness tolerance and how a
+  late job is parked `missed` with a detached approval, display and Insights
+  interpretation, and the finding that Instagram's Content Publishing API has
+  no scheduling parameter - the local timer is the only trigger.
+- **Profile and cache polish (#108)**: the approval sheet is no longer trapped
+  by the profile dialog, `publishing` entries are locked against reordering
+  while a publish is running, the media cache also evicts aborted `*.tmp`
+  files, and editor show/hide helpers moved so `ui-script-events.ts` stays
+  below the 600-line gate.
 - **Classification config in SQLite (#67, #71)**: the photo classification
   (`forbidden`/`anonymous`, each with `filename` and `lightroomLabel` markers)
   is stored as the `classification.config` setting and managed with
