@@ -50,8 +50,16 @@ jobs:
             > body.json
           # A deploy can take minutes (image pull + up --wait): generous
           # timeout, deliberately NO --retry - an aborted request may have
-          # run server-side and a retry would deploy twice.
-          curl -fsS --max-time 600 -X POST "$DEPLOY_URL/v1/deploy" \
+          # run server-side and a retry would deploy twice. The response body
+          # is printed on any status so a rejection (e.g. 403
+          # stack_not_allowed) is diagnosable in the run log.
+          status=$(curl -sS --max-time 600 -o response.json -w '%{http_code}' \
+            -X POST "$DEPLOY_URL/v1/deploy" \
             -H "Authorization: Bearer $DEPLOY_TOKEN" \
             -H 'Content-Type: application/json' \
-            --data @body.json
+            --data @body.json)
+          cat response.json || true
+          if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
+            echo "::error::deploy request rejected with HTTP $status"
+            exit 1
+          fi
