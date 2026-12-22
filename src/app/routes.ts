@@ -733,7 +733,8 @@ const routes: Route[] = [
         plugin: api.upload.plugin,
         ...(api.upload.maxBytes === undefined ? {} : { maxBytes: api.upload.maxBytes }),
       });
-      sendJson(res, 201, outcome);
+      // A reused asset (idempotent retry) is not a new resource: 200, not 201.
+      sendJson(res, outcome.reused === true ? 200 : 201, outcome);
     },
   },
 

@@ -19,11 +19,20 @@ function freshRepo(): { repo: Repository; close: () => void } {
 test("migrations apply once", () => {
   const db = openDatabase(":memory:");
   const rows = db.prepare("SELECT version FROM schema_migrations").all();
-  assert.deepEqual(rows.map((r) => Number(r["version"])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(rows.map((r) => Number(r["version"])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   // V2 adds payload_json to pre-existing approvals; on a fresh DB V1 already
   // has the column and the guarded V2 migration must not duplicate it.
   const columns = db.prepare("PRAGMA table_info('approvals')").all() as { name: string }[];
   assert.equal(columns.filter((column) => column.name === "payload_json").length, 1);
+  // V11: the upload retry lookup needs an index on content_hash, but identical
+  // bytes may legitimately be registered from different sources, so it must
+  // not be unique.
+  const indexes = db.prepare("PRAGMA index_list('assets')").all() as { name: string; unique: number }[];
+  const contentHashIndex = indexes.find((index) => index.name === "assets_content_hash_idx");
+  assert.ok(contentHashIndex, "the V11 content hash index exists");
+  assert.equal(Number(contentHashIndex.unique), 0, "the content hash index is not unique");
+  const indexColumns = db.prepare("PRAGMA index_info('assets_content_hash_idx')").all() as { name: string }[];
+  assert.deepEqual(indexColumns.map((column) => column.name), ["content_hash"]);
   db.close();
 });
 
@@ -31,10 +40,13 @@ test("a legacy V1 approvals table gains the nullable payload column", () => {
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)");
   db.exec("CREATE TABLE approvals (id TEXT PRIMARY KEY, draft_id TEXT, revision INTEGER, signature TEXT)");
-  // V9 alters asset_versions, so the legacy snapshot needs that V1 table too.
+  // A real V1 database has the base tables; the fixture keeps only what the
+  // later migrations touch: approvals (V2), asset_versions (V9 alter) and
+  // assets (V11 index).
   db.exec("CREATE TABLE asset_versions (asset_id TEXT, version INTEGER, content_hash TEXT, classification TEXT, reason TEXT, created_at TEXT)");
+  db.exec("CREATE TABLE assets (id TEXT PRIMARY KEY, content_hash TEXT)");
   db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'initial', 'x')").run();
-  assert.equal(migrate(db), 9); // V2 (approval payload) + V3 (rights) + V4 (publish targets) + V5 (target steps) + V6 (draft proposals) + V7 (source snapshots) + V8 (audit events) + V9 (asset version policy version) + V10 (agent tokens)
+  assert.equal(migrate(db), 10); // V2 (approval payload) + V3 (rights) + V4 (publish targets) + V5 (target steps) + V6 (draft proposals) + V7 (source snapshots) + V8 (audit events) + V9 (asset version policy version) + V10 (agent tokens) + V11 (content hash index)
   const columns = db.prepare("PRAGMA table_info('approvals')").all() as { name: string }[];
   assert.equal(columns.filter((column) => column.name === "payload_json").length, 1);
   assert.equal(migrate(db), 0);

@@ -249,6 +249,14 @@ tests, never as a deployment mode.
   classification gate, embedded labels, sanitizing). Only an accepted
   green/yellow decision registers an asset; red, unknown, malformed or
   oversized input leaves no asset and no derivative.
+- The optional `x-idempotency-key` header is the SHA-256 of the body
+  (`sha256-<64 lowercase hex>`), verified against the streamed bytes before
+  ingest: a malformed or mismatching key is a 400 and nothing is stored. It is
+  a retry aid only and never persisted; when the stored content hash (for
+  uploads the sha256 of the sanitized derivative) matches an already registered
+  green/yellow asset on the upload volume, that asset is returned (200) instead
+  of a second ingest. A red name is decided before the body is hashed. Without
+  the header the behavior is unchanged.
 - Uploaded assets are bound to a synthetic `Upload` volume identity and have no
   source path. Their stored content hash is the sha256 of the sanitized
   derivative; a later revalidation reads only that file inside the private

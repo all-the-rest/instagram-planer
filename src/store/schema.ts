@@ -486,6 +486,14 @@ CREATE TABLE agent_tokens (
 CREATE INDEX agent_tokens_created_idx ON agent_tokens(created_at);
 `;
 
+/**
+ * Upload idempotency (#109): a retried upload resolves an already registered
+ * asset by its content hash instead of ingesting the same bytes twice. Not
+ * unique - identical bytes may legitimately be registered from different
+ * sources; the upload path reuses the first accepted match.
+ */
+const V11 = "CREATE INDEX assets_content_hash_idx ON assets(content_hash)";
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
   {
@@ -512,4 +520,5 @@ export const MIGRATIONS: Migration[] = [
     skipIfColumn: { table: "asset_versions", name: "classification_version" },
   },
   { version: 10, name: "agent_tokens", sql: V10 },
+  { version: 11, name: "assets_content_hash_index", sql: V11 },
 ];

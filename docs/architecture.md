@@ -418,7 +418,11 @@ public entry point for this callback.
   The route is always enabled - the stored config has validated fail-closed
   defaults, so there is nothing to opt into - and it is session-only, with no
   agent capability; the client name never becomes a path. Uploaded assets get
-  the synthetic `Upload` volume identity and no source path.
+  the synthetic `Upload` volume identity and no source path. Uploads are
+  idempotent per content (#109): the client sends `x-idempotency-key:
+  sha256-<hex>`, the server verifies it against the streamed bytes and returns
+  an already registered green/yellow asset with 200 instead of ingesting it
+  again; the key is never stored.
 - Approval must be a real human action outside agent-controlled browser/API:
   on macOS, the private confirmation window signs the canonical approval
   record (account, revision, hashes, schedule, policy state) using a

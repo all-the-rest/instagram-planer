@@ -1,107 +1,14 @@
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { startAppServer } from "../src/app/server.ts";
 import type { AgentToken } from "../src/app/routes.ts";
-import { resolveConfig } from "../src/core/config.ts";
 import { ReferenceProtectPlugin } from "../src/policy/reference-plugin.ts";
-import { openDatabase } from "../src/store/db.ts";
-import { Repository } from "../src/store/repository.ts";
 import { jpegFixture, testClassification } from "./helpers/jpeg.ts";
 import { sanitizeUploadName } from "../src/ingest/upload.ts";
 import { revalidateAsset } from "../src/ingest/ingest.ts";
-
-const TOKEN = "upload-session-token";
-
-type Database = ReturnType<typeof openDatabase>;
-
-interface World {
-  url: string;
-  repo: Repository;
-  db: Database;
-  config: ReturnType<typeof resolveConfig>;
-  call: (path: string, options?: RequestInit & { token?: string | null }) => Promise<Response>;
-}
-
-async function withWorld(
-  run: (world: World) => Promise<void>,
-  options: {
-    /** `null` starts a server without upload configuration. */
-    upload?: { plugin: ReferenceProtectPlugin; maxBytes?: number } | null;
-    agentTokens?: Map<string, AgentToken>;
-  } = {},
-): Promise<void> {
-  const dataDir = join(tmpdir(), `igplan-upload-${process.pid}-${Math.random().toString(16).slice(2)}`);
-  const config = resolveConfig({ dataDir, create: true });
-  const db = openDatabase(":memory:");
-  const repo = new Repository(db);
-  const upload = options.upload === undefined ? { plugin: new ReferenceProtectPlugin(testClassification, false) } : options.upload;
-  const running = await startAppServer({
-    config,
-    repo,
-    sessionToken: TOKEN,
-    ...(upload === null ? {} : { upload }),
-    ...(options.agentTokens === undefined ? {} : { agentTokens: options.agentTokens }),
-  });
-  const call = (path: string, request: RequestInit & { token?: string | null } = {}) => {
-    const { token = TOKEN, headers, ...rest } = request;
-    return fetch(`${running.url}${path}`, {
-      ...rest,
-      headers: {
-        ...(token === null ? {} : { "x-session-token": token }),
-        ...(headers as Record<string, string> | undefined),
-      },
-    });
-  };
-  try {
-    await run({ url: running.url, repo, db, config, call });
-  } finally {
-    await running.close();
-    db.close();
-    rmSync(dataDir, { recursive: true, force: true });
-  }
-}
-
-function upload(
-  call: World["call"],
-  name: string | null,
-  body: Uint8Array,
-  options: { contentType?: string; token?: string | null; bearer?: string } = {},
-): Promise<Response> {
-  const query = name === null ? "" : `?name=${encodeURIComponent(name)}`;
-  const token = options.bearer === undefined ? options.token : null;
-  return call(`/api/v1/assets/upload${query}`, {
-    method: "POST",
-    headers: {
-      "content-type": options.contentType ?? "image/jpeg",
-      ...(options.bearer === undefined ? {} : { authorization: `Bearer ${options.bearer}` }),
-    },
-    body: body as NonNullable<RequestInit["body"]>,
-    ...(token === undefined ? {} : { token }),
-  });
-}
-
-function assetCount(world: World): number {
-  const row = world.db.prepare("SELECT COUNT(*) AS c FROM assets").get() as { c: number };
-  return Number(row.c);
-}
-
-function mediaEntries(world: World): string[] {
-  return existsSync(world.config.mediaDir) ? readdirSync(world.config.mediaDir) : [];
-}
-
-function stagingEntries(world: World): string[] {
-  return existsSync(world.config.stagingDir) ? readdirSync(world.config.stagingDir) : [];
-}
-
-function assertNothingStored(world: World): void {
-  assert.equal(assetCount(world), 0);
-  assert.deepEqual(mediaEntries(world), []);
-  assert.deepEqual(stagingEntries(world), []);
-}
+import { assertNothingStored, mediaEntries, stagingEntries, upload, withWorld } from "./helpers/upload.ts";
 
 test("a JPEG upload becomes a checked archive asset with its own volume identity", async () => {
   await withWorld(async (world) => {

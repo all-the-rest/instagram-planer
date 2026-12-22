@@ -929,6 +929,38 @@ export class Repository {
     };
   }
 
+  /**
+   * First accepted (green/yellow) asset whose stored content hash equals
+   * `storedContentHash` on the given source volume, if any. Upload idempotency
+   * (#109) resolves a retried upload here instead of ingesting a duplicate;
+   * the idempotency key itself is never stored. Uploads store the sha256 of
+   * their sanitized derivative (the only archived copy), not the raw body, so
+   * callers must pass that stored hash. The volume is part of the lookup: a
+   * retry must not inherit the relative path of an asset that came from an
+   * export or website volume.
+   */
+  findAssetByContentHash(storedContentHash: string, volumeIdentity: string): {
+    id: string;
+    classification: "green" | "yellow";
+    reasonCode: string;
+  } | null {
+    const row = this.db
+      .prepare(
+        `SELECT a.id, a.classification, a.classification_reason FROM assets a
+         JOIN source_volumes v ON v.id = a.source_volume_id
+         WHERE a.content_hash = ? AND a.classification IN ('green','yellow')
+           AND v.volume_identity = ?
+         ORDER BY a.created_at ASC, a.rowid ASC LIMIT 1`,
+      )
+      .get(storedContentHash, volumeIdentity);
+    if (!row) return null;
+    return {
+      id: str(row, "id"),
+      classification: str(row, "classification") as "green" | "yellow",
+      reasonCode: optStr(row, "classification_reason") ?? "content_hash_match",
+    };
+  }
+
   // -------------------------------------------------------- rights decisions
 
   /**

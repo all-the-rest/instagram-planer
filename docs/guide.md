@@ -405,6 +405,13 @@ capability).
 - A file is only registered after an accepted decision. Red, unknown,
   oversized, wrong-MIME or malformed uploads leave no asset and no derivative
   behind; the temporary copy is always removed.
+- Retries are safe in a secure context (the browser exposes `crypto.subtle`
+  there): the UI sends the SHA-256 of the file as `x-idempotency-key`, so
+  uploading the same file again (for example after a lost response) returns the
+  existing asset instead of creating a duplicate. Without `crypto.subtle` the
+  key is omitted and a retry creates a second asset. The key is only computed up
+  to the default cap: with a raised `--upload-max-bytes` a larger file uploads
+  without a key, so a retry may create a duplicate.
 - The client file name is metadata for the policy check only (reduced to its
   last path segment); it is never used as a filesystem path.
 - Uploaded assets belong to the synthetic source volume `Upload`

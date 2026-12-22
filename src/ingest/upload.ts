@@ -1,12 +1,14 @@
-import { createWriteStream, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createWriteStream, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { once } from "node:events";
 import { join } from "node:path";
 import type { IncomingMessage } from "node:http";
+import { createHash } from "node:crypto";
 import { AppError, ERROR_CODES } from "../core/errors.ts";
 import type { AppConfig } from "../core/config.ts";
 import type { Repository } from "../store/repository.ts";
 import type { EligibilityPlugin } from "../policy/contract.ts";
 import { ingestFile } from "./ingest.ts";
+import { inspectJpeg, sanitizeJpeg } from "./jpeg.ts";
 
 /**
  * Authenticated upload of one image from another device (#52).
@@ -35,6 +37,8 @@ export interface UploadOutcome {
   assetId: string;
   classification: "green" | "yellow";
   reasonCode: string;
+  /** True when the bytes were already registered and nothing was ingested. */
+  reused?: boolean;
 }
 
 const JPEG_MAGIC = [0xff, 0xd8, 0xff] as const;
@@ -53,6 +57,12 @@ function resolveMaxBytes(maxBytes: number | undefined): number {
 }
 
 /**
+ * Upload idempotency key (#109): the SHA-256 of the file bytes, prefixed.
+ * It is only a retry aid - never stored, never part of the asset metadata.
+ */
+const IDEMPOTENCY_KEY = /^sha256-([0-9a-f]{64})$/u;
+
+/**
  * Reduce an arbitrary client name to one plain file name. It is stored as
  * metadata and used for red/yellow filename rules, never as a path.
  */
@@ -69,8 +79,17 @@ export function sanitizeUploadName(raw: string | null): string {
   return `${stem === "" ? "upload" : stem}.jpg`;
 }
 
-/** Stream the request body to `path`, enforcing the cap without buffering it all. */
-async function receiveBody(req: IncomingMessage, path: string, maxBytes: number): Promise<void> {
+/**
+ * Stream the request body to `path`, enforcing the cap without buffering it all.
+ * When an idempotency hash is expected, the same chunks are hashed on the way
+ * through and the digest is returned (and checked against the expected one).
+ */
+async function receiveBody(
+  req: IncomingMessage,
+  path: string,
+  maxBytes: number,
+  expectedHash: string | null,
+): Promise<string | null> {
   const stream = createWriteStream(path, { flags: "wx", mode: 0o600 });
   // A write stream can fail at any time (ENOSPC, EMFILE). Without a listener
   // that is an uncaught 'error' event that kills the whole server, so one stays
@@ -79,6 +98,7 @@ async function receiveBody(req: IncomingMessage, path: string, maxBytes: number)
   stream.on("error", (error: Error) => {
     streamError ??= error;
   });
+  const hash = expectedHash === null ? null : createHash("sha256");
   let total = 0;
   let tooLarge = false;
   let magic = Buffer.alloc(0);
@@ -96,6 +116,7 @@ async function receiveBody(req: IncomingMessage, path: string, maxBytes: number)
       if (magic.length < JPEG_MAGIC.length) {
         magic = Buffer.concat([magic, buffer]).subarray(0, JPEG_MAGIC.length);
       }
+      hash?.update(buffer);
       if (!stream.write(buffer)) await once(stream, "drain");
     }
     if (streamError !== null) throw streamError;
@@ -116,6 +137,14 @@ async function receiveBody(req: IncomingMessage, path: string, maxBytes: number)
   if (!JPEG_MAGIC.every((byte, index) => magic[index] === byte)) {
     throw new AppError(ERROR_CODES.validation, "upload content is not a JPEG image");
   }
+  const contentHash = hash?.digest("hex") ?? null;
+  // The key is a claim about the bytes: a key that does not match the body is
+  // refused before anything is ingested, so it can never suppress or redirect
+  // an ingest.
+  if (expectedHash !== null && contentHash !== expectedHash) {
+    throw new AppError(ERROR_CODES.validation, "x-idempotency-key does not match the uploaded bytes");
+  }
+  return contentHash;
 }
 
 export async function receiveUpload(
@@ -128,6 +157,17 @@ export async function receiveUpload(
   if (declared !== "image/jpeg") {
     throw new AppError(ERROR_CODES.validation, "upload must be sent as image/jpeg");
   }
+  const rawKey = req.headers["x-idempotency-key"];
+  let expectedHash: string | null = null;
+  if (rawKey !== undefined) {
+    const match = typeof rawKey === "string" ? IDEMPOTENCY_KEY.exec(rawKey) : null;
+    if (match === null) {
+      // Drain the body so the client gets the 400 instead of a reset connection.
+      req.resume();
+      throw new AppError(ERROR_CODES.validation, "x-idempotency-key must be sha256-<64 lowercase hex>");
+    }
+    expectedHash = match[1] as string;
+  }
   const declaredLength = Number(req.headers["content-length"] ?? Number.NaN);
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     // Drain what the client is still sending; otherwise a large in-flight body
@@ -137,19 +177,76 @@ export async function receiveUpload(
   }
 
   const { config } = options;
+  const name = sanitizeUploadName(clientName);
+  // Devices are not local volumes: one stable archive-owned identity keeps the
+  // register consistent without trusting a client path. It also scopes the
+  // retry lookup, so an upload never reuses an asset from another volume.
+  const uploadVolumeIdentity = `upload:${config.dataDir}`;
+  // Cheap filename pre-check before the body arrives (I1). Only a red name is
+  // acted on; metadata cannot be read yet, so the callback throws and a plugin
+  // that follows the contract never reaches it.
+  const preCheck = options.plugin.evaluate({
+    assetId: "pending",
+    filename: name,
+    metadataLabels: () => { throw new Error("content not received"); },
+    provenanceKnown: true,
+  });
   mkdirSync(config.stagingDir, { recursive: true, mode: 0o700 });
   const tempDir = mkdtempSync(join(config.stagingDir, "upload-"));
   const tempPath = join(tempDir, "incoming.jpg");
   try {
-    await receiveBody(req, tempPath, maxBytes);
+    // A red name is never hashed: the key is only a retry aid and the ingest
+    // path below rejects the name without reading the content. The body is
+    // still drained to the temporary file so the client gets the clear answer.
+    const contentHash = await receiveBody(
+      req,
+      tempPath,
+      maxBytes,
+      preCheck.classification === "red" ? null : expectedHash,
+    );
+    if (contentHash !== null) {
+      // A retry after a lost response: the bytes may already be registered.
+      // The name is policy-checked first with the same lazy metadata access as
+      // the ingest pipeline - red or unknown skips every read, sanitize and
+      // lookup below and falls through to the normal ingest pipeline.
+      let tempBytes: Buffer<ArrayBufferLike> | null = null;
+      const readTemp = (): Buffer<ArrayBufferLike> => (tempBytes ??= readFileSync(tempPath));
+      const retry = options.plugin.evaluate({
+        assetId: "pending",
+        filename: name,
+        metadataLabels: () => inspectJpeg(readTemp()).xmpLabels,
+        provenanceKnown: true,
+      });
+      if (retry.classification === "green" || retry.classification === "yellow") {
+        // An upload is stored under the hash of its sanitized derivative (its
+        // only archived copy), so resolve by the derivative hash the same bytes
+        // deterministically produce - the raw-byte hash above only verifies the
+        // client's claim.
+        let lookupHash: string | null = null;
+        try {
+          lookupHash = createHash("sha256").update(sanitizeJpeg(readTemp()).data).digest("hex");
+        } catch {
+          // Malformed bytes: no reuse; the ingest pipeline reports the hold.
+        }
+        const existing = lookupHash === null
+          ? null
+          : options.repo.findAssetByContentHash(lookupHash, uploadVolumeIdentity);
+        if (existing !== null) {
+          return {
+            assetId: existing.id,
+            classification: existing.classification,
+            reasonCode: existing.reasonCode,
+            reused: true,
+          };
+        }
+      }
+    }
     const outcome = ingestFile(
       {
         repo: options.repo,
         plugin: options.plugin,
         mediaDir: config.mediaDir,
-        // Devices are not local volumes: one stable archive-owned identity
-        // keeps the register consistent without trusting a client path.
-        volumeIdentity: () => `upload:${config.dataDir}`,
+        volumeIdentity: () => uploadVolumeIdentity,
       },
       {
         sourcePath: tempPath,
@@ -157,7 +254,7 @@ export async function receiveUpload(
         volumeLabel: "Upload",
         volumeKind: "other",
         provenance: "manual",
-        originalName: sanitizeUploadName(clientName),
+        originalName: name,
         relativePath: null,
       },
     );

@@ -1,3 +1,5 @@
+import { UPLOAD_LIMITS } from "../ingest/upload.ts";
+
 /**
  * Draft creation fragment: a gallery form and the archive series shortcut.
  * Both call POST /api/v1/drafts; the trusted asset register still decides which
@@ -122,7 +124,7 @@ export const DRAFTS = `
    * header, cookie credentials and error text mirror api(); the body is the
    * raw file, never multipart, exactly like the fetch version.
    */
-  function uploadRequest(file, onProgress) {
+  function uploadRequest(file, onProgress, idempotencyKey) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open("POST", "/api/v1/assets/upload?name=" + encodeURIComponent(file.name));
@@ -132,6 +134,7 @@ export const DRAFTS = `
       xhr.timeout = 15 * 60 * 1000;
       xhr.setRequestHeader("content-type", file.type || "application/octet-stream");
       xhr.setRequestHeader("x-csrf-token", csrf);
+      if (idempotencyKey) xhr.setRequestHeader("x-idempotency-key", idempotencyKey);
       xhr.withCredentials = true;
       xhr.upload.onprogress = (event) => {
         if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
@@ -172,9 +175,10 @@ export const DRAFTS = `
       const position = "(" + (index + 1) + "/" + list.length + ")";
       setUploadStatus("Lade " + file.name + " " + position + " …");
       try {
+        const idempotencyKey = await uploadIdempotencyKey(file);
         const result = await uploadRequest(file, (percent) => {
           setUploadStatus("Lade " + file.name + " " + position + " – " + percent + " %");
-        });
+        }, idempotencyKey);
         uploaded.push(result.assetId);
       } catch (error) {
         failed.push(file);
@@ -185,6 +189,30 @@ export const DRAFTS = `
     }
     return { uploaded: uploaded, failed: failed };
   }
+
+  // The default server upload cap (UPLOAD_LIMITS.maxBytes); a deployment may
+  // raise it with --upload-max-bytes. The server stays authoritative; this only
+  // avoids buffering and hashing an oversized file in the tab just to have it
+  // refused afterwards.
+  const UPLOAD_MAX_BYTES = ${UPLOAD_LIMITS.maxBytes};
+  /**
+   * Stable key for upload retries: the same bytes always produce the same key,
+   * so a retry after a lost response resolves to the already stored asset.
+   * crypto.subtle only exists in a secure context; without it the upload keeps
+   * the old behavior instead of failing.
+   */
+  async function uploadIdempotencyKey(file) {
+    if (!globalThis.crypto || !crypto.subtle) return null;
+    if (file.size > UPLOAD_MAX_BYTES) return null;
+    try {
+      const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      const hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+      return "sha256-" + hex;
+    } catch {
+      return null;
+    }
+  }
+
   async function uploadFiles(files) {
     const list = Array.from(files || []);
     if (!list.length) return;

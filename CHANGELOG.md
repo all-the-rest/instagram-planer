@@ -218,6 +218,15 @@ All notable changes to this project are documented here. Format based on
   derivative. Uploaded assets use the
   synthetic `Upload` volume identity and have no source path to revalidate.
   The UI exposes it in the new-draft form.
+- **Idempotent upload retries (#109)**: the browser client sends
+  `x-idempotency-key: sha256-<hex>` (SHA-256 of the file bytes) with every
+  upload. The server hashes the streamed body, refuses a malformed or
+  mismatching key with 400 before anything is stored, and answers a repeated
+  upload of already accepted bytes with the existing asset (200, same
+  `assetId`) instead of a second ingest - a retry after a lost response never
+  duplicates an asset. Without the key (e.g. an insecure context without
+  `crypto.subtle`) the previous behavior is unchanged. The key is never
+  persisted; the name stays metadata of the first registration.
 - **MCP endpoint over Streamable HTTP (#54)**: `POST /mcp` on the existing app
   server speaks JSON-RPC MCP with the same bearer capability tokens as the
   Agent API. `tools/list` is filtered by capabilities and every `tools/call`
