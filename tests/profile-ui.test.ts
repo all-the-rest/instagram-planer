@@ -34,6 +34,7 @@ interface SandboxState {
   drafts: { id: string; revision: number }[];
   draft: { id: string; revision: number } | null;
   archiveLinks: unknown[];
+  sheetOpen: boolean;
   profile: {
     account: string;
     dialog: SandboxDialog | null;
@@ -65,6 +66,7 @@ interface SandboxApi {
   escapeDialog: (event: { key: string; preventDefault: () => void }) => boolean;
   draggableTile: (node: unknown) => unknown;
   trapDialogFocus: (event: { key: string; shiftKey: boolean; preventDefault: () => void }) => boolean;
+  keepDialogFocus: (event: { target: unknown }) => void;
   PROFILE_STATES: Record<string, { symbol: string; text: string; tone: string }>;
 }
 
@@ -92,6 +94,7 @@ function sandbox(overrides: Record<string, unknown> = {}): SandboxApi & { host: 
     drafts: [],
     draft: null,
     archiveLinks: [],
+    sheetOpen: false,
     profile: {
       account: "all", dialog: null, compose: null,
       insights: { available: false, reason: "not_configured", hours: [], best: [] },
@@ -131,7 +134,8 @@ function sandbox(overrides: Record<string, unknown> = {}): SandboxApi & { host: 
     PROFILE + PROFILE_GRID + `; return { profileCell, profilePosts, profileStories, renderProfile, allocateSlots,
       slotsLabel, normalizeSlots, slotsFromHours, applyScheduleChanges, futureProfileEntries,
       closeProfileDialog, moveAnchorToPosition, createFromProfile, PROFILE_STATES,
-      useInsightSlots, beginReschedule, openCompose, escapeDialog, draggableTile, trapDialogFocus };`,
+      useInsightSlots, beginReschedule, openCompose, escapeDialog, draggableTile, trapDialogFocus,
+      keepDialogFocus };`,
   ) as (...args: unknown[]) => SandboxApi;
   return { ...factory(...Object.values(merged)), host, state };
 }
@@ -239,9 +243,18 @@ test("only future planned entries are reschedulable", () => {
       entry({ draftId: "past", scheduledUtc: "2020-01-02T10:00:00.000Z" }),
       entry({ draftId: "done", state: "published", scheduledUtc: "2099-01-02T10:00:00.000Z" }),
       entry({ draftId: "untimed", scheduledUtc: null }),
+      // A running publish already uses its signed approval: reordering would
+      // only take effect on the next run.
+      entry({ draftId: "running", state: "publishing", scheduledUtc: "2099-01-02T10:00:00.000Z" }),
     ],
   };
   assert.deepEqual(box.futureProfileEntries().map((item) => item.draftId), ["future"]);
+
+  // The tile offers neither drag nor the ◷ reschedule button while publishing.
+  const publishing = box.profileCell(entry({ state: "publishing" }));
+  assert.doesNotMatch(publishing, /draggable="true"/u);
+  assert.doesNotMatch(publishing, /data-reschedule=/u);
+  assert.match(box.profileCell(entry()), /draggable="true"/u);
 });
 
 test("after a schedule change the open draft, the list and the operator projection reload", async () => {
@@ -460,6 +473,38 @@ test("Tab is trapped inside the modal dialog", () => {
   assert.equal(prevented, 2);
 });
 
+test("the focus pull yields to the approval sheet and the compose form", () => {
+  const focused: string[] = [];
+  const node = { querySelectorAll: () => [], contains: () => false };
+  const heading = { focus: () => { focused.push("heading"); } };
+  const documentStub = {
+    hidden: false,
+    addEventListener: () => {},
+    querySelector: (selector: string) => selector === ".profile-dialog" ? node : null,
+    querySelectorAll: () => [],
+  };
+  const box = sandbox({
+    document: documentStub,
+    $: (selector: string) => selector === "#reschedule-heading" ? heading : null,
+  });
+  box.state.profile.dialog = {
+    order: [], anchorId: "dr_1", slots: [], preview: [], manualTime: "", error: null, saving: false,
+  };
+  const target = { closest: () => null };
+  box.state.sheetOpen = true;
+  box.keepDialogFocus({ target });
+  assert.deepEqual(focused, [], "the approval sheet owns focus");
+  box.state.sheetOpen = false;
+  box.state.profile.compose = {
+    assetIds: [], format: "feed", time: "", accountId: "", error: null, creating: false,
+  };
+  box.keepDialogFocus({ target });
+  assert.deepEqual(focused, [], "the compose form owns focus");
+  box.state.profile.compose = null;
+  box.keepDialogFocus({ target });
+  assert.deepEqual(focused, ["heading"]);
+});
+
 test("the reschedule button is a sibling of the tile, never inside role=button", () => {
   const box = sandbox();
   const html = box.profileCell(entry());
@@ -481,6 +526,10 @@ test("opening compose closes the dialog and releases the focus trap", () => {
   box.state.profile.dialog = {
     order: ["dr_1"], anchorId: "dr_1", slots: [], preview: [], manualTime: "", error: null, saving: false,
   };
+  assert.equal(box.trapDialogFocus({ key: "Tab", shiftKey: false, preventDefault: () => {} }), false);
+  // The approval sheet is a dialog of its own: Tab must not be trapped twice.
+  box.state.profile.compose = null;
+  box.state.sheetOpen = true;
   assert.equal(box.trapDialogFocus({ key: "Tab", shiftKey: false, preventDefault: () => {} }), false);
 });
 

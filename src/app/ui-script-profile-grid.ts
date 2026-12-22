@@ -67,7 +67,7 @@ export const PROFILE_GRID = `
   /** Keep Tab inside the modal dialog; returns true when it handled the key. */
   function trapDialogFocus(event) {
     // While another form is open the dialog is no longer the topmost element.
-    if (!state.profile.dialog || state.profile.compose || event.key !== "Tab") return false;
+    if (!state.profile.dialog || state.profile.compose || state.sheetOpen || event.key !== "Tab") return false;
     const items = dialogFocusables();
     if (!items.length) return false;
     const first = items[0];
@@ -81,7 +81,9 @@ export const PROFILE_GRID = `
     const node = dialogNode();
     if (!state.profile.dialog || !node || !event.target) return;
     if (node.contains(event.target)) return;
-    // Focus in the parallel compose form (or any other overlay) is legitimate.
+    // Focus in a parallel overlay - the compose form or the approval sheet -
+    // is legitimate; the dialog is not topmost while one of them is open.
+    if (state.profile.compose || state.sheetOpen) return;
     if (event.target.closest && event.target.closest(".profile-compose")) return;
     const heading = $("#reschedule-heading");
     if (heading) heading.focus();

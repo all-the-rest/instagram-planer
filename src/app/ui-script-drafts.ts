@@ -418,4 +418,19 @@ export const DRAFTS = `
     if (el.id === "nd-caption") newDraft.caption = el.value;
     else if (el.id === "nd-extra") newDraft.extra = el.value;
   });
+
+  /** Editor and gallery swap places; the profile preview hides with the hero. */
+  function showDraftEditor() {
+    $("#hero").classList.add("hidden");
+    hideProfileSection();
+    $("#gallery-section").classList.add("hidden-way");
+    $("#draft-editor").classList.remove("hidden");
+  }
+
+  /** Back to the gallery: the profile preview returns with its section. */
+  function hideDraftEditor() {
+    $("#draft-editor").classList.add("hidden");
+    $("#gallery-section").classList.remove("hidden-way");
+    showProfileSection();
+  }
 `;

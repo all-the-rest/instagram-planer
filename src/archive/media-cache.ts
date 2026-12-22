@@ -24,6 +24,8 @@ const FETCH_TIMEOUT_MS = 15_000;
 const FAILURE_TTL_MS = 60_000;
 const FAILURES_MAX = 1000;
 const CACHE_FILE = /^[0-9]{1,64}\.bin$/u;
+/** Half-written files from an aborted fetch: `<id>.bin.<uuid>.tmp`. */
+const CACHE_TEMP_FILE = /^[0-9]{1,64}\.bin\.[0-9a-f-]+\.tmp$/u;
 
 const failures = new Map<string, number>();
 
@@ -157,7 +159,9 @@ function evictOldest(directory: string, keepPath: string, maxTotalBytes: number)
   try {
     const entries: { full: string; size: number; mtime: number }[] = [];
     for (const name of readdirSync(directory)) {
-      if (!CACHE_FILE.test(name)) continue;
+      // Aborted writes leave `.tmp` files behind; they are evicted like any
+      // other cache entry instead of staying forever.
+      if (!CACHE_FILE.test(name) && !CACHE_TEMP_FILE.test(name)) continue;
       const full = join(directory, name);
       try {
         const info = statSync(full);

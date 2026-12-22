@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -145,6 +145,27 @@ test("the cache directory stays bounded: oldest files are evicted, the new file 
     const files = readdirSync(join(f.config.dataDir, MEDIA_CACHE_DIR));
     assert.ok(files.includes(OTHER_ID + ".bin"));
     assert.equal(files.includes(MEDIA_ID + ".bin"), false);
+  } finally {
+    f.close();
+  }
+});
+
+test("aborted temporary files are evicted together with the cache", async () => {
+  resetMediaCacheFailures();
+  const f = fixture();
+  try {
+    const directory = join(f.config.dataDir, MEDIA_CACHE_DIR);
+    mkdirSync(directory, { recursive: true });
+    // A crash between write and rename leaves the half-written file behind.
+    const temporary = join(directory, MEDIA_ID + ".bin.00000000-0000-4000-8000-000000000000.tmp");
+    writeFileSync(temporary, "partial");
+    const cached = await cachedMedia(
+      { config: f.config, graph: f.graph, fetchFn: f.fetchFn, maxTotalBytes: 1 },
+      MEDIA_ID,
+    );
+    assert.ok(cached !== null);
+    assert.equal(existsSync(temporary), false);
+    assert.ok(existsSync(join(directory, MEDIA_ID + ".bin")));
   } finally {
     f.close();
   }

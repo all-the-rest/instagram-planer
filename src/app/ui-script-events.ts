@@ -96,9 +96,7 @@ export const EVENTS = `
     state.zoom = 100;
     state.fitFor = null;
     if (state.view !== "drafts") switchView("drafts");
-    $("#hero").classList.add("hidden"); hideProfileSection();
-    $("#gallery-section").classList.add("hidden-way");
-    $("#draft-editor").classList.remove("hidden");
+    showDraftEditor();
     await loadOperator();
     renderGallery();
     renderEditor();
@@ -114,8 +112,7 @@ export const EVENTS = `
     state.reviewMode = "";
     state.sheetOpen = false;
     $("#approval-sheet").classList.add("hidden");
-    $("#draft-editor").classList.add("hidden");
-    $("#gallery-section").classList.remove("hidden-way"); showProfileSection();
+    hideDraftEditor();
     renderGallery();
     renderActionBar();
     renderAccountChip();

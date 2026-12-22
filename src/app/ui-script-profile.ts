@@ -24,7 +24,9 @@ export const PROFILE = SLOTS + `
     manual_finish: { symbol: "✎", text: "manuell fertigstellen", tone: "attention" },
     stopped: { symbol: "■", text: "gestoppt", tone: "muted" },
   };
-  const PROFILE_FUTURE_STATES = ["planned", "scheduled", "publishing"];
+  // A running publish already uses its signed approval: reordering it would
+  // only take effect on the next run, so it is not reschedulable.
+  const PROFILE_RESCHEDULABLE_STATES = ["planned", "scheduled"];
 
   function profileAccounts() { return state.operator && !state.operatorError ? state.operator.accounts : []; }
   function hideProfileSection() { const node = $("#profile-section"); if (node) node.classList.add("hidden"); }
@@ -51,7 +53,7 @@ export const PROFILE = SLOTS + `
    * is a future, timed draft in a state the reschedule dialog understands.
    */
   function reschedulable(entry) {
-    return !!(entry.draftId && PROFILE_FUTURE_STATES.includes(entry.state)
+    return !!(entry.draftId && PROFILE_RESCHEDULABLE_STATES.includes(entry.state)
       && entry.scheduledUtc && new Date(entry.scheduledUtc).getTime() > Date.now());
   }
 
