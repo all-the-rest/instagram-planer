@@ -1,21 +1,22 @@
-# Deploy only: release.yml builds the image and pushes it to GHCR; the
-# deploy-agent on the host pulls the compose file from the host-side mirror
-# and runs `docker compose up -d --wait`. No SSH key, no long-lived secret.
-# Known limit: a push-triggered run races release.yml, so it may roll out
-# the compose change before the matching image exists; use workflow_dispatch
-# with an explicit image_tag for a deterministic rollout.
+# Deploy only: image.yml builds and publishes the image to GHCR after green
+# CI on the exact commit, auto-deploy.yml dispatches this workflow with that
+# exact `sha-<commit>` tag, and the deploy-agent on the host pulls the compose
+# file from the host-side mirror and runs `docker compose up -d --wait`.
+# No SSH key, no long-lived secret.
+# Mandatory serial order: GREEN CI -> IMAGE BUILD/PUBLISH -> DEPLOY exact tag.
+# There is deliberately no `push` trigger: a push-triggered deploy would race
+# CI and the image build and could roll out untested code or a missing image.
+# `workflow_dispatch` with an explicit `image_tag` is for deliberate manual
+# rollouts and rollbacks to an already published tag.
 name: Deploy
 
 on:
-  push:
-    branches: [main]
-    paths: ['ops/docker/compose.deploy.yaml', '.github/workflows/deploy.yml']
   workflow_dispatch:
     inputs:
       image_tag:
-        description: 'Image tag to deploy (empty = latest)'
-        required: false
-        default: ''
+        description: 'Published image tag to deploy (required, e.g. sha-<full commit>)'
+        required: true
+        type: string
 
 permissions:
   id-token: write    # OIDC token from GitHub
@@ -30,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Stay silent until the deploy-agent is reachable; the API only accepts main.
-    if: vars.DEPLOY_URL != '' && github.ref == 'refs/heads/main'
+    if: github.repository == 'all-the-rest/instagram-planer' && vars.DEPLOY_URL != '' && github.ref == 'refs/heads/main'
     env:
       DEPLOY_URL: ${{ vars.DEPLOY_URL }}
     steps:
@@ -45,9 +46,21 @@ jobs:
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
+          # Docker tag grammar: alphanumeric start, [a-zA-Z0-9_.-] only,
+          # at most 128 chars. The negated glob also rejects newlines (YAML
+          # injection); an explicit tag is mandatory, never an implicit latest.
+          case "$IMAGE_TAG" in
+            ''|*[!a-zA-Z0-9_.-]*|[!a-zA-Z0-9]*)
+              echo "::error::invalid image_tag (1-128 chars, alphanumeric start, [a-zA-Z0-9_.-] only)"
+              exit 1
+              ;;
+          esac
+          if [ "${#IMAGE_TAG}" -gt 128 ]; then
+            echo "::error::image_tag exceeds 128 characters"
+            exit 1
+          fi
           jq -n --arg stack all-the-rest_instagram-planer --arg tag "$IMAGE_TAG" \
-            '{stack: $stack} + (if $tag == "" then {} else {image_tag: $tag} end)' \
-            > body.json
+            '{stack: $stack, image_tag: $tag}' > body.json
           # A deploy can take minutes (image pull + up --wait): generous
           # timeout, deliberately NO --retry - an aborted request may have
           # run server-side and a retry would deploy twice. The response body

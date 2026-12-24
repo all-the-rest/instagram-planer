@@ -106,6 +106,8 @@ stay inside the image.
 | --- | --- |
 | `Dockerfile`, `.dockerignore` | Multi-stage image: Node 24, non-root `igplan` (uid/gid 10001), `/api/health` healthcheck, no compile step (Node runs the TypeScript sources directly). Builds from the repo alone - no `.env` or host files. |
 | `.github/workflows/image.yml` | Builds the image after a green CI run on `main` (the `latest` channel), for `v*` tags and manual dispatch; pushes to GHCR. |
+| `.github/workflows/auto-deploy.yml` | Waits for a successful CI-gated `Image` run on `main` and dispatches `deploy.yml` with its exact `sha-<full commit>` tag. |
+| `.github/workflows/deploy.yml` | Manual/GitHub-Actions entry point for the deploy-agent: requires an explicit `image_tag` and sends it in the OIDC POST. |
 | `ops/docker/docker-compose.yml` | Host networking, data and token-key mounts, read-only root filesystem, fixed user; pulls `ghcr.io/all-the-rest/instagram-planer:${IGPLAN_IMAGE_TAG:-latest}`. |
 | `ops/docker/.env.docker.example` | Template for `ops/docker/.env` (fill in on the host, never commit). |
 | `ops/systemd/igplan-scheduler-docker.service` / `.timer` | Systemd trigger for `run-due` inside the container. |
@@ -117,26 +119,58 @@ pushes to `ghcr.io/all-the-rest/instagram-planer` with `contents: read` +
 push, and no secret enters the build. It never runs for pull requests, and
 `latest` is produced only through the `workflow_run` gate: when the `CI`
 workflow finished successfully for a push on `main`, the image job checks out
-that exact commit. A red commit therefore never moves `latest` - and Watchtower
-deploys `latest` automatically, while migrations run on container start. `v*`
-tags and manual dispatches build directly: they are deliberate operator actions
-and produce immutable tags, so they cannot move `latest` either. Runs are
-serialized per ref (`cancel-in-progress: false`): an in-progress push is never
-cancelled (no half-pushed tag set), and the last run leaves `latest` on the
-newest commit.
+that exact commit. A red commit therefore never moves `latest` - migrations run
+on container start. `v*` tags and manual dispatches build directly: they are
+deliberate operator actions and produce immutable tags, so they cannot move
+`latest` either. Runs are serialized per ref (`cancel-in-progress: false`): an
+in-progress push is never cancelled (no half-pushed tag set), and the last run
+leaves `latest` on the newest commit.
 
 | Image tag | Created | Use |
 | --- | --- | --- |
-| `latest` | green CI on `main` | default; Watchtower follows it |
-| `sha-<full commit>` | every build | exact pin/rollback |
+| `sha-<full commit>` | every build | deployment tag of the auto-deploy chain (propagated via Image `run-name` -> `display_title`); exact pin/rollback |
+| `latest` | green CI on `main` | default for the manual host compose; Watchtower follows it |
 | `X.Y.Z`, `vX.Y.Z` | git tag `vX.Y.Z` | releases |
+
+**Mandatory serial rollout (#117).** The chain is strictly
+`CI` green -> `image.yml` publishes `sha-<full commit>` ->
+`auto-deploy.yml` -> `deploy.yml` with that exact tag:
+
+1. `ci.yml` (`CI`) runs `pnpm check` and the agent-rule budget on a push to
+   `main`.
+2. `image.yml` (`Image`) triggers on `workflow_run` of `CI` and runs only for
+   `event == 'push'`, `head_branch == 'main'` and `conclusion == 'success'`,
+   checking out `workflow_run.head_sha`. It aborts before publishing if `main`
+   moved on in the meantime, then pushes `sha-<full commit>` (and `latest` for
+   that CI-gated run). Its `run-name` is `images:sha-<full commit>` so the
+   exact built commit survives the second `workflow_run` hop.
+3. `auto-deploy.yml` triggers on `workflow_run` of `Image` and runs only for a
+   successful CI-gated `main` build (`workflow_run.event == 'workflow_run'` in
+   `Image`, so `v*` tag builds and manual `Image` dispatches never auto-deploy).
+   It reads `display_title` (the Image run's `run-name`), validates the exact
+   `images:sha-<40 hex>` form, strips the `images:` and `sha-` prefixes to get
+   the commit, checks via the GitHub API that `main` still points at that exact
+   commit (skips with a notice if `main` advanced in the meantime) and
+   dispatches `deploy.yml` with `-f image_tag=sha-<full commit>`. The second
+   hop's `head_sha` is main's tip at run creation and is never used as a tag.
+4. `deploy.yml` (`Deploy`) has **no `push` trigger**: it accepts only
+   `workflow_dispatch` with a **required** `image_tag`, validates it against
+   the Docker tag grammar and always sends
+   `{"stack":"all-the-rest_instagram-planer","image_tag":"..."}` via OIDC to
+   the deploy-agent, which pins `DEPLOY_IMAGE_TAG` for the rollout.
+
+No push-triggered deploy can roll out untested code or a missing image: the
+exact tag is published before any deploy request is made. Manual
+`workflow_dispatch` of `Deploy` with an explicit `image_tag` remains for
+deliberate rollouts and rollbacks to an already published tag.
 
 `IGPLAN_IMAGE_TAG` in `.env` selects the tag (`latest` by default) for the
 manual host compose. The deployed stack under
 `/opt/stacks/all-the-rest_instagram-planer` does not
-use it: the deploy-agent always injects `DEPLOY_IMAGE_TAG` (the explicit
-`image_tag` of a `workflow_dispatch`, else `latest`) and
-`ops/docker/compose.deploy.yaml` references exactly that variable.
+use it: the deploy-agent always injects `DEPLOY_IMAGE_TAG` from the request's
+`image_tag` (mandatory - normally the exact `sha-<full commit>` of the CI-green
+build) and `ops/docker/compose.deploy.yaml` references exactly that variable,
+so the deployed stack is pinned to that sha and Watchtower does not move it.
 `docker compose pull && docker compose up -d` applies it (add
 `--force-recreate` if Compose keeps the old container); keep a backup before
 every upgrade, since migrations run on start.
@@ -163,7 +197,7 @@ every upgrade, since migrations run on start.
   last good `sha-...` or version tag, then `docker compose pull && docker
   compose up -d --force-recreate`. For the deploy-agent stack, dispatch the
   Deploy workflow with that tag as `image_tag` - the agent then pins
-  `DEPLOY_IMAGE_TAG` for the run (a later `latest` deploy or Watchtower can
+  `DEPLOY_IMAGE_TAG` for the run (a later dispatch with `image_tag: latest` can
   move it again). Pin it until the next deliberate upgrade. For a digest instead of a tag,
   replace the `image:` line temporarily with
   `ghcr.io/all-the-rest/instagram-planer@sha256:<digest>` (see

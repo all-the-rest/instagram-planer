@@ -1,4 +1,8 @@
 name: Image
+# The run name carries the exact commit published as `sha-<commit>`. The
+# second-hop auto-deploy.yml reads it from display_title: in a workflow_run,
+# head_sha is main's tip at run creation, not necessarily the CI-tested commit.
+run-name: images:sha-${{ github.event.workflow_run.head_sha || github.sha }}
 
 # Builds the container image from the root Dockerfile and publishes it to
 # GHCR (#104). `latest` is produced only after CI finished green on main - it
@@ -52,6 +56,20 @@ jobs:
         with:
           # Always the exact commit that is tagged below, never a branch tip.
           ref: ${{ env.BUILD_SHA }}
+
+      - name: Verify BUILD_SHA is still main before publishing
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A run triggered by CI for commit X can finish after main moved to
+          # Y. Never publish `latest` (or trigger auto-deploy) for a stale
+          # commit: abort here, before any push to GHCR.
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$main_sha" != "$BUILD_SHA" ]; then
+            echo "::error::refusing to publish sha-$BUILD_SHA / latest: main is now $main_sha"
+            exit 1
+          fi
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 

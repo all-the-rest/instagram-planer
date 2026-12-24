@@ -1,0 +1,69 @@
+# Mandatory serial order: GREEN CI -> IMAGE BUILD/PUBLISH -> DEPLOY exact tag.
+# This workflow is the last link: it waits for image.yml to complete
+# successfully on a CI-gated main push, then dispatches deploy.yml with the
+# exact `sha-<commit>` tag that image.yml published. The tag comes from the
+# Image run's `run-name` (`images:sha-<commit>`, delivered as display_title),
+# never from the second-hop head_sha, which is main's tip at run creation.
+# No push-triggered deploy can race CI or the image build. Tag builds and
+# manual image.yml dispatches never auto-deploy (`workflow_run.event ==
+# 'workflow_run'` gate below).
+name: Auto Deploy
+
+on:
+  workflow_run:
+    workflows: ["Image"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write   # dispatch deploy.yml
+  contents: read   # read main's current commit
+
+concurrency:
+  group: deploy-instagram-planer-production
+  cancel-in-progress: false
+
+jobs:
+  auto-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only a successful CI-gated Image run on main (never a v* tag build,
+    # manual image dispatch, failed build, or fork PR).
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'workflow_run' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.repository == 'all-the-rest/instagram-planer'
+    steps:
+      - name: Dispatch Deploy with the exact published tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPLAY_TITLE: ${{ github.event.workflow_run.display_title }}
+        run: |
+          # image.yml sets run-name to `images:sha-<BUILD_SHA>`. Strip the
+          # `images:` and `sha-` prefixes to recover the published commit.
+          case "$DISPLAY_TITLE" in
+            images:sha-*) ;;
+            *) printf '::error::unexpected Image run name: %q\n' "$DISPLAY_TITLE"; exit 1 ;;
+          esac
+          sha="${DISPLAY_TITLE#images:}"
+          sha="${sha#sha-}"
+          case "$sha" in
+            ''|*[!0-9a-f]*)
+              echo "::error::invalid 40-hex commit sha in Image run name"
+              exit 1
+              ;;
+          esac
+          if [ "${#sha}" -ne 40 ]; then
+            echo "::error::expected a 40-hex commit sha in Image run name"
+            exit 1
+          fi
+          TAG="sha-$sha"
+          # main may have advanced while the image was building: a stale tag
+          # must not roll out an older commit over a newer one.
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [ "$main_sha" != "$sha" ]; then
+            echo "::notice::skipping deploy of $TAG: main is now $main_sha"
+            exit 0
+          fi
+          gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main -f image_tag="$TAG"
