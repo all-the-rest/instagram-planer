@@ -8,12 +8,19 @@ import { McpGuard, normalizeSourceAddress } from "./guard.ts";
 import { findTool, toolsForCapabilities, type McpTool } from "./tools.ts";
 
 /**
- * MCP Streamable HTTP endpoint (#54).
+ * MCP Streamable HTTP endpoint (#54, #66, #120).
  *
  * This is a transport adapter, not a second permission system: every tool call
- * is forwarded to the existing Agent API with the same bearer capability token,
- * so the route checks stay the source of truth. No approval, publish, settings
- * or source-expansion tool exists here.
+ * is forwarded to the existing Agent API with the same capability token, so the
+ * route checks stay the source of truth. No approval, publish, settings or
+ * source-expansion tool exists here.
+ *
+ * Two credential forms resolve through the same `McpGuard` and token store:
+ * `Authorization: Bearer <token>` (takes precedence whenever the header is
+ * present) and `?access=<secret>` on the POST URL for `agent connect` capability
+ * URLs (#120). Both are secrets; the audit trail records only the non-secret
+ * token row id, never the presented value. A browser cookie or UI session
+ * header never authenticates MCP.
  *
  * Stateless-friendly: one POST endpoint, no server-initiated stream, no state
  * beyond the request. `Mcp-Session-Id` is accepted but not required or echoed.
@@ -101,11 +108,24 @@ function toolError(id: JsonRpcId, text: string): Record<string, unknown> {
   return rpcResult(id, { content: [{ type: "text", text }], isError: true });
 }
 
-function bearerOf(req: IncomingMessage): string {
+/**
+ * Resolve the presented credential. `Authorization` takes precedence: any
+ * Authorization header suppresses `?access`, so an invalid Bearer never falls
+ * back to a valid URL secret. Only when the header is absent is `access` read
+ * from the request URL query.
+ */
+function credentialOf(req: IncomingMessage): string {
   const authorization = req.headers.authorization;
-  return typeof authorization === "string" && authorization.startsWith("Bearer ")
-    ? authorization.slice("Bearer ".length)
-    : "";
+  if (authorization !== undefined) {
+    return typeof authorization === "string" && authorization.startsWith("Bearer ")
+      ? authorization.slice("Bearer ".length)
+      : "";
+  }
+  try {
+    return new URL(req.url ?? "/", "http://localhost").searchParams.get("access") ?? "";
+  } catch {
+    return "";
+  }
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -254,8 +274,9 @@ export async function handleMcpRequest(req: IncomingMessage, res: ServerResponse
     sendRateLimited(res, sourceDecision.retryAfterSeconds);
     return;
   }
-  // Bearer only: a browser cookie (or x-session-token) never authenticates MCP.
-  const bearer = bearerOf(req);
+  // Bearer header or capability URL `?access`: a browser cookie (or
+  // x-session-token) never authenticates MCP.
+  const bearer = credentialOf(req);
   const entry = resolveAgentToken(ctx.agentTokens, ctx.agentTokenStore, bearer);
   if (entry === null) {
     guard.recordFailure(source);

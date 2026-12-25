@@ -3,12 +3,16 @@ import { AppError, ERROR_CODES } from "../core/errors.ts";
 import type { Database } from "../store/db.ts";
 
 /**
- * Agent/MCP bearer tokens (#66).
+ * Agent/MCP capability tokens (#66, #120).
  *
- * Two sources exist side by side:
- * - persistent tokens in SQLite (`agent_tokens`, migration V10), managed with
- *   `igplan agent token …`; only the SHA-256 hash is stored, the plaintext is
- *   returned once at creation/rotation;
+ * Three sources exist side by side:
+ * - persistent bearer tokens in SQLite (`agent_tokens`, `kind='bearer'`,
+ *   migration V10), managed with `igplan agent token …`; only the SHA-256 hash
+ *   is stored, the plaintext is returned once at creation/rotation;
+ * - capability URLs (`kind='url'`, migration V12, see `url-links.ts`): the
+ *   `agurl_…` secret is derived from the row id via a local HMAC key, so it can
+ *   be copied repeatedly from `igplan agent connect list|show` while only its
+ *   hash is stored;
  * - the existing environment tokens (`IGPLAN_AGENT_TOKEN[S]`), kept for
  *   backwards compatibility and for ephemeral deployments.
  *
@@ -19,7 +23,7 @@ import type { Database } from "../store/db.ts";
 /** Capabilities an agent token can carry (the Agent API's capability names). */
 export const AGENT_CAPABILITIES = [
   "draft:read", "draft:propose", "comment:write", "suggest:write",
-  "archive:read", "archive:propose", "archive:sync",
+  "archive:read", "archive:propose", "archive:sync", "asset:upload",
 ] as const;
 
 export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
@@ -84,6 +88,8 @@ export interface AgentTokenRecord {
   expiresAt: string | null;
   lastUsedAt: string | null;
   revokedAt: string | null;
+  /** `bearer` = agent token, `url` = `agent connect` capability URL (#120). */
+  kind: "bearer" | "url";
 }
 
 /** Result of resolving a presented bearer token. */
@@ -102,6 +108,11 @@ export function hashAgentToken(token: string): string {
 /** Cryptographically random opaque secret, 32 bytes of entropy. */
 export function generateAgentToken(): string {
   return `${AGENT_TOKEN_PREFIX}${randomBytes(TOKEN_RANDOM_BYTES).toString("base64url")}`;
+}
+
+/** Non-secret row id shared by bearer tokens and capability URLs. */
+export function generateAgentTokenId(): string {
+  return `${AGENT_TOKEN_ID_PREFIX}${randomBytes(ID_RANDOM_BYTES).toString("hex")}`;
 }
 
 /**
@@ -124,7 +135,41 @@ function parseCapabilities(raw: unknown): string[] {
   }
 }
 
-function mapRow(row: Record<string, unknown>): AgentTokenRecord {
+/** Shared validation for both bearer tokens and capability URLs (#120). */
+export function validateAgentTokenName(raw: string): string {
+  const name = raw.trim();
+  if (name === "") throw new AppError(ERROR_CODES.usage, "agent token name must not be empty");
+  return name;
+}
+
+export function validateAgentCapabilities(capabilities: readonly string[]): string[] {
+  const unique = [...new Set(capabilities)];
+  if (unique.length === 0) {
+    throw new AppError(ERROR_CODES.usage, "agent token needs at least one capability");
+  }
+  for (const capability of unique) {
+    if (!(AGENT_CAPABILITIES as readonly string[]).includes(capability)) {
+      throw new AppError(ERROR_CODES.usage, `unknown agent capability: ${capability}`);
+    }
+  }
+  return unique;
+}
+
+export function expiryFromDays(days: number | undefined, now: Date): string | null {
+  if (days === undefined) return null;
+  if (!Number.isSafeInteger(days) || days <= 0) {
+    throw new AppError(ERROR_CODES.usage, "--expires-in-days must be a positive integer");
+  }
+  const target = now.getTime() + days * 86_400_000;
+  // ECMAScript Date range is +/- 8.64e15 ms around the epoch; outside it
+  // toISOString throws a RangeError that would surface as "internal".
+  if (!Number.isSafeInteger(target) || Math.abs(target) > 8.64e15) {
+    throw new AppError(ERROR_CODES.usage, "--expires-in-days is outside the supported date range");
+  }
+  return new Date(target).toISOString();
+}
+
+export function mapAgentTokenRecord(row: Record<string, unknown>): AgentTokenRecord {
   return {
     id: String(row["id"]),
     name: String(row["name"]),
@@ -133,6 +178,7 @@ function mapRow(row: Record<string, unknown>): AgentTokenRecord {
     expiresAt: row["expires_at"] === null ? null : String(row["expires_at"]),
     lastUsedAt: row["last_used_at"] === null ? null : String(row["last_used_at"]),
     revokedAt: row["revoked_at"] === null ? null : String(row["revoked_at"]),
+    kind: row["kind"] === "url" ? "url" : "bearer",
   };
 }
 
@@ -155,24 +201,15 @@ export class AgentTokenStore {
     record: AgentTokenRecord;
     token: string;
   } {
-    const name = input.name.trim();
-    if (name === "") throw new AppError(ERROR_CODES.usage, "agent token name must not be empty");
-    const capabilities = [...new Set(input.capabilities)];
-    if (capabilities.length === 0) {
-      throw new AppError(ERROR_CODES.usage, "agent token needs at least one capability");
-    }
-    for (const capability of capabilities) {
-      if (!(AGENT_CAPABILITIES as readonly string[]).includes(capability)) {
-        throw new AppError(ERROR_CODES.usage, `unknown agent capability: ${capability}`);
-      }
-    }
+    const name = validateAgentTokenName(input.name);
+    const capabilities = validateAgentCapabilities(input.capabilities);
     const expiresAt = this.expiryFromDays(input.expiresInDays);
     const token = generateAgentToken();
-    const id = `${AGENT_TOKEN_ID_PREFIX}${randomBytes(ID_RANDOM_BYTES).toString("hex")}`;
+    const id = generateAgentTokenId();
     const createdAt = this.now().toISOString();
     this.db
       .prepare(
-        "INSERT INTO agent_tokens (id, token_hash, name, capabilities_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO agent_tokens (id, token_hash, name, capabilities_json, created_at, expires_at, kind) VALUES (?, ?, ?, ?, ?, ?, 'bearer')",
       )
       .run(id, hashAgentToken(token), name, JSON.stringify(capabilities), createdAt, expiresAt);
     const record = this.get(id);
@@ -194,7 +231,7 @@ export class AgentTokenStore {
       .get(computed) as Record<string, unknown> | undefined;
     if (row === undefined) return null;
     if (!constantTimeHashEqual(String(row["token_hash"]), computed)) return null;
-    const record = mapRow(row);
+    const record = mapAgentTokenRecord(row);
     if (record.revokedAt !== null) return null;
     if (record.expiresAt !== null && this.now().getTime() >= Date.parse(record.expiresAt)) return null;
     this.touch(record.id);
@@ -205,15 +242,15 @@ export class AgentTokenStore {
     const row = this.db.prepare("SELECT * FROM agent_tokens WHERE id = ?").get(id) as
       | Record<string, unknown>
       | undefined;
-    return row === undefined ? null : mapRow(row);
+    return row === undefined ? null : mapAgentTokenRecord(row);
   }
 
-  /** Newest first; never includes the hash or the secret. */
+  /** Newest first; bearer tokens only (URL links live under `agent connect`). */
   list(): AgentTokenRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM agent_tokens ORDER BY created_at DESC, id DESC")
+      .prepare("SELECT * FROM agent_tokens WHERE kind = 'bearer' ORDER BY created_at DESC, id DESC")
       .all() as Record<string, unknown>[];
-    return rows.map(mapRow);
+    return rows.map(mapAgentTokenRecord);
   }
 
   /**
@@ -227,6 +264,11 @@ export class AgentTokenStore {
   rotate(id: string): { record: AgentTokenRecord; token: string } | null {
     const existing = this.get(id);
     if (existing === null) return null;
+    if (existing.kind === "url") {
+      // URL secrets are derived from the row id; rotating the hash would
+      // detach the row from its link and leave a meaningless bearer token.
+      throw new AppError(ERROR_CODES.conflict, "capability URL links cannot be rotated; revoke and create a new link");
+    }
     if (existing.revokedAt !== null) {
       throw new AppError(ERROR_CODES.conflict, "agent token is revoked and cannot be rotated");
     }
@@ -250,17 +292,7 @@ export class AgentTokenStore {
   }
 
   private expiryFromDays(days: number | undefined): string | null {
-    if (days === undefined) return null;
-    if (!Number.isSafeInteger(days) || days <= 0) {
-      throw new AppError(ERROR_CODES.usage, "--expires-in-days must be a positive integer");
-    }
-    const target = this.now().getTime() + days * 86_400_000;
-    // ECMAScript Date range is +/- 8.64e15 ms around the epoch; outside it
-    // toISOString throws a RangeError that would surface as "internal".
-    if (!Number.isSafeInteger(target) || Math.abs(target) > 8.64e15) {
-      throw new AppError(ERROR_CODES.usage, "--expires-in-days is outside the supported date range");
-    }
-    return new Date(target).toISOString();
+    return expiryFromDays(days, this.now());
   }
 
   /** One write per token per minute; the map is bounded like the MCP guard. */

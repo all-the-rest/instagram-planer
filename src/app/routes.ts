@@ -187,9 +187,12 @@ function parseCookies(header: string | undefined): Record<string, string> {
  */
 function authenticate(ctx: RequestContext, route: Route): ActorKind {
   const authorization = ctx.req.headers["authorization"];
+  // A Bearer header always wins and suppresses ?access (no fallback). The
+  // query credential is the random capability URL issued by `agent connect`;
+  // it goes through the exact same capability resolution as a bearer token.
   const bearer = typeof authorization === "string" && authorization.startsWith("Bearer ")
     ? authorization.slice("Bearer ".length)
-    : "";
+    : (authorization === undefined ? ctx.url.searchParams.get("access") ?? "" : "");
   if (bearer) {
     const entry = resolveAgentToken(ctx.api.agentTokens, ctx.api.agentTokenStore, bearer);
     if (entry === null) throw new AppError(ERROR_CODES.unauthorized, "unknown agent token");
@@ -711,12 +714,13 @@ const routes: Route[] = [
 
   // ------------------------------------------------------------ asset upload
   {
-    // Human-only: moving bytes from another device into the archive is an
-    // operator action, not an agent capability. The ingest pipeline still
-    // decides red/yellow/green; this route only receives and validates.
+    // An agent with `asset:upload` may add an image to the archive, but never
+    // approve or publish it. The ingest pipeline still decides red/yellow/green
+    // and the response carries only opaque ids and generic policy codes.
     method: "POST",
     pattern: /^\/api\/v1\/assets\/upload$/,
     minRole: "editor",
+    agent: ["asset:upload"],
     handler: async ({ req, res, url, api }) => {
       if (!api.upload) {
         throw new AppError(ERROR_CODES.unavailable, "upload is not configured");
@@ -1194,22 +1198,26 @@ function auditRequest(
   const authorization = ctx.req.headers["authorization"];
   const bearer = typeof authorization === "string" && authorization.startsWith("Bearer ")
     && authorization.slice("Bearer ".length).trim() !== "";
+  const access = url.searchParams.get("access");
+  const hasAccess = access !== null && access !== "";
+  const agentAttempt = bearer || hasAccess;
   const agentId = ctx.agentId;
   const isAgent = agentId !== null;
-  // Never claim a human identity for a request that carried a bearer token,
-  // and never call a proxied anonymous request the local operator.
+  // Never claim a human identity for a request that carried an agent credential
+  // (Bearer header or ?access capability URL), and never call a proxied
+  // anonymous request the local operator.
   const actorSubject = isAgent
     ? `agent:${agentId.slice(0, 12)}`
-    : bearer ? "agent:unknown"
+    : agentAttempt ? "agent:unknown"
     : api.access.trustedProxy && api.access.identity === null ? "anonymous"
     : (api.access.identity ?? "local");
   const actorRole = isAgent
     ? (ctx.agentCapabilities?.join("+") || "agent")
-    : bearer ? "unknown" : (api.access.role ?? "none");
+    : agentAttempt ? "unknown" : (api.access.role ?? "none");
   const { targetKind, targetId } = auditTarget(url.pathname);
   try {
     api.repo.appendAuditEvent({
-      actorKind: isAgent || bearer ? "agent" : "human",
+      actorKind: isAgent || agentAttempt ? "agent" : "human",
       actorSubject,
       actorRole,
       action: `${method} ${url.pathname}`,

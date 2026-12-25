@@ -72,10 +72,13 @@ export function upload(
   call: World["call"],
   name: string | null,
   body: Uint8Array,
-  options: { contentType?: string; token?: string | null; bearer?: string; idempotencyKey?: string } = {},
+  options: { contentType?: string; token?: string | null; bearer?: string; access?: string; idempotencyKey?: string } = {},
 ): Promise<Response> {
-  const query = name === null ? "" : `?name=${encodeURIComponent(name)}`;
-  const token = options.bearer === undefined ? options.token : null;
+  const params = new URLSearchParams();
+  if (name !== null) params.set("name", name);
+  if (options.access !== undefined) params.set("access", options.access);
+  const query = params.size > 0 ? `?${params.toString()}` : "";
+  const token = options.bearer === undefined && options.access === undefined ? options.token : null;
   return call(`/api/v1/assets/upload${query}`, {
     method: "POST",
     headers: {
