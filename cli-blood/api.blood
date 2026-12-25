@@ -1,0 +1,191 @@
+namespace igplan.blood.cli
+
+fn http_marker() -> str { "\n__IGPLAN_HTTP__:" }
+
+pub struct HttpResponse {
+    pub status: u64,
+    pub body: str,
+}
+
+@derive(std.Eq, std.Show)
+pub enum ApiError {
+    BadResponse { detail: str },
+    Transport { detail: str },
+    Http { status: u64, code: str, message: str },
+}
+
+@derive(std.Eq)
+pub struct ProposalInfo {
+    pub id: str,
+    pub status: str,
+}
+
+@derive(std.Eq)
+pub struct DraftRow {
+    pub id: str,
+    pub format: str,
+    pub revision: u64,
+    pub caption: str,
+}
+
+@derive(std.Json)
+pub struct ProposalRequest {
+    pub format: str,
+    pub assetIds: Vec<str>,
+    pub caption: str,
+    @std.Json(omit_empty) pub accountId: Option<str>,
+    @std.Json(omit_empty) pub scheduleLocal: Option<str>,
+}
+
+/// Pure command builders: argv goes straight to exec, never through a shell.
+pub fn upload_command(url: str, file_path: str) -> std.sys.Command {
+    let cmd = curl_base()
+    std.sys.arg(mut cmd, "--request")
+    std.sys.arg(mut cmd, "POST")
+    std.sys.arg(mut cmd, "--header")
+    std.sys.arg(mut cmd, "content-type: image/jpeg")
+    std.sys.arg(mut cmd, "--data-binary")
+    std.sys.arg(mut cmd, "@$file_path")
+    std.sys.arg(mut cmd, url)
+    cmd
+}
+
+pub fn post_json_command(url: str, body: str) -> std.sys.Command {
+    let cmd = curl_base()
+    std.sys.arg(mut cmd, "--request")
+    std.sys.arg(mut cmd, "POST")
+    std.sys.arg(mut cmd, "--header")
+    std.sys.arg(mut cmd, "content-type: application/json")
+    std.sys.arg(mut cmd, "--data-binary")
+    std.sys.arg(mut cmd, body)
+    std.sys.arg(mut cmd, url)
+    cmd
+}
+
+pub fn get_command(url: str) -> std.sys.Command {
+    let cmd = curl_base()
+    std.sys.arg(mut cmd, "--request")
+    std.sys.arg(mut cmd, "GET")
+    std.sys.arg(mut cmd, url)
+    cmd
+}
+
+fn curl_base() -> std.sys.Command {
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "--silent")
+    std.sys.arg(mut cmd, "--show-error")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "30")
+    std.sys.arg(mut cmd, "--write-out")
+    let marker = http_marker()
+    marker.push("%{http_code}")
+    std.sys.arg(mut cmd, marker)
+    cmd
+}
+
+/// Split curl's captured stdout into body and status using the write-out marker.
+pub fn split_response(raw: str) -> HttpResponse fails { ApiError } {
+    let marker = http_marker()
+    let at = try { raw.find(marker)? } catch {
+        NotFound => fail .BadResponse { detail: "no HTTP status in curl output" }
+    }
+    let status_text = raw[at + marker.len()..].trim()
+    let status = try { std.num.parse_u64(status_text)? } catch {
+        std.Malformed => fail .BadResponse { detail: "invalid HTTP status" }
+        std.Overflow => fail .BadResponse { detail: "invalid HTTP status" }
+    }
+    HttpResponse { status, body: raw[0..at].clone() }
+}
+
+/// Extract `{ "error": { "code": ..., "message": ... } }` from an API response.
+pub fn parse_error(body: str, status: u64) -> ApiError {
+    let bytes = std.bytes.of_str(body)
+    let root = std.json.Cursor.new(bytes)
+    let code = try {
+        root.field("error")?.opt_str("code")? ?? "http_error"
+    } catch {
+        std.json.Bad => "http_error"
+    }
+    let message = try {
+        root.field("error")?.opt_str("message")? ?? body.trim().clone()
+    } catch {
+        std.json.Bad => body.trim().clone()
+    }
+    ApiError.Http { status, code, message }
+}
+
+pub fn parse_upload_asset_id(body: str) -> str fails { ApiError } {
+    let bytes = std.bytes.of_str(body)
+    let root = std.json.Cursor.new(bytes)
+    try {
+        root.field("assetId")?.as_str()?
+    } catch {
+        std.json.Bad => fail .BadResponse { detail: "upload response has no assetId" }
+    }
+}
+
+pub fn parse_proposal(body: str) -> ProposalInfo fails { ApiError } {
+    let bytes = std.bytes.of_str(body)
+    let root = std.json.Cursor.new(bytes)
+    let id = try {
+        root.field("id")?.as_str()?
+    } catch {
+        std.json.Bad => fail .BadResponse { detail: "proposal response has no id" }
+    }
+    let status = try {
+        root.field("status")?.as_str()?
+    } catch {
+        std.json.Bad => "pending"
+    }
+    ProposalInfo { id, status }
+}
+
+pub fn parse_drafts(body: str) -> Vec<DraftRow> fails { ApiError } {
+    let bytes = std.bytes.of_str(body)
+    let root = std.json.Cursor.new(bytes)
+    let iter = try {
+        root.field("drafts")?
+    } catch {
+        std.json.Bad => fail .BadResponse { detail: "drafts response has no drafts array" }
+    }
+    let rows: Vec<DraftRow> = []
+    loop {
+        let elem = try { iter.next_elem()? } catch {
+            std.json.Bad => fail .BadResponse { detail: "invalid drafts array" }
+        }
+        let .Some(item) = elem else { break }
+        let id = try { item.field("id")?.as_str()? } catch {
+            std.json.Bad => fail .BadResponse { detail: "draft has no id" }
+        }
+        let format = try { item.field("format")?.as_str()? } catch {
+            std.json.Bad => fail .BadResponse { detail: "draft has no format" }
+        }
+        let revision = try { item.field("revision")?.as_u64()? } catch {
+            std.json.Bad => fail .BadResponse { detail: "draft has no revision" }
+        }
+        let caption = try { item.field("caption")?.as_str()? } catch {
+            std.json.Bad => fail .BadResponse { detail: "draft has no caption" }
+        }
+        rows.push(DraftRow { id, format, revision, caption })
+    }
+    rows
+}
+
+/// Run a constructed curl command and return its HTTP response.
+pub fn run_curl(cmd: std.sys.Command, secret: str) -> HttpResponse needs { std.sys.Process } fails { ApiError } {
+    let output = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { kind, path } => fail .Transport {
+            detail: "curl failed (${std.sys.IoKind.message(kind)}): ${redact_secret(path, secret)}"
+        }
+        std.sys.Nonzero { output } => fail .Transport {
+            detail: if output.stderr.is_empty() {
+                "curl exited non-zero"
+            } else {
+                redact_secret(output.stderr.trim(), secret)
+            }
+        }
+    }
+    split_response(output.stdout)?
+}

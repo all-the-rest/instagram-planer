@@ -173,7 +173,7 @@ All paths are under the base URL above. Authenticate with the `agent connect`
 capability URL (`?access=…`) or, for backwards compatibility,
 `Authorization: Bearer` (which takes precedence when present; no fallback); a
 cookie or UI session header never works. The Blood CLI
-(`instagram-planer-blood-cli`, `IGPLAN_ACCESS_URL`) uses that URL for `upload`,
+(`cli-blood/`, `IGPLAN_ACCESS_URL`) uses that URL for `upload`,
 `propose` and `drafts` as the primary agent interface; MCP is a fallback.
 
 A subset of the capabilities is also exposed as MCP tools over Streamable HTTP

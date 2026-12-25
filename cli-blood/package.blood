@@ -1,0 +1,5 @@
+Package {
+    name: "igplan.blood.cli"
+    version: "0.1.0"
+    entry: "igplan.blood.cli.main"
+}
