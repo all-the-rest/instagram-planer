@@ -12,6 +12,7 @@ import { DEFAULT_TIMEZONE, scheduleWarnings } from "./core/time.ts";
 import { startAppServer, UNIX_SOCKET_MODE } from "./app/server.ts";
 import type { AgentToken } from "./app/routes.ts";
 import { normalizeHost, type AccessOptions } from "./app/access.ts";
+import { SessionStore } from "./app/sessions.ts";
 import { parseRoleMap } from "./app/roles.ts";
 import type { AccountOAuthSettings } from "./app/oauth-flow.ts";
 import { HttpGraphClient } from "./archive/meta-graph.ts";
@@ -846,6 +847,7 @@ async function main(argv: string[]): Promise<number> {
         ...(unixSocket === undefined ? {} : { unixSocket }),
         ...(port === undefined ? {} : { port }),
         repo,
+        sessions: new SessionStore({ database: db }),
         agentTokens,
         agentTokenStore,
         tokenStore: createTokenStore("auto", tokenStoreOptions(config.dataDir)),
