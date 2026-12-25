@@ -8,7 +8,7 @@ import { ReferenceProtectPlugin } from "../src/policy/reference-plugin.ts";
 import { jpegFixture, testClassification } from "./helpers/jpeg.ts";
 import { sanitizeUploadName } from "../src/ingest/upload.ts";
 import { revalidateAsset } from "../src/ingest/ingest.ts";
-import { assertNothingStored, mediaEntries, stagingEntries, upload, withWorld } from "./helpers/upload.ts";
+import { assertNothingStored, assetCount, mediaEntries, stagingEntries, upload, withWorld } from "./helpers/upload.ts";
 
 test("a JPEG upload becomes a checked archive asset with its own volume identity", async () => {
   await withWorld(async (world) => {
@@ -344,7 +344,7 @@ test("an invalid configured cap is refused instead of disabling the limit", asyn
   }, { upload: { plugin: new ReferenceProtectPlugin(testClassification, false), maxBytes: Number.NaN } });
 });
 
-test("upload needs a session and rejects an agent token even with every capability", async () => {
+test("upload needs a session or asset:upload; other agent capabilities are refused", async () => {
   const agents = new Map<string, AgentToken>([
     ["full-agent", { capabilities: ["draft:read", "comment:write", "suggest:write", "archive:read", "archive:propose", "archive:sync", "draft:propose"] }],
   ]);
@@ -353,8 +353,28 @@ test("upload needs a session and rejects an agent token even with every capabili
     assert.equal(anonymous.status, 401);
     const agent = await upload(world.call, "bild.jpg", jpegFixture(), { bearer: "full-agent" });
     assert.equal(agent.status, 403);
-    assert.match(JSON.stringify(await agent.json()), /agent may not/u);
+    assert.match(JSON.stringify(await agent.json()), /lacks the required capability/u);
     assertNothingStored(world);
+  }, { agentTokens: agents });
+});
+
+test("an agent with asset:upload can upload via Bearer or ?access without seeing private names", async () => {
+  const agents = new Map<string, AgentToken>([
+    ["uploader", { capabilities: ["asset:upload", "draft:read"] }],
+    ["agurl_capability", { capabilities: ["asset:upload"] }],
+  ]);
+  await withWorld(async (world) => {
+    for (const options of [{ bearer: "uploader" }, { access: "agurl_capability" }]) {
+      const response = await upload(world.call, "privates-shoot-name.jpg", jpegFixture(), options);
+      assert.equal(response.status, 201);
+      const body = (await response.json()) as Record<string, unknown>;
+      assert.match(String(body["assetId"]), /^as_/u);
+      assert.equal(body["classification"], "green");
+      assert.equal(JSON.stringify(body).includes("privates-shoot-name"), false);
+    }
+    const unknown = await upload(world.call, "bild.jpg", jpegFixture(), { access: "agurl_wrong" });
+    assert.equal(unknown.status, 401);
+    assert.equal(assetCount(world), 2);
   }, { agentTokens: agents });
 });
 

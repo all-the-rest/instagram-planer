@@ -17,6 +17,7 @@ import { MCP_TOOLS } from "../src/mcp/tools.ts";
 import { agentRouteCapabilities } from "../src/app/routes.ts";
 import { AppError } from "../src/core/errors.ts";
 import { openDatabase } from "../src/store/db.ts";
+import { AgentUrlLinkStore, deriveAgentUrlSecret, readAgentUrlKey } from "../src/agent/url-links.ts";
 
 function assertAppError(run: () => unknown, code: string, message: RegExp): void {
   assert.throws(run, (error: unknown) =>
@@ -190,6 +191,35 @@ test("resolution prefers environment tokens and falls back to the store", () => 
     assert.equal(resolveAgentToken(undefined, undefined, "env-secret"), null);
   } finally {
     close();
+  }
+});
+
+test("capability URL links resolve through the same store, and cannot be rotated as bearer tokens", () => {
+  let clock = new Date("2026-06-01T00:00:00.000Z");
+  const dir = mkdtempSync(join(tmpdir(), "igplan-url-store-"));
+  const db = openDatabase(":memory:");
+  try {
+    const links = new AgentUrlLinkStore(db, dir, () => clock);
+    const tokens = new AgentTokenStore(db, () => clock);
+    const { record, secret } = links.createUrlLink({ name: "url", capabilities: ["draft:read"], expiresInDays: 1 });
+    assert.equal(record.kind, "url");
+    assert.equal(secret, deriveAgentUrlSecret(readAgentUrlKey(dir), record.id));
+    const entry = resolveAgentToken(undefined, tokens, secret);
+    assert.equal(entry?.id, record.id);
+    assert.equal(entry?.source, "database");
+    assert.deepEqual(entry?.capabilities, ["draft:read"]);
+    assert.notEqual(tokens.get(record.id)?.lastUsedAt, null, "last_used_at is throttled like bearer tokens");
+    assertAppError(() => tokens.rotate(record.id), "conflict", /rotated/u);
+    clock = new Date("2026-06-02T00:00:00.000Z");
+    assert.equal(resolveAgentToken(undefined, tokens, secret), null, "expiry applies to URL links too");
+    assert.equal(links.listUrlLinks().length, 1);
+    assert.equal(tokens.list().filter((row) => row.kind === "bearer").length, 0);
+    assert.equal(links.revokeUrlLink(record.id), true);
+    assert.equal(links.revokeUrlLink(record.id), true, "idempotent");
+    assert.equal(links.revokeUrlLink("agt_missing"), false);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

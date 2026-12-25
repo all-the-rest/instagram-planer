@@ -16,6 +16,17 @@ import { parseRoleMap } from "./app/roles.ts";
 import type { AccountOAuthSettings } from "./app/oauth-flow.ts";
 import { HttpGraphClient } from "./archive/meta-graph.ts";
 import { AGENT_CAPABILITIES, AgentTokenStore } from "./agent/tokens.ts";
+import {
+  CONNECT_PRESET_NAMES,
+  copyToClipboard,
+  opencodeMcpConfig,
+  parseCapabilitySelection,
+  parseConnectPreset,
+  parseExpiresInDays,
+  promptConnectSetup,
+  resolveConnectBaseUrl,
+} from "./agent/connect-cli.ts";
+import { AgentUrlLinkStore, mcpUrlFor, urlLinkStatus } from "./agent/url-links.ts";
 import { openDatabase } from "./store/db.ts";
 import { Repository, type RightsScopeKind } from "./store/repository.ts";
 import { ReferenceProtectPlugin, ReloadingReferenceProtectPlugin, referencePluginFor } from "./policy/reference-plugin.ts";
@@ -124,6 +135,18 @@ Commands
                                  expiry, last use, revocation - never the token)
   agent token rotate <id>        Replace the secret; the old token stops working
   agent token revoke <id>        Revoke immediately, no server restart needed
+  agent connect [--name <n>] [--preset <read|propose|all>] [--capability <c>]...
+                [--expires-in-days <n>] [--base-url <url>] [--json]
+                                  Interactive permission selection by default;
+                                  with flags, non-interactive. Prints a copyable
+                                  MCP capability URL and header-free OpenCode
+                                  config (recommended setup)
+  agent connect list [--json]    List capability URLs (id, name, capabilities,
+                                  expiry, status, last use, full copyable URL)
+  agent connect show <id> [--copy] [--json]
+                                  Print the copyable URL again; --copy uses pbcopy
+  agent connect revoke <id> [--json]
+                                  Revoke immediately, no server restart needed
   stop-all                       Park unsent jobs in the DB; closes image routes
                                   only when run in the same process as the server
                                   (a CLI invocation has no live routes)
@@ -185,6 +208,16 @@ Options
                          IGPLAN_OAUTH_CALLBACK_SOCKET)
     --token-store memory
                         Test-only store; requires IGPLAN_ALLOW_MEMORY_TOKENS=1
+  agent connect flags
+    --name <n>          Link name (default "opencode" when interactive)
+    --preset <name>     Permission preset: read, propose or all
+    --capability <c>    Repeatable/comma-separated capability (added to --preset)
+    --expires-in-days <n>
+                        Optional hard expiry in days (default: never)
+    --base-url <url>    Override public base URL (default: first
+                        IGPLAN_PUBLIC_HOSTS as https://<host>, else
+                        http://127.0.0.1:<IGPLAN_PORT or 5173>)
+    --copy              For 'agent connect show <id>': copy URL via pbcopy
 
 serve flags
   --unix-socket <path>
@@ -616,6 +649,113 @@ function classificationPlugin(repo: Repository): ReferenceProtectPlugin {
 
 /** Every Node option that loads an env file (`node --help`): both spellings. */
 const NODE_ENV_FILE_FLAGS = ["--env-file", "--env-file-if-exists"] as const;
+
+/** `igplan agent connect …`: copyable MCP capability URLs (#120). */
+async function runAgentConnect(args: ParsedArgs, json: boolean): Promise<number> {
+  const [sub, id] = args.positionals.slice(1);
+  const dataDir = dataDirFlag(args);
+  const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });
+  const baseUrl = resolveConnectBaseUrl(optionalStringFlag(args, "base-url"));
+  const db = openDatabase(config.databasePath);
+  try {
+    const store = new AgentUrlLinkStore(db, config.dataDir);
+    if (sub === undefined) {
+      const nameFlag = optionalStringFlag(args, "name");
+      const presetFlag = optionalStringFlag(args, "preset");
+      const capabilityFlags = repeatedStringFlag(args, "capability");
+      const expiresRaw = optionalStringFlag(args, "expires-in-days");
+      const explicit = nameFlag !== undefined || presetFlag !== undefined || capabilityFlags.length > 0 || expiresRaw !== undefined;
+      let answers: { name: string; capabilities: string[]; expiresInDays?: number };
+      if (explicit) {
+        if (nameFlag === undefined) {
+          throw new AppError(ERROR_CODES.usage, "agent connect with flags requires --name <n>");
+        }
+        const presetCapabilities = presetFlag === undefined ? [] : parseConnectPreset(presetFlag);
+        const extraCapabilities = capabilityFlags.length === 0 ? [] : parseCapabilitySelection(capabilityFlags.join(","));
+        const capabilities = [...new Set([...presetCapabilities, ...extraCapabilities])];
+        if (capabilities.length === 0) {
+          throw new AppError(
+            ERROR_CODES.usage,
+            `agent connect requires --preset <${CONNECT_PRESET_NAMES.join("|")}> or --capability <c>`,
+          );
+        }
+        const expiresInDays = parseExpiresInDays(expiresRaw);
+        answers = {
+          name: nameFlag,
+          capabilities,
+          ...(expiresInDays === undefined ? {} : { expiresInDays }),
+        };
+      } else {
+        answers = await promptConnectSetup();
+      }
+      const { record, secret } = store.createUrlLink(answers);
+      const url = mcpUrlFor(secret, baseUrl);
+      const snippet = opencodeMcpConfig(url);
+      if (json) {
+        process.stdout.write(`${JSON.stringify({ ...record, url, config: snippet })}\n`);
+      } else {
+        const indented = JSON.stringify(snippet, null, 2).split("\n").map((line) => `  ${line}`).join("\n");
+        process.stdout.write(
+          `created ${record.id} (${record.name})\n` +
+          `  url (copy now, or again with \`igplan agent connect show ${record.id}\`): ${url}\n` +
+          `  capabilities: ${record.capabilities.join(", ")}\n` +
+          `  expires: ${record.expiresAt ?? "never"}\n` +
+          `  OpenCode MCP config (no headers or env var needed):\n${indented}\n\n` +
+          `Treat this URL as a password: anyone with it has these capabilities.\n` +
+          `The reverse proxy must delete \`access\` from access logs.\n` +
+          `Revoke with: igplan agent connect revoke ${record.id}\n`,
+        );
+      }
+      return 0;
+    }
+    if (sub === "list") {
+      const links = store.listUrlLinks().map((record) => {
+        const status = urlLinkStatus(record);
+        return { ...record, status, url: status === "active" ? store.urlFor(record, baseUrl) : null };
+      });
+      if (json) {
+        process.stdout.write(`${JSON.stringify({ links })}\n`);
+      } else if (links.length === 0) {
+        process.stdout.write("no agent connect links\n");
+      } else {
+        for (const entry of links) {
+          process.stdout.write(
+            `${entry.id}  ${entry.name}  ${entry.capabilities.join("+") || "-"}  ` +
+            `expires=${entry.expiresAt ?? "-"}  last-used=${entry.lastUsedAt ?? "-"}  ${entry.status}\n`,
+          );
+          if (entry.url !== null) process.stdout.write(`  url: ${entry.url}\n`);
+        }
+      }
+      return 0;
+    }
+    if (id === undefined) {
+      throw new AppError(ERROR_CODES.usage, `agent connect ${sub} requires a link id`);
+    }
+    if (sub === "show") {
+      const record = store.getUrlLink(id);
+      if (record === null) throw new AppError(ERROR_CODES.notFound, `agent connect link not found: ${id}`);
+      const status = urlLinkStatus(record);
+      const url = store.urlFor(record, baseUrl);
+      if (args.flags.has("copy")) copyToClipboard(url);
+      if (json) {
+        process.stdout.write(`${JSON.stringify({ ...record, status, url })}\n`);
+      } else {
+        process.stdout.write(`url: ${url}\n`);
+        if (status !== "active") process.stdout.write(`  status: ${status} (this URL no longer works)\n`);
+        if (args.flags.has("copy")) process.stdout.write("copied to clipboard\n");
+      }
+      return 0;
+    }
+    if (sub === "revoke") {
+      if (!store.revokeUrlLink(id)) throw new AppError(ERROR_CODES.notFound, `agent connect link not found: ${id}`);
+      process.stdout.write(json ? `${JSON.stringify({ id, revoked: true })}\n` : `revoked ${id}\n`);
+      return 0;
+    }
+    throw new AppError(ERROR_CODES.usage, "agent connect requires create (default), list, show <id> or revoke <id>");
+  } finally {
+    db.close();
+  }
+}
 
 async function main(argv: string[]): Promise<number> {
   const args = parseArgs(argv);
@@ -1354,8 +1494,11 @@ async function main(argv: string[]): Promise<number> {
     }
     case "agent": {
       const [kind, action] = args.positionals;
+      if (kind === "connect") {
+        return await runAgentConnect(args, json);
+      }
       if (kind !== "token") {
-        throw new AppError(ERROR_CODES.usage, "agent requires the token subcommand");
+        throw new AppError(ERROR_CODES.usage, "agent requires the token or connect subcommand");
       }
       const dataDir = dataDirFlag(args);
       const config = resolveConfig({ ...(dataDir === undefined ? {} : { dataDir }), create: true });

@@ -13,7 +13,9 @@ publishes through a separate private host layer. An agent may **read** and
 
 - Start the loopback control server with `node src/cli.ts serve`. It prints the
   base URL (e.g. `http://127.0.0.1:5xxxx`). The control/agent API is bound to
-  loopback only and is **never** routed through the public tunnel.
+  loopback only and is **never** routed through the temporary publish image
+  tunnel; a separate reverse proxy with Authentik forward auth can expose
+  `/mcp` and `?access=` Agent API routes over HTTPS.
 - Two clients share the API:
   - **Human UI** — session cookie `igplan_session=<token>` (set by `GET /`) or
     `x-session-token: <token>` header. Mutations also require a same-origin
@@ -22,20 +24,55 @@ publishes through a separate private host layer. An agent may **read** and
     `x-session-token` header is exempt). The human may do everything its role
     allows: proxy deployments map groups to viewer/editor/operator, the local
     loopback session is an operator.
-  - **Agent** — `Authorization: Bearer <agent-token>` only. Every request must
-    carry a token granted by the operator; there is no anonymous access.
+  - **Agent** — a capability credential granted by the operator; there is no
+    anonymous access. The recommended setup is a copyable capability URL
+    (`POST /mcp?access=<secret>`) issued with `igplan agent connect` (see
+    "Operator setup" below). `Authorization: Bearer <agent-token>` stays
+    supported for backwards compatibility and takes precedence whenever the
+    header is present.
 - Missing/wrong session token → `401`; unknown bearer token → `401`; a valid
   agent token on a human-only route, or one lacking the route's capability →
   `403`. Host headers are checked; foreign hosts → `421`.
 - All bodies are JSON objects. Errors are `{ error: { code, message, details } }`
   with stable codes (`unauthorized`, `validation`, `policy`, `conflict`, ...).
 
-### Operator setup (environment, never in code or logs)
+### Operator setup
 
-Set these on the `serve` process; token values are secrets and are never printed
-by the CLI or this skill:
+**Recommended: capability URL via CLI (no env var, no Authorization header).**
+On the private host run `igplan agent connect`. It interactively asks for a name,
+a permission preset or custom capability selection, and an optional expiry, then
+prints a random-looking MCP URL (`https://<public-host>/mcp?access=agurl_…`) plus
+a ready-to-paste OpenCode MCP config that has **no `headers`** and references no
+environment variable. Non-interactive equivalent:
 
-- `IGPLAN_AGENT_TOKEN` — one bearer token with all seven capabilities below.
+```sh
+igplan agent connect --name opencode --preset propose --expires-in-days 90
+igplan agent connect list          # copyable URL for every active link
+igplan agent connect show <id> [--copy]   # print (or pbcopy) the URL again
+igplan agent connect revoke <id>   # immediate, no restart
+```
+
+Presets: `read` = `draft:read` + `archive:read`; `propose` = `draft:read` +
+`draft:propose` + `suggest:write` + `comment:write` + `asset:upload`; `all` = all
+eight capabilities. Custom selection accepts numbered or comma-separated capability
+names. Prefer the narrowest preset that fits the task; the read/propose-only
+rules below are unchanged. Base URL resolution: `--base-url`, else the first
+`IGPLAN_PUBLIC_HOSTS` entry (`https://<host>`), else
+`http://127.0.0.1:<IGPLAN_PORT or 5173>/mcp` (`list`/`show` use the same
+resolution, so repeat `--base-url` there if overridden at creation). The `access`
+query value **is the
+credential**: treat the URL like a password and ensure the reverse proxy deletes
+`access` from `request>uri` query **and** `Referer` in access logs. Only the
+SHA-256 hash is stored in SQLite; the secret is derived from the row id with a
+local HMAC key (`<dataDir>/keys/agent-url.key`, owner-only), so `list`/`show`
+can reproduce the URL of an active link (a revoked/expired link's URL is still
+printable with a status note, but no longer authenticates).
+
+**Backwards-compatible alternative (environment bearer tokens).** Set these on
+the `serve` process; token values are secrets and are never printed by the CLI or
+this skill:
+
+- `IGPLAN_AGENT_TOKEN` — one bearer token with all eight capabilities below.
 - `IGPLAN_AGENT_TOKENS` — JSON object `{ "<token>": ["capability", ...] }`;
   takes precedence over the single variable. Invalid JSON or a bad shape is a
   startup usage error. Grant only the capabilities a task needs.
@@ -59,6 +96,11 @@ additive; grant the minimum needed:
 - `archive:propose` — propose/match archive links (create `proposed`/`recheck`
   only; never `confirmed`/`rejected`, never `manual`/`own_publish` evidence).
 - `archive:sync` — trigger an archive sync (needs configured Meta credentials).
+- `asset:upload` — upload a JPEG into the archive via `POST /api/v1/assets/upload`.
+  The full ingest classification applies (red/unknown are refused, yellow stays
+  sensitive); the answer contains only opaque `assetId`, `classification` and a
+  generic `reasonCode` — never original filenames, paths or private metadata.
+  Uploading does not create or approve a draft.
 
 ## The agent may NEVER
 
@@ -127,10 +169,17 @@ not just in the UI — do not assume a UI restriction applies to your token.
 
 ## Endpoints
 
-All paths are under the base URL above. A subset of the capabilities is also
-exposed as MCP tools over Streamable HTTP at `POST /mcp` (draft reads/changes,
-comments and suggestions; no archive, approval, publish, scheduling, settings
-or source expansion). Tool names:
+All paths are under the base URL above. Authenticate with the `agent connect`
+capability URL (`?access=…`) or, for backwards compatibility,
+`Authorization: Bearer` (which takes precedence when present; no fallback); a
+cookie or UI session header never works. The Blood CLI
+(`instagram-planer-blood-cli`, `IGPLAN_ACCESS_URL`) uses that URL for `upload`,
+`propose` and `drafts` as the primary agent interface; MCP is a fallback.
+
+A subset of the capabilities is also exposed as MCP tools over Streamable HTTP
+at `POST /mcp` (draft reads/changes, comments and suggestions; no archive,
+approval, publish, scheduling, settings or source expansion). Tool
+names:
 `draft_list`, `draft_get`, `draft_changes`, `draft_comments`, `comment_create`,
 `suggestion_list`, `suggestion_create` - each requires its listed capability.
 
@@ -144,6 +193,7 @@ or source expansion). Tool names:
 | GET | `/api/v1/drafts/:id/suggestions` | `draft:read` |
 | GET | `/api/v1/draft-proposals` | `draft:read` |
 | POST | `/api/v1/draft-proposals` | `draft:propose` |
+| POST | `/api/v1/assets/upload` | `asset:upload` |
 | POST | `/api/v1/drafts/:id/suggestions` | `suggest:write` |
 | GET | `/api/v1/archive/coverage` | `archive:read` |
 | GET | `/api/v1/archive/ideas` | `archive:read` |

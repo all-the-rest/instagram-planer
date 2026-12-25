@@ -466,11 +466,13 @@ CREATE INDEX audit_events_actor_idx ON audit_events(actor_subject, at);
 const V9 = "ALTER TABLE asset_versions ADD COLUMN classification_version TEXT";
 
 /**
- * Persistent agent/MCP bearer tokens (#66). Only the SHA-256 hash is stored:
+ * Persistent agent/MCP tokens (#66, #120). Only the SHA-256 hash is stored:
  * the plaintext token is shown once at creation/rotation and never persisted.
- * `revoked_at` is a hard, immediate switch (no restart); `expires_at` is an
- * optional hard deadline. The row id is the non-secret identity used in
- * listings and audit entries.
+ * `kind` separates legacy bearer tokens (`bearer`, default) from capability
+ * URLs (`url`, whose secret is derived from the row id via a local HMAC key;
+ * see src/agent/url-links.ts). `revoked_at` is a hard, immediate switch (no
+ * restart); `expires_at` is an optional hard deadline. The row id is the
+ * non-secret identity used in listings and audit entries.
  */
 const V10 = `
 CREATE TABLE agent_tokens (
@@ -481,7 +483,8 @@ CREATE TABLE agent_tokens (
   created_at TEXT NOT NULL,
   expires_at TEXT,
   last_used_at TEXT,
-  revoked_at TEXT
+  revoked_at TEXT,
+  kind TEXT NOT NULL DEFAULT 'bearer'
 );
 CREATE INDEX agent_tokens_created_idx ON agent_tokens(created_at);
 `;
@@ -493,6 +496,13 @@ CREATE INDEX agent_tokens_created_idx ON agent_tokens(created_at);
  * sources; the upload path reuses the first accepted match.
  */
 const V11 = "CREATE INDEX assets_content_hash_idx ON assets(content_hash)";
+
+/**
+ * Capability URLs (#120): distinguish URL-link rows from legacy bearer tokens.
+ * `skipIfColumn` lets fresh V10 databases (which already include the column)
+ * and existing V10 databases (which need the ALTER) converge on the same shape.
+ */
+const V12 = "ALTER TABLE agent_tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'bearer'";
 
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
@@ -521,4 +531,10 @@ export const MIGRATIONS: Migration[] = [
   },
   { version: 10, name: "agent_tokens", sql: V10 },
   { version: 11, name: "assets_content_hash_index", sql: V11 },
+  {
+    version: 12,
+    name: "agent_tokens_kind",
+    sql: V12,
+    skipIfColumn: { table: "agent_tokens", name: "kind" },
+  },
 ];

@@ -290,15 +290,38 @@ pnpm cli serve --public-host planer.example --trust-proxy \
   source expansion are CLI-only, not web routes.
   Approval and publishing stay CLI-only on the Mac for every role.
 
-### Optional: MCP endpoint for remote agents (#54, #66)
+### Optional: MCP endpoint for remote agents (#54, #66, #120)
 
-`serve` also answers MCP over Streamable HTTP at `POST /mcp` with exactly the
-same bearer capability tokens as the Agent API (no new permission system).
-Tools cover a subset of the agent surface: draft reads and changes, comments
-and suggestions (archive tools are not exposed). There is no
-approval, publish, scheduling, settings or source-expansion tool. Register it
-in OpenCode (header auth, no OAuth). `opencode mcp add` writes only part of the
-entry, so complete the generated config by hand:
+`serve` answers MCP over Streamable HTTP at `POST /mcp` with exactly the same
+capability tokens as the Agent API (no new permission system). Tools cover a
+subset of the agent surface: draft reads and changes, comments and suggestions
+(archive tools are not exposed). There is no approval, publish, scheduling,
+settings or source-expansion tool.
+
+#### Recommended: `igplan agent connect` capability URL (#120)
+
+Run this on the private host (where the SQLite store lives). The interactive
+form asks for a name, a permission preset (or numbered/comma-separated custom
+capabilities) and an optional expiry in days:
+
+```sh
+pnpm cli agent connect
+# or non-interactive:
+pnpm cli agent connect --name opencode --preset propose --expires-in-days 90
+```
+
+Permission presets (grant the minimum the task needs):
+
+| Preset | Capabilities |
+| --- | --- |
+| `read` | `draft:read`, `archive:read` |
+| `propose` | `draft:read`, `draft:propose`, `suggest:write`, `comment:write`, `asset:upload` |
+| `all` | all eight capabilities |
+| custom | `--capability <c>` (repeatable or comma-separated), optionally combined with `--preset` |
+
+The command prints a random-looking MCP URL -
+`https://<public-host>/mcp?access=agurl_…` - and a ready-to-paste OpenCode MCP
+config with **no `headers` and no environment variable**:
 
 ```json
 {
@@ -306,10 +329,9 @@ entry, so complete the generated config by hand:
     "servers": {
       "igplan": {
         "type": "remote",
-        "url": "https://planer.example/mcp",
+        "url": "https://planer.example/mcp?access=agurl_…",
         "oauth": false,
-        "protocol": "legacy",
-        "headers": { "Authorization": "Bearer {env:IGPLAN_AGENT_TOKEN}" }
+        "protocol": "legacy"
       }
     }
   }
@@ -318,11 +340,44 @@ entry, so complete the generated config by hand:
 
 `oauth: false` stops the client from probing for an OAuth flow this endpoint
 does not have, and `protocol: "legacy"` selects the classic `initialize`
-handshake it speaks. Keep the token in the
-environment, never in the config file. Through the proxy the endpoint is
-`https://<public-host>/mcp`; locally it is `http://127.0.0.1:<port>/mcp`.
+handshake it speaks. Through the proxy the endpoint is
+`https://<public-host>/mcp?access=…`; locally it is
+`http://127.0.0.1:<IGPLAN_PORT or 5173>/mcp?access=…` (override with
+`--base-url <url>`; base URL resolution is `--base-url`, then the first
+`IGPLAN_PUBLIC_HOSTS` entry, then the local fallback, always normalized to the
+path `/mcp`; `list`/`show` use the same resolution, so set `IGPLAN_PUBLIC_HOSTS`
+or repeat `--base-url` when you used an override at creation). On macOS
+`agent connect show <id> --copy` puts the URL on the
+clipboard.
 
-#### Agent token management (#66)
+The URL is **not** shown once: only the SHA-256 hash is stored in SQLite, and
+the `agurl_…` secret is derived from the row id via a local HMAC key
+(`<dataDir>/keys/agent-url.key`, owner-only 0600 in a 0700 directory), so the
+same URL can be copied repeatedly until it is revoked or expires:
+
+```sh
+pnpm cli agent connect list           # id, name, capabilities, expiry, status, last-used, URL
+pnpm cli agent connect show <id>      # print the copyable URL again
+pnpm cli agent connect revoke <id>    # immediate, no server restart
+```
+
+**Security:** the `access` query value *is* the credential. Treat the full URL
+like a password (do not paste it into chats, issues or screenshots) and make
+sure the reverse proxy deletes `access` from `request>uri` query in its access
+log - the planner Caddy config does this with `format filter`. If the key file
+is lost or damaged, `list`/`show` fail closed instead of silently generating a
+new key; already-copied URLs keep working until revoked, and revocation remains
+available.
+
+**Agent upload and Blood CLI (#121).** A URL with `asset:upload` also works on
+the Agent API (`/api/v1/*?access=…`), not just `/mcp`: an agent may upload JPEGs
+and prepare draft proposals, but never confirm, approve or publish. The standalone
+Blood CLI in `instagram-planer-blood-cli` uses `IGPLAN_ACCESS_URL` (or `--url`)
+for `upload`, `propose` and `drafts`; MCP stays a fallback for compatible agents.
+The full ingest classification applies to uploads (red/unknown refused) and the
+answer exposes only opaque ids and generic policy codes.
+
+#### Backwards-compatible alternative: bearer tokens (#66)
 
 Persistent bearer tokens live in the local SQLite database. Only the SHA-256
 hash is stored: the plaintext token is printed exactly once at creation or
@@ -343,8 +398,9 @@ MCP client starts with - never in the config file:
 export IGPLAN_AGENT_TOKEN="agtok_…"   # shell profile or a secret manager
 ```
 
-The client config above references `{env:IGPLAN_AGENT_TOKEN}`, so it sends
-whatever value is set when the client starts. The environment map is resolved
+For this legacy setup, put `"headers": { "Authorization": "Bearer {env:IGPLAN_AGENT_TOKEN}" }`
+in the OpenCode server entry; it sends whatever value is set when the client
+starts. The environment map is resolved
 before the database: an old environment token shadows a newly created DB
 token, so replace or unset it. After `agent token rotate` the old secret is
 dead immediately - update the environment and restart the client. After
@@ -366,8 +422,9 @@ ephemeral setups, the database tokens for anything long-lived.
 credentials within 5 minutes. Both counters are in memory and reset on
 restart. Every `tools/call` appends one audit row with the token id, tool,
 capability and ok/error - never arguments, captions or file names. Only
-`Authorization: Bearer` authenticates MCP: a browser cookie or UI session
-header is never accepted.
+`Authorization: Bearer` (when the header is present) or `?access=<secret>`
+authenticates MCP; Bearer takes precedence with no fallback. A browser cookie or
+UI session header is never accepted.
 
 ### Optional: images from another device (#52)
 
