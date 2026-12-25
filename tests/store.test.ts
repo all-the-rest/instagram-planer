@@ -19,7 +19,7 @@ function freshRepo(): { repo: Repository; close: () => void } {
 test("migrations apply once", () => {
   const db = openDatabase(":memory:");
   const rows = db.prepare("SELECT version FROM schema_migrations").all();
-  assert.deepEqual(rows.map((r) => Number(r["version"])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(rows.map((r) => Number(r["version"])), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
   // V2 adds payload_json to pre-existing approvals; on a fresh DB V1 already
   // has the column and the guarded V2 migration must not duplicate it.
   const columns = db.prepare("PRAGMA table_info('approvals')").all() as { name: string }[];
@@ -46,7 +46,7 @@ test("a legacy V1 approvals table gains the nullable payload column", () => {
   db.exec("CREATE TABLE asset_versions (asset_id TEXT, version INTEGER, content_hash TEXT, classification TEXT, reason TEXT, created_at TEXT)");
   db.exec("CREATE TABLE assets (id TEXT PRIMARY KEY, content_hash TEXT)");
   db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, 'initial', 'x')").run();
-  assert.equal(migrate(db), 11); // V2..V12; V12 is recorded but skipped by skipIfColumn because fresh V10 already has `kind`
+  assert.equal(migrate(db), 12); // V2..V13; V12 is recorded but skipped by skipIfColumn because fresh V10 already has `kind`
   const columns = db.prepare("PRAGMA table_info('approvals')").all() as { name: string }[];
   assert.equal(columns.filter((column) => column.name === "payload_json").length, 1);
   assert.equal(migrate(db), 0);
@@ -61,7 +61,7 @@ test("a pre-V12 agent_tokens table gains kind with a bearer default", () => {
   for (let version = 1; version <= 11; version++) {
     db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, 'prior', 'x')").run(version);
   }
-  assert.equal(migrate(db), 1);
+  assert.equal(migrate(db), 2); // V12 (kind) + V13 (ui_sessions)
   const columns = db.prepare("PRAGMA table_info('agent_tokens')").all() as { name: string; dflt_value: string | null; notnull: number }[];
   const kind = columns.find((column) => column.name === "kind");
   assert.ok(kind);

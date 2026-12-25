@@ -504,6 +504,24 @@ const V11 = "CREATE INDEX assets_content_hash_idx ON assets(content_hash)";
  */
 const V12 = "ALTER TABLE agent_tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'bearer'";
 
+/**
+ * Human UI sessions (#124): survive a server restart/deploy so an open browser
+ * does not lose its identity-bound session and CSRF token mid-edit. Only the
+ * SHA-256 of the opaque session token is stored; the CSRF secret must be
+ * reproducible for the already-loaded page.
+ */
+const V13 = `
+CREATE TABLE ui_sessions (
+  token_hash TEXT PRIMARY KEY,
+  csrf TEXT NOT NULL,
+  identity TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX ui_sessions_last_seen_at_idx ON ui_sessions(last_seen_at);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: "initial", sql: V1 },
   {
@@ -537,4 +555,5 @@ export const MIGRATIONS: Migration[] = [
     sql: V12,
     skipIfColumn: { table: "agent_tokens", name: "kind" },
   },
+  { version: 13, name: "ui_sessions", sql: V13 },
 ];

@@ -96,9 +96,15 @@ tests, never as a deployment mode.
   additionally need the per-session CSRF token from the page; the `Origin`
   check stays. An explicit `x-session-token` header (non-browser client) is
   not cookie-authenticated and keeps working without the CSRF token.
-- Sessions expire (12 h absolute, 30 min idle), live in memory and are bounded
-  (1000 total, 50 per identity; the least recently seen are evicted): a restart
-  logs everyone out. There is no session persistence yet.
+- Sessions expire (12 h absolute, 30 min idle) and are bounded (1000 total, 50
+  per identity; the least recently seen are evicted). `serve` persists them in
+  the private SQLite database (`ui_sessions`, migration V13, #124), so a server
+  restart/deploy does not log out an already-open UI or invalidate its CSRF
+  token; without a database (tests) they stay in memory. SQLite stores only the
+  SHA-256 hash of the opaque session token (a database copy never yields a
+  usable cookie), while the CSRF secret stays reproducible for the loaded page.
+  Identity binding, expiry, CSRF and `Origin` checks apply unchanged after a
+  restart.
 - **Unix socket instead of TCP (#86):** with `serve --unix-socket <path>` (or
   `IGPLAN_UNIX_SOCKET`) the listener is a Unix-domain socket. Such a peer has
   no IP address and is treated as host-local, exactly like a loopback peer:
