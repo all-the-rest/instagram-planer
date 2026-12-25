@@ -367,7 +367,7 @@ export const INFRA = `
       '<h4>Technische Einrichtung</h4>' +
       '<div class="prompt-card"><code>.opencode/skills/instagram-planer/SKILL.md · ' + esc(location.origin) + '</code>' +
       '<button class="btn small-btn" data-copy-agent>' + COPY_ICON + 'Installationsanleitung kopieren</button></div>' +
-      '<p class="muted small">Die Anleitung nennt die Skill-Datei, die Server-Basis-URL, IGPLAN_AGENT_TOKEN / IGPLAN_AGENT_TOKENS und die Regel, dass der Agent nie freigibt. Entwürfe kann er nicht anlegen.</p>';
+      '<p class="muted small">Die Anleitung nennt die Skill-Datei, die Server-Basis-URL, IGPLAN_AGENT_TOKEN / IGPLAN_AGENT_TOKENS und die Regel, dass der Agent nie freigibt. Er kann Entwürfe vorschlagen (draft:propose), aber anlegen und bestätigen tust du.</p>';
   }
 
   function renderGlobalHint() {
