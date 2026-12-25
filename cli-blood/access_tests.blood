@@ -1,0 +1,67 @@
+namespace igplan.blood.cli
+
+test "capability URL parsing keeps origin, secret and extra params" {
+    let u = parse_access_url("https://planner.reisinger.pictures/mcp?access=agurl_AbC-123&tenant=t1#frag")?
+    assert u.origin == "https://planner.reisinger.pictures"
+    assert u.access == "agurl_AbC-123"
+    assert u.extra_query == "tenant=t1"
+}
+
+test "API URLs carry the capability secret without duplicating it" {
+    let u = parse_access_url("https://planner.reisinger.pictures/mcp?access=agurl_secret&tenant=t1")?
+    assert api_url(u, "/api/v1/drafts") ==
+        "https://planner.reisinger.pictures/api/v1/drafts?tenant=t1&access=agurl_secret"
+    assert api_url(u, "/api/v1/assets/upload?name=sample.jpg") ==
+        "https://planner.reisinger.pictures/api/v1/assets/upload?name=sample.jpg&tenant=t1&access=agurl_secret"
+}
+
+test "bad capability URLs and arguments are rejected" {
+    assert url_is_rejected("")
+    assert url_is_rejected("https://planner.test/mcp")
+    assert url_is_rejected("ftp://planner.test/mcp?access=agurl_x")
+    assert url_is_rejected("https://planner.test/mcp?access=bad%20space&x=1")
+    assert url_is_rejected("https://planner.test/mcp?access=")
+    assert url_is_rejected("not-a-url")
+    assert !url_is_rejected("https://planner.test/mcp?access=agurl_ok")
+}
+
+test "percent encoding protects query structure" {
+    assert url_encode("a b;c&d.jpg") == "a%20b%3Bc%26d.jpg"
+    assert url_encode("synthetic_fixture-1.jpg") == "synthetic_fixture-1.jpg"
+}
+
+test "redaction hides the secret in transport errors" {
+    let text = "curl: (7) https://planner.test/mcp?access=agurl_ABC&x=1 refused"
+    assert redact_secret(text, "agurl_ABC") == "curl: (7) https://planner.test/mcp?access=[redacted]&x=1 refused"
+    assert redact_secret("GET ?access=agurl_XYZ&mode=1", "") == "GET ?access=[redacted]&mode=1"
+}
+
+test "synthetic upload command uses shell-safe argv and MemFs bytes" {
+    provide { std.sys.MemFs } {
+        let path = "/fixtures/synthetic.jpg"
+        std.sys.Fs.make_dir_all("/fixtures")?
+        std.sys.Fs.write(path, std.bytes.of_str("synthetic-jpeg-bytes"))?
+        let bytes = std.sys.Fs.read(path)?
+        assert bytes.len() == 20
+        let name = basename(path)?
+        assert name == "synthetic.jpg"
+        let access = parse_access_url("https://planner.test/mcp?access=agurl_testsecret")?
+        let cmd = upload_command(api_url(access, "/api/v1/assets/upload?name=${url_encode(name)}"), path)
+        assert cmd.program == "curl"
+        assert cmd.args.contains("@$path")
+        assert cmd.args.contains("content-type: image/jpeg")
+        assert cmd.args[cmd.args.len() - 1] ==
+            "https://planner.test/api/v1/assets/upload?name=synthetic.jpg&access=agurl_testsecret"
+    }
+}
+
+fn url_is_rejected(raw: str) -> bool {
+    try {
+        let _ = parse_access_url(raw)?
+        false
+    } catch {
+        InputError.MissingUrl => true
+        InputError.BadUrl => true
+        InputError.BadArgs { .. } => true
+    }
+}

@@ -1,0 +1,66 @@
+namespace igplan.blood.cli
+
+test "parse_cli reads global --url and command help" {
+    let a = parse_cli(["--url", "https://planner.test/mcp?access=agurl_x", "drafts"])?
+    assert a.url is .Some("https://planner.test/mcp?access=agurl_x")
+    assert a.command is .Drafts
+    let b = parse_cli(["--url=https://planner.test/mcp?access=agurl_x", "help"])?
+    assert b.url is .Some("https://planner.test/mcp?access=agurl_x")
+    assert b.command is .Help
+    assert parse_cli([])?.command is .Help
+    assert parse_cli(["--help"])?.command is .Help
+    assert usage().contains("approve") && usage().contains("publish")
+}
+
+test "parse_cli parses upload and propose flags" {
+    let up = parse_cli(["upload", "a.jpg", "b.jpg"])?
+    let .Upload { paths } = up.command else { assert false }
+    assert paths.len() == 2
+    let p = parse_cli([
+        "propose",
+        "--asset", "as_1",
+        "--asset=as_2",
+        "--caption", "Hello world",
+        "--format", "Karussell",
+        "--account", "acct_1",
+        "--schedule", "2027-03-28T02:30",
+    ])?
+    let .Propose { assets, caption, format, account, schedule } = p.command else { assert false }
+    assert assets.len() == 2
+    assert caption == "Hello world"
+    assert format == "carousel"
+    assert account is .Some("acct_1")
+    assert schedule is .Some("2027-03-28T02:30")
+}
+
+test "format mapping accepts German and wire names" {
+    assert format_code("Feed")? == "feed"
+    assert format_code("STORY")? == "story"
+    assert format_code("Karussell")? == "carousel"
+    assert format_code("carousel")? == "carousel"
+    assert format_code("Reel")? == "reel"
+}
+
+test "parse_cli rejects missing or unknown arguments" {
+    assert cli_is_rejected(["approve", "dr_1"])
+    assert cli_is_rejected(["publish", "dr_1"])
+    assert cli_is_rejected(["upload"])
+    assert cli_is_rejected(["drafts", "extra"])
+    assert cli_is_rejected(["propose", "--asset", "as_1"])
+    assert cli_is_rejected(["propose", "--caption", "hi"])
+    assert cli_is_rejected(["propose", "--asset", "as_1", "--caption", "hi", "--format", "Reels"])
+    assert cli_is_rejected(["propose", "--asset", "as_1", "--caption", "hi", "--bogus", "1"])
+    assert cli_is_rejected(["--url"])
+    assert cli_is_rejected(["unknown"])
+}
+
+fn cli_is_rejected(args: Vec<str>) -> bool {
+    try {
+        let _ = parse_cli(args)?
+        false
+    } catch {
+        InputError.MissingUrl => true
+        InputError.BadUrl => true
+        InputError.BadArgs { .. } => true
+    }
+}

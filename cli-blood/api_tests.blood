@@ -1,0 +1,70 @@
+namespace igplan.blood.cli
+
+test "split_response separates JSON body from status" {
+    let raw = r#"{"assetId":"as_123","classification":"green"}
+__IGPLAN_HTTP__:201"#
+    let resp = split_response(raw)?
+    assert resp.status == 201
+    assert resp.body == r#"{"assetId":"as_123","classification":"green"}"#
+    assert parse_upload_asset_id(resp.body)? == "as_123"
+}
+
+test "proposal response yields id and status" {
+    let raw = r#"{"id":"pr_42","status":"open"}
+__IGPLAN_HTTP__:201"#
+    let resp = split_response(raw)?
+    assert resp.status == 201
+    let info = parse_proposal(resp.body)?
+    assert info.id == "pr_42"
+    assert info.status == "open"
+}
+
+test "drafts response yields compact rows" {
+    let raw = r#"{"drafts":[{"id":"dr_1","format":"feed","revision":3,"caption":"hello"},{"id":"dr_2","format":"carousel","revision":7,"caption":"two\nlines"}]}
+__IGPLAN_HTTP__:200"#
+    let resp = split_response(raw)?
+    assert resp.status == 200
+    let rows = parse_drafts(resp.body)?
+    assert rows.len() == 2
+    assert rows[0].id == "dr_1"
+    assert rows[0].format == "feed"
+    assert rows[0].revision == 3
+    assert rows[0].caption == "hello"
+    assert rows[1].id == "dr_2"
+    assert rows[1].revision == 7
+}
+
+test "HTTP error response keeps code and message" {
+    let resp = split_response(r#"{"error":{"code":"policy","message":"upload blocked by policy"}}
+__IGPLAN_HTTP__:403"#)?
+    assert resp.status == 403
+    let err = parse_error(resp.body, resp.status)
+    assert err is .Http { status: 403, code: "policy", message: "upload blocked by policy" }
+    let fallback = parse_error("plain text failure", 502)
+    assert fallback is .Http { status: 502, code: "http_error", message: "plain text failure" }
+}
+
+test "proposal request encodes caption and optional fields" {
+    let body = std.json.encode(ProposalRequest {
+        format: "carousel",
+        assetIds: ["as_1", "as_2"],
+        caption: "Hello \"world\"",
+        accountId: .None,
+        scheduleLocal: .Some("2027-03-28T02:30"),
+    })
+    assert body.contains(r#""format":"carousel""#)
+    assert body.contains(r#""assetIds":["as_1","as_2"]"#)
+    assert body.contains(r#""caption":"Hello \"world\"""#)
+    assert body.contains(r#""scheduleLocal":"2027-03-28T02:30""#)
+    assert !body.contains("accountId")
+}
+
+test "curl command builders pass arguments without a shell" {
+    let get = get_command("https://planner.test/api/v1/drafts?access=agurl_x")
+    assert get.program == "curl"
+    assert get.args.contains("GET")
+    assert get.args[get.args.len() - 1] == "https://planner.test/api/v1/drafts?access=agurl_x"
+    let post = post_json_command("https://planner.test/api/v1/draft-proposals?access=agurl_x", "{}")
+    assert post.args.contains("content-type: application/json")
+    assert post.args.contains("{}")
+}

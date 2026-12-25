@@ -1,0 +1,155 @@
+namespace igplan.blood.cli
+
+/// A random capability URL issued by `igplan agent connect`: origin plus the
+/// `access` query value, with any other query parameters preserved.
+@derive(std.Eq)
+pub struct AccessUrl {
+    pub origin: str,
+    pub access: str,
+    pub extra_query: str,
+}
+
+@derive(std.Eq, std.Show)
+pub enum InputError {
+    MissingUrl,
+    BadUrl,
+    BadArgs { detail: str },
+}
+
+/// Parse `<scheme>://<host>[:port][/path]?access=<secret>[&...]`.
+/// The secret itself stays inside the returned value and is never printed.
+pub fn parse_access_url(raw: str) -> AccessUrl fails { InputError } {
+    let text = raw.trim()
+    if text.is_empty() { fail .MissingUrl }
+    let scheme_end = text.find("://") ?? 0
+    if scheme_end == 0 { fail .BadUrl }
+    let scheme = text[0..scheme_end].clone()
+    if scheme != "https" && scheme != "http" { fail .BadUrl }
+
+    let after_scheme = text[scheme_end + 3..].clone()
+    let slash = after_scheme.find("/") ?? after_scheme.len()
+    let question = after_scheme.find("?") ?? after_scheme.len()
+    let hash = after_scheme.find("#") ?? after_scheme.len()
+    let authority_end = std.num.min(std.num.min(slash, question), hash)
+    if authority_end == 0 { fail .BadUrl }
+    let origin = text[0..scheme_end + 3 + authority_end].clone()
+
+    let query_start = text.find("?") ?? text.len()
+    let hash_pos = text.find("#") ?? text.len()
+    let extra: Vec<str> = []
+    let access = ""
+    if query_start < hash_pos {
+        let query = text[query_start + 1..hash_pos].clone()
+        for part in query.split("&") {
+            if part.is_empty() { continue }
+            if part.starts_with("access=") {
+                let value = part["access=".len()..].clone()
+                if !is_safe_query_value(value) { fail .BadUrl }
+                access = value
+            } else {
+                extra.push(part.clone())
+            }
+        }
+    }
+    if access.is_empty() { fail .BadUrl }
+    AccessUrl {
+        origin,
+        access,
+        extra_query: std.text.join(extra, "&"),
+    }
+}
+
+/// Build `<origin>/api/v1/...?...&access=<secret>`, preserving extra query params.
+pub fn api_url(base: AccessUrl, path: str) -> str {
+    let out = base.origin.clone()
+    out.push(path)
+    let query: Vec<str> = []
+    if !base.extra_query.is_empty() {
+        query.push(base.extra_query.clone())
+    }
+    query.push("access=${base.access}")
+    let joined = std.text.join(query, "&")
+    if path.contains("?") {
+        out.push("&")
+    } else {
+        out.push("?")
+    }
+    out.push(joined)
+    out
+}
+
+/// Percent-encode a path or query value so it cannot break URL structure.
+pub fn url_encode(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        if is_unreserved(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((b / 16).to_u64()))
+            out.push_byte(hex.byte((b % 16).to_u64()))
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Last path component of a local file path, used only as a local input label
+/// and as the `name` query parameter on upload.
+pub fn basename(path: str) -> str fails { InputError } {
+    let normalized = path.replace("\\", "/")
+    let parts = normalized.split("/")
+    let last = ""
+    for part in parts {
+        if !part.is_empty() {
+            last = part.clone()
+        }
+    }
+    if last.is_empty() { fail .BadArgs { detail: "empty file path" } }
+    last
+}
+
+/// Blank out any `access=` value (and an exact secret) before displaying text.
+pub fn redact_secret(text: str, secret: str) -> str {
+    let out = if secret.is_empty() {
+        text.clone()
+    } else {
+        text.replace(secret, "[redacted]")
+    }
+    let bytes = std.bytes.of_str(out)
+    let b = std.bytes.Bytes.new()
+    loop (i: u64 = 0, skip: u64 = 0) {
+        if i >= bytes.len() { break }
+        if skip > 0 { continue(i + 1, skip - 1) }
+        if i + 7 <= bytes.len() && std.text.matches_at(out, i, "access=") {
+            b.push_str("access=[redacted]")
+            let skip_value = loop (k: u64 = i + 7) {
+                if k >= bytes.len() { break k - i - 7 }
+                let c = bytes[k]
+                if c == 38 || c == 34 || c == 39 || c == 32 || c == 10 || c == 13 {
+                    break k - i - 7
+                }
+                continue(k + 1)
+            }
+            continue(i + 7, skip_value)
+        }
+        b.push_byte(bytes[i])
+        continue(i + 1, 0)
+    }
+    b.to_str() ?? out
+}
+
+fn is_safe_query_value(s: str) -> bool {
+    for c in s.chars() {
+        if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+             c == 95 || c == 45 || c == 46 || c == 126) {
+            return false
+        }
+    }
+    true
+}
+
+fn is_unreserved(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+        b == 45 || b == 95 || b == 46 || b == 126
+}

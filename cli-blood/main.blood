@@ -1,0 +1,120 @@
+namespace igplan.blood.cli
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let parsed = try { parse_cli(args)? } catch {
+            e => {
+                std.sys.Stdio.eprintln("igplan: ${input_detail(e)}")
+                return 2
+            }
+        }
+        if parsed.command is .Help {
+            std.sys.Stdio.write_out(usage())?
+            return 0
+        }
+        let raw_url = if parsed.url is .Some(u) {
+            u.clone()
+        } else {
+            std.sys.Env.var("IGPLAN_ACCESS_URL") ?? ""
+        }
+        let access = try { parse_access_url(raw_url)? } catch {
+            e => {
+                std.sys.Stdio.eprintln("igplan: ${input_detail(e)}")
+                return 2
+            }
+        }
+        let secret = access.access.clone()
+        let result = try { dispatch(parsed.command, access)? } catch {
+            e => {
+                std.sys.Stdio.eprintln("igplan: ${api_detail(e, secret)}")
+                return 1
+            }
+        }
+        std.sys.Stdio.write_out(redact_secret(result, secret))?
+        0
+    }
+}
+
+fn dispatch(cmd: Command, access: AccessUrl) -> str needs { std.sys.Process } fails { ApiError } {
+    match cmd {
+        .Help => usage(),
+        .Upload { paths } => run_upload(paths, access)?,
+        .Propose { assets, caption, format, account, schedule } => {
+            run_propose(assets, caption, format, account, schedule, access)?
+        }
+        .Drafts => run_drafts(access)?,
+    }
+}
+
+fn run_upload(paths: Vec<str>, access: AccessUrl) -> str needs { std.sys.Process } fails { ApiError } {
+    let out = ""
+    for path in paths {
+        let name = try { basename(path)? } catch {
+            e => fail .BadResponse { detail: input_detail(e) }
+        }
+        let url = api_url(access, "/api/v1/assets/upload?name=${url_encode(name)}")
+        let resp = run_curl(upload_command(url, path), access.access)?
+        if resp.status < 200 || resp.status >= 300 {
+            fail parse_error(resp.body, resp.status)
+        }
+        let asset_id = parse_upload_asset_id(resp.body)?
+        out.push("$asset_id\n")
+    }
+    out
+}
+
+fn run_propose(
+    assets: Vec<str>,
+    caption: str,
+    format: str,
+    account: Option<str>,
+    schedule: Option<str>,
+    access: AccessUrl,
+) -> str needs { std.sys.Process } fails { ApiError } {
+    let body = std.json.encode(ProposalRequest {
+        format: format.clone(),
+        assetIds: assets.clone(),
+        caption: caption.clone(),
+        accountId: account.clone(),
+        scheduleLocal: schedule.clone(),
+    })
+    let url = api_url(access, "/api/v1/draft-proposals")
+    let resp = run_curl(post_json_command(url, body), access.access)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail parse_error(resp.body, resp.status)
+    }
+    let info = parse_proposal(resp.body)?
+    "proposal ${info.id}\nstatus: ${info.status} (pending human confirmation — confirm in the UI)\n"
+}
+
+fn run_drafts(access: AccessUrl) -> str needs { std.sys.Process } fails { ApiError } {
+    let url = api_url(access, "/api/v1/drafts")
+    let resp = run_curl(get_command(url), access.access)?
+    if resp.status < 200 || resp.status >= 300 {
+        fail parse_error(resp.body, resp.status)
+    }
+    let drafts = parse_drafts(resp.body)?
+    let out = ""
+    for draft in drafts {
+        let caption = draft.caption.replace("\n", " ")
+        out.push("${draft.id}\t${draft.format}\trev ${draft.revision}\t$caption\n")
+    }
+    out
+}
+
+fn input_detail(e: InputError) -> str {
+    match e {
+        .MissingUrl => "missing capability URL: pass --url <url> or set IGPLAN_ACCESS_URL"
+        .BadUrl => "invalid capability URL: expected http(s) origin with ?access=<secret>"
+        .BadArgs { detail } => detail.clone(),
+    }
+}
+
+fn api_detail(e: ApiError, secret: str) -> str {
+    match e {
+        .Http { status, code, message } => "HTTP $status $code: ${redact_secret(message, secret)}"
+        .Transport { detail } => "transport error: ${redact_secret(detail, secret)}"
+        .BadResponse { detail } => "unexpected response: ${redact_secret(detail, secret)}",
+    }
+}

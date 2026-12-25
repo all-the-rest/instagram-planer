@@ -372,7 +372,7 @@ available.
 **Agent upload and Blood CLI (#121).** A URL with `asset:upload` also works on
 the Agent API (`/api/v1/*?access=…`), not just `/mcp`: an agent may upload JPEGs
 and prepare draft proposals, but never confirm, approve or publish. The standalone
-Blood CLI in `instagram-planer-blood-cli` uses `IGPLAN_ACCESS_URL` (or `--url`)
+Blood CLI in `cli-blood/` uses `IGPLAN_ACCESS_URL` (or `--url`)
 for `upload`, `propose` and `drafts`; MCP stays a fallback for compatible agents.
 The full ingest classification applies to uploads (red/unknown refused) and the
 answer exposes only opaque ids and generic policy codes.

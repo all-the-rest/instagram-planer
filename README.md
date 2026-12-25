@@ -140,7 +140,11 @@ they cannot become decorative. Deliberate updates are documented in
 - **Offline export & agent loop:** `check --offline` and `export` write
   sanitized JPEGs, caption and manifest locally; comments and field-level
   suggestions come from OpenCode via a capability-scoped loopback API. The
-  agent cannot approve, publish, expand sources or see original filenames.
+  agent cannot approve, publish, expand sources or read original filenames and
+  paths of archived media.
+  `igplan agent connect` issues a repeatedly copyable capability URL with
+  selectable permissions; the Blood CLI in [`cli-blood/`](cli-blood/README.md)
+  uses it for `upload`, `propose` and `drafts` (MCP stays a fallback).
 - **Privacy & security model:** opaque asset IDs, local SQLite plus the macOS
   Keychain or an encrypted token file (`IGPLAN_TOKEN_KEY_FILE`, #69), consent
   gates, no hosted backend, no second chat. See

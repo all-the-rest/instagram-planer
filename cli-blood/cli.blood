@@ -1,0 +1,149 @@
+namespace igplan.blood.cli
+
+@derive(std.Eq)
+pub enum Command {
+    Help,
+    Upload { paths: Vec<str> },
+    Propose {
+        assets: Vec<str>,
+        caption: str,
+        format: str,
+        account: Option<str>,
+        schedule: Option<str>,
+    },
+    Drafts,
+}
+
+pub struct CliOptions {
+    pub command: Command,
+    pub url: Option<str>,
+}
+
+pub fn usage() -> str {
+    """
+igplan-blood-cli — agent client for Instagram-Planer
+
+Usage:
+  igplan-blood-cli [--url <capability-url>] <command> [options]
+
+The capability URL is issued by `igplan agent connect` and passed via
+--url <url> or IGPLAN_ACCESS_URL. It is a secret; never commit or print it.
+HTTPS transport uses the system `curl`.
+
+Commands:
+  upload <jpeg-path>...                   Upload JPEGs; prints only each opaque assetId.
+  propose --asset <id> [--asset <id>...]
+          --caption <text>
+          [--format Feed|Story|Karussell|Reel]
+          [--account <id>] [--schedule <local>]
+                                          Prepare a draft proposal (pending human confirmation).
+  drafts                                  List id, format, revision and caption.
+  help | --help                           Show this help.
+
+`approve` and `publish` are deliberately absent: approval and publishing are
+human-only terminal actions in the UI. A proposal is never a published draft.
+MCP (/mcp) remains a fallback; this CLI uses /api/v1/* with the capability URL.
+"""
+}
+
+/// Parse argv (excluding the program name; std.os.args()[0] is the first arg).
+pub fn parse_cli(args: Vec<str>) -> CliOptions fails { InputError } {
+    let url: Option<str> = .None
+    let rest: Vec<str> = []
+    loop (i: u64 = 0) {
+        if i >= args.len() { break }
+        let a = args[i].clone()
+        if a == "--url" {
+            if i + 1 >= args.len() { fail .BadArgs { detail: "--url needs a value" } }
+            url = .Some(args[i + 1].clone())
+            continue(i + 2)
+        }
+        if a.starts_with("--url=") {
+            url = .Some(a["--url=".len()..].clone())
+            continue(i + 1)
+        }
+        rest.push(a)
+        continue(i + 1)
+    }
+    if rest.is_empty() {
+        return CliOptions { command: .Help, url }
+    }
+    let head = rest[0].clone()
+    if head == "help" || head == "--help" || head == "-h" {
+        return CliOptions { command: .Help, url }
+    }
+    if head == "drafts" {
+        if rest.len() != 1 { fail .BadArgs { detail: "drafts takes no arguments" } }
+        return CliOptions { command: .Drafts, url }
+    }
+    if head == "upload" {
+        let paths = rest.slice(1, rest.len())
+        if paths.is_empty() { fail .BadArgs { detail: "upload needs at least one jpeg path" } }
+        return CliOptions { command: .Upload { paths }, url }
+    }
+    if head == "propose" {
+        return CliOptions { command: parse_propose(rest.slice(1, rest.len()))?, url }
+    }
+    fail .BadArgs { detail: "unknown command: $head" }
+}
+
+fn parse_propose(args: Vec<str>) -> Command fails { InputError } {
+    let assets: Vec<str> = []
+    let caption: Option<str> = .None
+    let format: Option<str> = .None
+    let account: Option<str> = .None
+    let schedule: Option<str> = .None
+    loop (i: u64 = 0) {
+        if i >= args.len() { break }
+        let a = args[i].clone()
+        if a == "--asset" || a == "--caption" || a == "--format" || a == "--account" || a == "--schedule" {
+            if i + 1 >= args.len() { fail .BadArgs { detail: "$a needs a value" } }
+            let val = args[i + 1].clone()
+            if a == "--asset" { assets.push(val) }
+            else if a == "--caption" { caption = .Some(val) }
+            else if a == "--format" { format = .Some(val) }
+            else if a == "--account" { account = .Some(val) }
+            else { schedule = .Some(val) }
+            continue(i + 2)
+        }
+        let eq = a.find("=") ?? 0
+        if eq > 0 && a.starts_with("--") {
+            let key = a[0..eq].clone()
+            let val = a[eq + 1..].clone()
+            if key == "--asset" { assets.push(val) }
+            else if key == "--caption" { caption = .Some(val) }
+            else if key == "--format" { format = .Some(val) }
+            else if key == "--account" { account = .Some(val) }
+            else if key == "--schedule" { schedule = .Some(val) }
+            else { fail .BadArgs { detail: "unknown option: $key" } }
+            continue(i + 1)
+        }
+        fail .BadArgs { detail: "unexpected argument: $a" }
+    }
+    if assets.is_empty() { fail .BadArgs { detail: "propose needs at least one --asset" } }
+    let .Some(cap) = caption else { fail .BadArgs { detail: "propose needs --caption" } }
+    let fmt = if format is .Some(v) { format_code(v)? } else { "feed" }
+    Command.Propose { assets, caption: cap, format: fmt, account, schedule }
+}
+
+/// Map German CLI format names onto the wire formats of /api/v1/draft-proposals.
+pub fn format_code(raw: str) -> str fails { InputError } {
+    let lower = ascii_lower(raw)
+    if lower == "feed" { return "feed" }
+    if lower == "story" { return "story" }
+    if lower == "karussell" || lower == "carousel" { return "carousel" }
+    if lower == "reel" { return "reel" }
+    fail .BadArgs { detail: "format must be Feed, Story, Karussell or Reel" }
+}
+
+fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(s) {
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? s.clone()
+}
